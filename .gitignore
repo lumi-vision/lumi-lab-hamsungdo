@@ -218,3 +218,34 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# LUMI local configuration, input media and generated analysis artifacts
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.env
+config/mcp_servers.json
+data/*
+!data/.gitkeep
+media/*
+!media/.gitkeep
+*.log
+
+# Local secrets, model files and research PDFs are not part of the source handoff
+.env.*
+!.env.example
+*.sqlite
+*.sqlite3
+*.sqlite3-*
+*.db
+*.onnx
+*.safetensors
+*.pt
+*.pth
+*.pth.tar
+*.bin
+*.pdf
+*.pem
+*.key
+credentials*.json

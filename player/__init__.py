@@ -1,0 +1,1 @@
+"""LUMI desktop media player."""

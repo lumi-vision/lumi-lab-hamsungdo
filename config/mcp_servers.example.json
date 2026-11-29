@@ -1,0 +1,11 @@
+{
+  "servers": [
+    {
+      "name": "vision",
+      "url": "http://127.0.0.1:8100/mcp",
+      "allowed_tools": ["describe_frames"],
+      "timeout_seconds": 60,
+      "bearer_token_env": null
+    }
+  ]
+}
