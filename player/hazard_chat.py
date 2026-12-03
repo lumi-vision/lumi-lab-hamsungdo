@@ -1,6 +1,7 @@
 """Scene tags and retrieval-backed questions share one chat composer."""
 
 import re
+import json
 from html import escape
 from urllib.parse import urlsplit
 
@@ -117,21 +118,21 @@ class HazardChat(QDialog):
         numbers = {int(a or b) for a, b in REFERENCE.findall(question)}
         if self.selected is not None:
             numbers.add(self.selected)
-        if len(numbers) > 1:
-            self.status.setText("이번 질문에 사용할 장면 하나를 선택해 주세요.")
+        if len(numbers) > 8:
+            self.status.setText("한 번에 최대 8개 장면을 비교할 수 있어요.")
             return
-        number = next(iter(numbers), None)
-        if number is not None and not (self.job_id and 1 <= number <= len(self.events)):
+        if numbers and not (self.job_id and all(1 <= n <= len(self.events) for n in numbers)):
             self.status.setText("현재 분석 결과에 해당 번호의 장면이 없습니다.")
             return
-        if not question and number is None:
+        number = next(iter(numbers), None) if len(numbers) == 1 else None
+        if not question and not numbers:
             return
         if number is not None:
             self.select(number)
         self.pending = True
         self.serial += 1
         question = question or "이 장면은 왜 위험으로 검출됐나요?"
-        heading = "나" if number is None else f"나 · 장면 {number}"
+        heading = "나" if not numbers else "나 · 장면 " + ", ".join(map(str, sorted(numbers)))
         self.append_message(heading, question)
         self.input.clear()
         self.status.setText("검출 기록과 근거 자료를 조회하고 있어요…")
@@ -140,7 +141,9 @@ class HazardChat(QDialog):
         self.tag.setEnabled(False)
         event_id = (self.events[number - 1].event_id or f"event-{number}") if number else None
         self.submitted.emit(self.serial, {"question": question, "event_id": event_id,
-                                         "job_id": self.job_id if number else None,
+                                         "event_ids": [(self.events[n - 1].event_id or f"event-{n}")
+                                                       for n in sorted(numbers)] if len(numbers) > 1 else None,
+                                         "job_id": self.job_id,
                                          "previous_topic": self.topic})
 
     def receive(self, serial, reply):
@@ -158,5 +161,31 @@ class HazardChat(QDialog):
             url = source["url"]
             if urlsplit(url).scheme == "https":
                 self.history.append(f'<a href="{escape(url, quote=True)}">{escape(source["title"])}</a>')
+        paths = reply.get("evidence_paths", [])
+        if paths:
+            lines = []
+            shown = set()
+            for path in paths:
+                key = path["topic"], tuple(path["rule_ids"]), path["passage_id"]
+                if key in shown:
+                    continue
+                shown.add(key)
+                steps = [path["topic"], *path["rule_ids"], path["card_id"], path["passage_id"]]
+                lines.append(" → ".join(steps) + f" (PDF {path['page']}쪽)")
+            self.append_message("그래프 검색 경로", "\n".join(lines))
+        steps = reply.get("agent_steps", [])
+        if steps:
+            lines = []
+            for step in steps:
+                if step["action"] == "search_evidence":
+                    found = ", ".join(step["new_source_ids"]) or "새 근거 없음"
+                    lines.append(f"추가 조회 · {step['card_id']} {step['title']} → {found}")
+                elif step["action"] == "answer":
+                    lines.append("확인한 근거로 답변")
+                elif step["action"] == "tool_call":
+                    lines.append(step["tool"] + " · " + step["reason"])
+                    lines.append("입력 · " + json.dumps(step["arguments"], ensure_ascii=False))
+                    lines.append("결과 · " + step.get("result_summary", "조회 완료"))
+            self.append_message("에이전트 조회 기록", "\n".join(lines))
         self.history.moveCursor(QTextCursor.MoveOperation.End)
         self.input.setFocus()

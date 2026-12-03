@@ -104,6 +104,8 @@ async def test_real_streamable_http_tools_schemas_result_cache_and_cancel(http_s
         for tool in tools.tools:
             assert tool.input_schema["type"] == "object"
             assert tool.output_schema["type"] == "object"
+        question_tool = next(tool for tool in tools.tools if tool.name == "ask_hazard_question")
+        assert {"question", "job_id", "event_id", "event_ids"} <= set(question_tool.input_schema["properties"])
     started = await client.start_analysis(str(video), options=AnalysisOptions(segment_ms=500, max_frames=2))
     assert started.job_id and started.media_id and started.status == "queued"
     await wait_completed(client, started.job_id)
@@ -160,6 +162,9 @@ async def test_local_hazard_tools_over_http_without_inference(http_server):
     assert result.feature == "hazard_subtitles" and result.media_id == start.media_id
     assert result.results == [] and not result.is_mock
     assert result.metadata.duration_ms == pytest.approx(2000, abs=100)
+    answer = await client.ask_hazard_question({"question": "이 영상 전체에서 검출된 유형은?",
+                                              "job_id": start.job_id, "event_ids": []})
+    assert answer["mode"] == "retrieved" and "저장된 검출 구간이 없어요" in answer["text"]
     with pytest.raises(MCPConnectionError):
         await client.start_hazard_subtitle_analysis(str(PROJECT_ROOT / "requirements.txt"), [])
 

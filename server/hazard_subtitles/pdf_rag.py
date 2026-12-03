@@ -1,6 +1,5 @@
 """CPU-only multilingual retrieval of verified PDF passages for scene chat."""
 
-import json
 import os
 import re
 import sqlite3
@@ -11,6 +10,8 @@ from pathlib import Path
 from threading import Lock
 
 import numpy as np
+
+from .research_graph import load_research_graph
 
 MODEL_REV = "761b726dd34fb83930e26aab4e9ac3899aa1fa78"
 INDEX_VERSION = "pdf-e5-v2:" + MODEL_REV
@@ -60,7 +61,7 @@ def cached_encoder(assets):
 _model_lock = Lock()
 
 
-def retrieve(directory, question, labels):
+def retrieve(directory, question, labels, graph=None, *, card_id=None, exclude_ids=()):
     path = Path(directory) / "evidence.sqlite3"
     if not path.is_file():
         return None
@@ -102,22 +103,33 @@ def retrieve(directory, question, labels):
         shared_area = not red and re.search("면적|한구석|가장자리|화면 일부|일부분", question)
         if not ambiguous and not shared_area:
             labels = [ranked[0][1]]
-    ranked_hits = []
-    for p in passages:
-        match = set(json.loads(p["labels"])).intersection(labels)
-        if match or not labels:
-            ranked_hits.append((score(p), dict(p), match))
-    ranked_hits.sort(key=lambda x: x[0], reverse=True)
-    # Include evidence for each selected label before filling the remaining places.
+    graph = graph if graph is not None else load_research_graph()
+    walks = list(graph.walk_rules(labels or graph.rules))
+    paths = graph.passage_paths(walks, passages)
+    if card_id is not None:
+        paths = {pid: [link for link in links if link["card_id"] == card_id]
+                 for pid, links in paths.items() if pid not in exclude_ids}
+    # Only passages reached by these edges are scored, even with an older index.
+    ranked_hits = sorted((dict(p) for p in passages if paths.get(p["id"])), key=score, reverse=True)
+    # Give each terminal comparison/component a chance to contribute its own passage.
+    branches = [(topic, path) for topic, path in walks
+                if not graph.rules_by_id[path[-1]].get("components")]
     picked = {}
-    for label in labels:
-        first = next((p for _, p, match in ranked_hits if label in match), None)
-        if first:
-            picked[first["id"]] = first
-    for _, p, _ in ranked_hits:
-        if len(picked) >= max(3, len(labels)):
+    if labels and card_id is None:
+        for topic, path in branches:
+            first = next((p for p in ranked_hits if p["id"] not in picked and any(
+                link["topic"] == topic and link["rule_ids"] == list(path)
+                for link in paths[p["id"]]
+            )), None)
+            if first:
+                picked[first["id"]] = first
+    limit = 1 if card_id is not None else max(3, len(branches)) if labels else 3
+    for p in ranked_hits:
+        if len(picked) >= limit:
             break
-        picked[p["id"]] = p
-    for p in picked.values():
+        picked.setdefault(p["id"], p)
+    hits = [p for p in ranked_hits if p["id"] in picked]
+    for p in hits:
         del p["vector"]
-    return {"topic": labels[0] if labels else None, "hits": list(picked.values())}
+        p["paths"] = paths[p["id"]]
+    return {"topic": labels[0] if labels else None, "hits": hits}

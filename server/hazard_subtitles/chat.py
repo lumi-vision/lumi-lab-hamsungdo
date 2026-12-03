@@ -1,13 +1,12 @@
-"""Answer general and event-bound questions using the curated LUMI research cards."""
+"""Answer hazard questions from scene records and graph evidence, with one optional follow-up lookup."""
 
 import asyncio
-import json
 import re
 import unicodedata
 
-from shared.config import PROJECT_ROOT
 from .knowledge import load_graph
 from .pdf_rag import index_directory, retrieve
+from .research_graph import load_research_graph
 from .gemini import CaptionError
 from .rag_generator import RagGenerationError
 
@@ -58,7 +57,34 @@ def source_score(question, card, default):
     return (sum(term in content for term in terms), card["id"] == default)
 
 
-async def answer_question(service, question, job_id=None, event_id=None, previous_topic=None):
+async def answer_question(service, question, job_id=None, event_id=None, previous_topic=None, event_ids=None):
+    from .video_chat import answer_video_question
+
+    question = unicodedata.normalize("NFC", question).strip()
+    if len(question) > 600 or not question and not (event_id or event_ids):
+        raise ValueError("질문은 1~600자로 입력하세요.")
+    requested = ([event_id] if event_id else []) + (event_ids or [])
+    if any(not isinstance(e, str) for e in requested):
+        raise ValueError("장면 ID는 문자열이어야 합니다.")
+    selected = list(dict.fromkeys(requested))
+    if len(selected) > 8:
+        raise ValueError("장면은 한 번에 8개까지 선택하세요.")
+    if selected and not job_id:
+        raise ValueError("이 영상을 위험 분석한 뒤 장면을 선택하세요.")
+    if job_id and getattr(service.rag.generator, "choose_video_action", None) and not service.configuration_message:
+        return await answer_video_question(service, question or "선택한 장면은 왜 검출됐나요?",
+                                           job_id, selected, previous_topic)
+    named_type = any(term in re.sub(r"\s+", "", question) for aliases in ALIASES.values() for term in aliases)
+    video_scope = any(term in question for term in ("영상", "전체", "가장", "처음", "마지막", "비교", "차이"))
+    if job_id and (len(selected) > 1 or not selected and (video_scope or not named_type)):
+        from .video_chat import recorded_answer
+        return recorded_answer(service, job_id, selected)
+    return await answer_scene_question(service, question, job_id, event_id or next(iter(selected), None),
+                                       previous_topic)
+
+
+async def answer_scene_question(service, question, job_id=None, event_id=None, previous_topic=None,
+                                *, _context_only=False, _risk_type=None):
     question = unicodedata.normalize("NFC", question).strip()
     if len(question) > 600 or not question and not event_id:
         raise ValueError("질문은 1~600자로 입력하세요.")
@@ -74,32 +100,38 @@ async def answer_question(service, question, job_id=None, event_id=None, previou
     compact = re.sub(r"\s+", "", question)
     named = [key for key, aliases in ALIASES.items() if any(term in compact for term in aliases)]
     labels = list(dict.fromkeys((event["risk_types"] if event else []) + named))
+    if _risk_type is not None:
+        labels = [_risk_type]
+    research = load_research_graph()
     pdf = None
     data_dir = getattr(service, "data_dir", None)
-    if data_dir is not None:
-        directory = index_directory(data_dir)
+    directory = index_directory(data_dir) if data_dir is not None else None
+    if directory is not None:
         # The event already supplies its topic when the user sends only a scene chip.
         query = " ".join(labels + [question]) if event and not named else question
-        pdf = await asyncio.to_thread(retrieve, directory, query, labels)
+        pdf = await asyncio.to_thread(retrieve, directory, query, labels, research)
         if not labels and pdf and pdf["topic"]:
             labels = [pdf["topic"]]
     if not labels and previous_topic in ALIASES:
         labels = [previous_topic]
-        if data_dir is not None:
-            pdf = await asyncio.to_thread(retrieve, directory, question, labels)
+        if directory is not None:
+            pdf = await asyncio.to_thread(retrieve, directory, question, labels, research)
     if not labels and not (pdf and pdf["hits"]):
         return {"text": "어떤 위험 유형이 궁금한가요? " + ", ".join(ALIASES)
                 + " 중 하나를 묻거나 @장면을 선택해 주세요.", "sources": [], "topic": None, "mode": "clarify"}
     graph = load_graph()
-    research = json.loads((PROJECT_ROOT / "config/hazard_research.json").read_text(encoding="utf-8"))
-    cards = {s["id"]: s for s in research["sources"]}
-    rules = {r["label"]: r for r in research["rules"]}
-    # Intersection is defined by two independent raw mask criteria.
-    expanded = list(labels)
-    if "교집합" in labels:
-        expanded = list(dict.fromkeys(labels + ["휘도 플래시", "빠른 장면 전환"]))
+    cards, rules = research.cards, research.rules
+    walks = list(research.walk_rules(labels))
+    expanded = list(dict.fromkeys(research.rules_by_id[path[-1]]["label"] for _, path in walks))
     facts = {}
     links = {}
+
+    def add_card(card):
+        cid = card["id"]
+        facts[cid] = {k: card[k] for k in ("title", "claim", "condition", "value", "limit", "location", "kind")}
+        links[cid] = {"title": cid + " · " + card["title"] + " · " + card["location"],
+                      "url": card["url"] or card["card"]}
+
     for label in expanded:
         rule = rules[label]
         facts[rule["id"]] = {"유형": label, "기준 성격": rule["kind"], "정의": graph.lookup(label).description,
@@ -108,20 +140,28 @@ async def answer_question(service, question, job_id=None, event_id=None, previou
         candidates = [cards[c] for c in rule["sources"]]
         candidates.sort(key=lambda c: source_score(question, c, DEFAULT_SOURCE[rule["id"]]), reverse=True)
         for card in candidates[:2]:
-            cid = card["id"]
-            facts[cid] = {k: card[k] for k in ("title", "claim", "condition", "value", "limit", "location", "kind")}
-            links[cid] = {"title": cid + " · " + card["title"] + " · " + card["location"], "url": card["url"] or card["card"]}
+            add_card(card)
     passages = pdf["hits"] if pdf else []
-    for p in passages:
+    evidence_paths = []
+
+    def add_passage(p):
         pid = p["id"]
+        paths = p["paths"]
         facts[pid] = {"자료": p["title"], "PDF 페이지": p["page"], "인쇄 쪽": p["printed"],
-                      "절": p["section"], "연결 근거": json.loads(p["cards"]), "원문": p["body"]}
+                      "절": p["section"], "연결 근거": list(dict.fromkeys(link["card_id"] for link in paths)),
+                      "원문": p["body"], "검색 경로": paths}
+        evidence_paths.extend({**path, "page": p["page"]} for path in paths)
         url = p["url"] + (f"#page={p['page']}" if p["url"].lower().endswith(".pdf") else "")
         links[pid] = {"title": f"{p['title']} · {p['section']} · PDF {p['page']}쪽 (인쇄 {p['printed']})",
                       "url": url}
+
+    for passage in passages:
+        add_passage(passage)
     observations = measurement_lines(event) if event else []
     context = {"question": question, "sources": facts, "detected_types": event["risk_types"] if event else [],
                "event_observations": observations, "selected_event": bool(event)}
+    if _context_only:
+        return {"sources": facts, "links": links, "paths": evidence_paths}
     selected = [rules[label]["id"] for label in labels]
     text = "\n".join(f"{label} · {graph.lookup(label).description}" for label in labels)
     if not labels:
@@ -130,8 +170,10 @@ async def answer_question(service, question, job_id=None, event_id=None, previou
     if detail and labels:
         text += "\n" + "\n".join(f"{label} 구현 기준 ({rules[label]['kind']}) · {rules[label]['bounds']}" for label in expanded)
         selected = [rules[label]["id"] for label in expanded]
-    for label in labels:
+    for label in expanded:
         available = [cards[c] for c in rules[label]["sources"] if c in facts]
+        if not available:
+            continue
         card = max(available, key=lambda c: source_score(question, c, DEFAULT_SOURCE[rules[label]["id"]]))
         selected.append(card["id"])
         text += f"\n{card['kind']} · {card['claim']}"
@@ -139,17 +181,48 @@ async def answer_question(service, question, job_id=None, event_id=None, previou
         p = passages[0]
         excerpt = p["body"][:250] + ("…" if len(p["body"]) > 250 else "")
         text += f"\n\n검색된 PDF 원문 · {p['title']}, PDF {p['page']}쪽\n“{excerpt}”"
-        selected.append(p["id"])
+        selected.extend(p["id"] for p in passages)
     mode = "retrieved"
+    agent_steps = []
     generator = service.rag.generator
     if getattr(generator, "generate_chat", None) and not service.configuration_message:
         try:
-            service._consume_request()
-            reply, citations = await generator.generate_chat(context)
-            selected, text, mode = citations, reply, "generated"
-        except (CaptionError, RagGenerationError):
+            async with asyncio.timeout(55):  # The player allows 120 seconds for the whole MCP request.
+                service._consume_request()
+                options = {cid: cards[cid]["title"] for label in expanded for cid in rules[label]["sources"]}
+                review = getattr(generator, "review_chat", None)
+                if review and options:
+                    decision = await review(context, options)
+                else:
+                    decision = await generator.generate_chat(context)
+                if isinstance(decision, str):
+                    if decision not in options:
+                        raise RagGenerationError("허용되지 않은 근거 검색 요청입니다.")
+                    added = []
+                    if decision not in facts:
+                        add_card(cards[decision])
+                        added.append(decision)
+                    if directory is not None:
+                        extra = await asyncio.to_thread(
+                            retrieve, directory, question, labels, research, card_id=decision,
+                            exclude_ids={p["id"] for p in passages},
+                        )
+                        for passage in extra["hits"] if extra else ():
+                            add_passage(passage)
+                            added.append(passage["id"])
+                    agent_steps.append({"action": "search_evidence", "card_id": decision,
+                                        "title": options[decision], "new_source_ids": added})
+                    selected.extend(added)
+                    context["additional_evidence"] = agent_steps[-1]
+                    service._consume_request()
+                    decision = await generator.generate_chat(context)
+                reply, citations = decision
+                selected, text, mode = citations, reply, "generated"
+                if review and options:
+                    agent_steps.append({"action": "answer"})
+        except (CaptionError, RagGenerationError, TimeoutError):
             mode = "fallback"
-    if data_dir is not None and pdf is None:
+    if directory is not None and pdf is None and not evidence_paths:
         text += "\nPDF 유사도 검색을 사용할 수 없어 등록된 근거 카드로 답했어요."
     if event:
         heading = f"{event['start_ms']/1000:g}–{event['end_ms']/1000:g}초 · " + " / ".join(event["risk_types"])
@@ -159,4 +232,5 @@ async def answer_question(service, question, job_id=None, event_id=None, previou
             text = heading + "\n이 구간에는 유형·시간만 저장돼 있어 실제 측정값은 확인할 수 없어요. " \
                    "원본 영상에서 로컬 위험 분석을 다시 실행하면 측정 기록을 조회할 수 있어요.\n\n" + text
     return {"text": text, "mode": mode, "topic": next(iter(named or labels), None),
-            "sources": [links[k] for k in dict.fromkeys(selected)]}
+            "sources": [links[k] for k in dict.fromkeys(selected)],
+            "evidence_paths": evidence_paths, "agent_steps": agent_steps}

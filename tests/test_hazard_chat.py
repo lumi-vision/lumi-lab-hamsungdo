@@ -11,7 +11,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 from player.hazard_chat import HazardChat
-from server.hazard_subtitles.chat import answer_question
+from server.hazard_subtitles.chat import answer_scene_question as answer_question
 from server.hazard_subtitles.rag_generator import GeminiRagGenerator
 
 
@@ -33,14 +33,17 @@ async def test_real_retrieval_and_generated_answer_have_linked_evidence():
         payload = json.loads(request.content)
         data = json.loads(payload["contents"][0]["parts"][0]["text"])
         assert "W3C-1" in data["sources"] and "O04" in data["sources"]
+        assert "W3C-1" in data["available_evidence_search"]
         assert "30.5%" in data["event_observations"][0]
-        part = {"answer": "포화 적색의 교대 변화가 감지됐어요.", "source_ids": ["O04", "W3C-1"]}
+        part = {"answer": "포화 적색의 교대 변화가 감지됐어요.", "source_ids": ["O04", "W3C-1"],
+                "search_card_id": ""}
         return httpx2.Response(200, json={"candidates": [{"finishReason": "STOP",
                               "content": {"parts": [{"text": json.dumps(part)}]}}]})
     generator = GeminiRagGenerator("fake", "gemini-3.5-flash-lite", httpx2.MockTransport(handler))
     answer = await answer_question(service([EVENT], generator), "", "job", "event-1")
     assert answer["mode"] == "generated"
     assert "30.5%" in answer["text"] and len(answer["sources"]) == 2
+    assert answer["agent_steps"] == [{"action": "answer"}]
     assert all(s["url"].startswith("https://") for s in answer["sources"])
 
 
@@ -55,6 +58,23 @@ async def test_general_followup_missing_and_wrong_event():
     assert "실제 측정값은 확인할 수 없어요" in legacy["text"]
     with pytest.raises(ValueError, match="찾지 못"):
         await answer_question(backend, "왜?", "job", "event-999")
+
+
+@pytest.mark.asyncio
+async def test_agent_rejects_unlinked_card_and_uses_existing_evidence():
+    calls = []
+
+    def handler(request):
+        calls.append(1)
+        part = {"answer": "", "source_ids": [], "search_card_id": "JOR-6"}
+        return httpx2.Response(200, json={"candidates": [{"finishReason": "STOP",
+                              "content": {"parts": [{"text": json.dumps(part)}]}}]})
+
+    generator = GeminiRagGenerator("fake", "gemini-3.5-flash-lite", httpx2.MockTransport(handler))
+    answer = await answer_question(service([EVENT], generator), "", "job", "event-1")
+    assert len(calls) == 1 and answer["mode"] == "fallback"
+    assert not answer["agent_steps"]
+    assert "30.5%" in answer["text"] and answer["sources"]
 
 
 def test_draft_tag_completion_free_text_and_stale_response():
@@ -85,4 +105,11 @@ def test_draft_tag_completion_free_text_and_stale_response():
     chat.input.setText("1번 장면은 왜 잡혔어?")
     chat.submit()
     assert len(sent) == 2 and sent[-1][1]["job_id"] == "xyz"
+    chat.receive(sent[-1][0], {"text": "근거를 찾았어요.", "evidence_paths": [{
+        "topic": "교집합", "rule_ids": ["O02", "O03"], "card_id": "ITU-7",
+        "passage_id": "PDF-ITU-4-1", "page": 5,
+    }], "agent_steps": [{"action": "search_evidence", "card_id": "ITU-7", "title": "빠른 컷",
+                         "new_source_ids": ["PDF-ITU-4-1"]}, {"action": "answer"}]})
+    assert "교집합 → O02 → O03 → ITU-7 → PDF-ITU-4-1" in chat.history.toPlainText()
+    assert "추가 조회 · ITU-7 빠른 컷 → PDF-ITU-4-1" in chat.history.toPlainText()
     chat.close()

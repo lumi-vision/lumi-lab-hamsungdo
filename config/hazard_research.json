@@ -25,10 +25,10 @@
       "bounds": "I_LF ∩ I_ST. 별도 진폭·면적 수치 없음.",
       "limit": "휘도/장면 전환 세 라벨만 상호 배타적. 적색·패턴의 독립 출력은 가능.",
       "url": "https://app.notion.com/p/4211ea0b98e68123944ed25ac32782d5",
-      "sources": [
-        "ITU-2",
-        "ITU-7",
-        "JOR-4"
+      "sources": [],
+      "components": [
+        "O01",
+        "O03"
       ]
     },
     {

@@ -14,7 +14,7 @@ Windows 로컬 영상 플레이어에 MCP 분석 서버를 연결한 실험 프�
 | --- | --- | --- |
 | 일반 장면 설명 | 장면 전환 감지 → 대표 이미지 추출 → Gemini 설명 → 시간축 검증·자막 | `server/agent.py`, `server/scenes.py`, `server/features/vlm.py` |
 | 위험 구간 경고 | 로컬 LUMI 엔진 검출 → 위험 구간 이미지 설명 → 시작 3초 전부터 경고 자막 | `server/hazard_subtitles/service.py`, `detector.py`, `player/timeline.py` |
-| 위험 유형·장면 질문 | 유형 정의·구간 측정값·근거 카드·선택적 PDF 검색 → 답변과 출처 | `server/hazard_subtitles/chat.py`, `rag.py`, `rag_generator.py`, `pdf_rag.py` |
+| 위험 유형·장면 질문 | Gemini의 도구 선택 → 영상 집계·복수 구간 기록·그래프 근거 검색 → 답변과 조회 기록 | `server/hazard_subtitles/chat.py`, `video_chat.py`, `rag_generator.py`, `pdf_rag.py` |
 
 **직접 추가한 부분:** 플레이어, MCP 입출력, 비동기 작업·캐시, 모델 어댑터, 오케스트레이터,
 위험 검출 엔진 호출 어댑터, 경고 자막, 유형 설명·질문·검색 UI.
@@ -58,6 +58,12 @@ Gemini를 사용하는 경로에서는 대표 이미지 또는 질문·검색 �
 `local::detect_scenes` 같은 표기는 Agent 단계의 이름이며, 각각 독립 MCP RPC로 노출한 것은 아니다.
 외부 MCP는 `config/mcp_servers.example.json`을 참고해 등록하고, 이름·허용 도구·실행 경로로 연결한다.
 아직 임의의 외부 MCP나 범용 자율 에이전트를 자동 연결하는 구현은 아니다.
+
+위험 장면 채팅은 별도 경로다. 현재 분석 ID와 선택한 장면들을 `ask_hazard_question`으로 전달한다.
+Gemini가 중간 결과를 읽고 영상 집계·장면 기록·그래프/PDF 근거 검색 중 다음 동작을 선택한다.
+`video_chat.py`의 도구는 이 MCP 호출 내부에서 실행하며, 각각을 독립 MCP RPC로 노출하지 않는다.
+채팅의 **에이전트 조회 기록**과 MCP 응답의 `agent_steps`에서 실제 조회를 확인한다.
+질문당 최대 6회 모델 호출·95초 제한이 있으며, 모델 연결과 일일 한도를 기존 위험 설명 기능과 공유한다.
 
 ## 3. 새 PC에서 실행
 

@@ -14,6 +14,7 @@ from pathlib import Path
 
 from shared.config import PROJECT_ROOT, Settings
 from .pdf_rag import Encoder, INDEX_VERSION, MODEL_REV, index_directory
+from .research_graph import ResearchGraph
 
 MODEL_FILES = {
     "tokenizer.json": ("tokenizer.json", "0b44a9d7b51c3c62626640cda0e2c2f70fdacdc25bbbd68038369d14ebdf4c39"),
@@ -72,7 +73,8 @@ def read_passages(path, doc):
 def build(directory, supplied):
     manifest = json.loads((PROJECT_ROOT / "config/pdf_evidence.json").read_text(encoding="utf8"))
     research = json.loads((PROJECT_ROOT / "config/hazard_research.json").read_text(encoding="utf8"))
-    source_cards = {c["id"]: c for c in research["sources"]}
+    graph = ResearchGraph(research, manifest["passage_metadata"])
+    source_cards = graph.cards
     rules = research["rules"]
     if set(manifest["topics"]) != {r["id"] for r in rules}:
         raise ValueError("위험 유형과 검색용 설명이 일치하지 않습니다.")
@@ -97,15 +99,16 @@ def build(directory, supplied):
             continue
         verified_copy(path, doc["sha256"], local=original, url=doc.get("download"))
         for p in read_passages(path, doc):
-            p["labels"] = [r["label"] for r in rules if set(r["sources"]).intersection(p["cards"])]
             spec = manifest["passage_metadata"].get(p["id"].rsplit("-", 1)[0], {})
-            if "rules" in spec:
-                allowed = {r["label"] for r in rules if r["id"] in spec["rules"]}
-                p["labels"] = [label for label in p["labels"] if label in allowed]
-            p["subject"] = spec.get("subject") or " · ".join(source_cards[c]["title"] for c in p["cards"])
-            if not p["labels"] or not set(p["cards"]) <= source_cards.keys():
+            if not set(p["cards"]) <= source_cards.keys():
                 raise ValueError(f"노션 근거 연결이 없습니다: {p['id']}")
+            p["subject"] = spec.get("subject") or " · ".join(source_cards[c]["title"] for c in p["cards"])
             passages.append(p)
+    paths = graph.passage_paths(graph.walk_rules(graph.rules), passages)
+    for p in passages:
+        p["labels"] = list(dict.fromkeys(path["topic"] for path in paths.get(p["id"], ())))
+        if not p["labels"]:
+            raise ValueError(f"위험 유형에 연결되지 않은 원문입니다: {p['id']}")
     covered = {label for p in passages for label in p["labels"]}
     if covered != {r["label"] for r in rules}:
         raise ValueError("모든 위험 유형에 연결된 PDF 원문이 필요합니다.")

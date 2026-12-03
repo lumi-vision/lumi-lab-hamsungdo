@@ -146,7 +146,7 @@ class MCPClient:
             raise MCPToolError("위험 자막의 유형 설명 또는 시간 정보가 올바르지 않습니다.") from exc
 
     async def ask_hazard_question(self, arguments: dict) -> dict:
-        return await self._call("ask_hazard_question", arguments, timeout=75)
+        return await self._call("ask_hazard_question", arguments, timeout=120)
 
     async def cancel_hazard_subtitle_analysis(self, job_id: str) -> CancelAnalysisResponse:
         response = await self._call("cancel_hazard_subtitle_analysis", {"job_id": job_id})

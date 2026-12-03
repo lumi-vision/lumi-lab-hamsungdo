@@ -1,0 +1,199 @@
+"""Whole-video tools, model-chosen lookup sequences and local MCP chat regressions."""
+
+import json
+from copy import deepcopy
+from types import SimpleNamespace
+
+import httpx2
+import pytest
+
+from server.hazard_subtitles.chat import answer_question
+from server.hazard_subtitles.rag_generator import GeminiRagGenerator, RagGenerationError
+from server.hazard_subtitles.video_chat import VideoTools
+
+FIRST = {"channel": "lum", "relation": "overlap", "start_ms": 33.33, "end_ms": 833.33,
+         "transitions": 7, "min_area_pct": 58.9275, "max_spacing_ms": 300.0,
+         "spacing_stride": 2, "spacing_limit_ms": 333.3}
+EVENTS = [
+    {"event_id": "event-1", "start_ms": 0, "end_ms": 2600, "risk_types": ["휘도 플래시"],
+     "measurements": {"휘도 플래시": [FIRST]}},
+    {"event_id": "event-2", "start_ms": 7633, "end_ms": 9033, "risk_types": ["휘도 플래시"],
+     "measurements": {"휘도 플래시": [{**FIRST, "min_area_pct": 75.6884, "max_spacing_ms": 133.33}]}},
+]
+
+
+def backend(events, generator=None):
+    return SimpleNamespace(result=lambda _: {"events": events}, rag=SimpleNamespace(generator=generator),
+                           configuration_message=None, _consume_request=lambda: None)
+
+
+def choice(action, **kwargs):
+    return {"action": action, "risk_type": "", "scene_numbers": [], "selection": "specified",
+            "query": "", "card_id": "", "reason": "조회 목적", "answer": "", "source_ids": [], **kwargs}
+
+
+def response(payload):
+    return httpx2.Response(200, json={"candidates": [{"finishReason": "STOP",
+                           "content": {"parts": [{"text": json.dumps(payload, ensure_ascii=False)}]}}]})
+
+
+def test_summary_counts_types_once_and_retains_ties_and_empty_results():
+    events = deepcopy(EVENTS)
+    events[0]["risk_types"] += ["적색 플래시", "적색 플래시"]
+    events[1]["risk_types"] += ["적색 플래시"]
+    summary = VideoTools(backend(events), "job").summarize_video()
+    assert [r["count"] for r in summary["counts"]] == [2, 2]
+    assert VideoTools(backend([]), "job").summarize_video()["counts"] == []
+
+
+def test_comparison_precision_legacy_and_invalid_scene():
+    tools = VideoTools(backend(EVENTS), "job")
+    result = tools.read_scenes([], "휘도 플래시", "first_last")
+    delta = result["differences"][0]["second_minus_first"]
+    assert delta == {"transitions": 0, "min_area_pct": 16.7609, "max_spacing_ms": -166.67}
+    with pytest.raises(ValueError):
+        tools.read_scenes([999], "", "specified")
+    legacy = deepcopy(EVENTS)
+    legacy[1]["measurements"] = {}
+    assert not VideoTools(backend(legacy), "job").read_scenes([1, 2], "", "specified")["differences"]
+    incompatible = deepcopy(EVENTS)
+    incompatible[1]["measurements"]["휘도 플래시"][0]["spacing_stride"] = 1
+    assert not VideoTools(backend(incompatible), "job").read_scenes([1, 2], "", "specified")["differences"]
+
+
+@pytest.mark.asyncio
+async def test_model_chooses_followup_using_actual_summary_and_evidence(monkeypatch, tmp_path):
+    monkeypatch.setenv("LUMI_PDF_RAG_DIR", str(tmp_path))
+    phases = []
+    calls = []
+
+    def handler(request):
+        payload = json.loads(request.content)
+        context = json.loads(payload["contents"][0]["parts"][0]["text"])
+        history = context["results"]
+        phases.append(len(history))
+        if not history:
+            return response(choice("summarize_video"))
+        if len(history) == 1:
+            summary = history[0]["result"]["counts"][0]
+            assert summary["count"] == 2 and summary["risk_type"] == "휘도 플래시"
+            return response(choice("read_scenes", risk_type=summary["risk_type"], selection="first_last"))
+        if len(history) == 2:
+            assert history[1]["result"]["differences"][0]["second_minus_first"]["min_area_pct"] == 16.7609
+            return response(choice("search_evidence", risk_type="휘도 플래시", query="휘도 플래시 판정 기준"))
+        assert "O01" in history[2]["result"]["sources"]
+        return response(choice("finish", answer="휘도 플래시가 2구간에서 검출됐어요.",
+                               source_ids=["video-summary", "scene-comparison", "O01"]))
+
+    generator = GeminiRagGenerator("fake", "gemini-3.5-flash-lite", httpx2.MockTransport(handler))
+    service = backend(EVENTS, generator)
+    service.data_dir = tmp_path
+    service._consume_request = lambda: calls.append(1)
+    reply = await answer_question(service, "이 영상의 가장 많은 유형과 첫·마지막 구간을 비교하고 근거도 알려줘.", "job")
+    assert phases == [0, 1, 2, 3] and len(calls) == 4
+    assert reply["topic"] == "휘도 플래시"
+    assert "16.7609" in reply["text"]
+    assert [s.get("tool", s["action"]) for s in reply["agent_steps"]] == [
+        "summarize_video", "read_scenes", "search_evidence", "answer"]
+
+
+@pytest.mark.asyncio
+async def test_single_selected_scene_uses_different_model_chosen_sequence():
+    actions = []
+
+    def handler(request):
+        context = json.loads(json.loads(request.content)["contents"][0]["parts"][0]["text"])
+        actions.append(len(context["results"]))
+        assert context["selected_scenes"] == [2]
+        if not context["results"]:
+            return response(choice("read_scenes", scene_numbers=[2]))
+        return response(choice("finish", answer="선택한 장면의 기록을 확인했어요.", source_ids=["scene-2"]))
+
+    generator = GeminiRagGenerator("fake", "gemini-3.5-flash-lite", httpx2.MockTransport(handler))
+    reply = await answer_question(backend(EVENTS, generator), "이 장면의 기록은?", "job", "event-2")
+    assert actions == [0, 1]
+    assert "75.6884" in reply["text"]
+
+
+@pytest.mark.asyncio
+async def test_duplicate_model_call_stops_and_shows_real_retrieved_record():
+    def handler(request):
+        return response(choice("summarize_video"))
+    generator = GeminiRagGenerator("fake", "gemini-3.5-flash-lite", httpx2.MockTransport(handler))
+    reply = await answer_question(backend(EVENTS, generator), "영상 전체", "job")
+    assert reply["mode"] == "fallback" and "반복" in reply["text"] and "2구간" in reply["text"]
+    assert len(reply["agent_steps"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_unknown_citations_and_invalid_arguments_are_rejected():
+    from server.hazard_subtitles.research_graph import load_research_graph
+
+    for payload in [choice("finish", answer="근거", source_ids=["invented"]),
+                    choice("read_scenes", scene_numbers=[True]),
+                    choice("search_evidence", risk_type="미등록")]:
+        generator = GeminiRagGenerator("fake", "gemini-3.5-flash-lite",
+                                      httpx2.MockTransport(lambda _: response(payload)))
+        with pytest.raises(RagGenerationError):
+            await generator.choose_video_action({"tools": {"read_scenes": "", "search_evidence": "", "finish": ""}},
+                                                {}, load_research_graph(), allow_tools=True)
+
+
+@pytest.mark.asyncio
+async def test_unavailable_model_multi_scene_and_empty_video_fallback():
+    reply = await answer_question(backend(EVENTS), "비교", "job", event_ids=["event-1", "event-2"])
+    assert "16.7609" in reply["text"] and not reply["agent_steps"]
+    reply = await answer_question(backend([]), "영상 전체", "job")
+    assert "저장된 검출 구간이 없어요" in reply["text"]
+    reply = await answer_question(backend(EVENTS), "적색 플래시는 뭔가요?", "job")
+    assert reply["topic"] == "적색 플래시" and reply["sources"]
+
+
+@pytest.mark.asyncio
+async def test_evidence_tool_keeps_explicit_type_and_invalid_selection_is_recoverable(monkeypatch, tmp_path):
+    monkeypatch.setenv("LUMI_PDF_RAG_DIR", str(tmp_path))
+    tools = VideoTools(backend(EVENTS), "job")
+    context = await tools.search_evidence("적색 플래시와 다른 점은?", "휘도 플래시", "")
+    assert "O01" in context["sources"]
+    phases = []
+
+    def handler(request):
+        context = json.loads(json.loads(request.content)["contents"][0]["parts"][0]["text"])
+        phases.append(len(context["results"]))
+        if not context["results"]:
+            return response(choice("read_scenes", scene_numbers=[999]))
+        if len(context["results"]) == 1:
+            assert "error" in context["results"][0]["result"]
+            return response(choice("read_scenes", scene_numbers=[1]))
+        return response(choice("finish", answer="첫 장면 기록을 확인했어요.", source_ids=["scene-1"]))
+
+    generator = GeminiRagGenerator("fake", "gemini-3.5-flash-lite", httpx2.MockTransport(handler))
+    reply = await answer_question(backend(EVENTS, generator), "첫 장면의 기록", "job")
+    assert phases == [0, 1, 2] and reply["mode"] == "generated"
+
+
+def test_player_sends_current_analysis_for_whole_video_and_multiple_scenes():
+    from PySide6.QtWidgets import QApplication
+    from player.hazard_chat import HazardChat
+
+    app = QApplication.instance() or QApplication([])
+    chat = HazardChat(None)
+    events = [SimpleNamespace(start_ms=e["start_ms"], end_ms=e["end_ms"], risk_types=e["risk_types"],
+                              event_id=e["event_id"]) for e in EVENTS]
+    result = SimpleNamespace(hazard_job_id="current-job", hazard_events=events)
+    sent = []
+    chat.submitted.connect(lambda serial, args: sent.append((serial, args)))
+    chat.reset(result)
+    chat.input.setText("이 영상에서 가장 많이 검출된 유형은?")
+    chat.submit()
+    assert sent[-1][1]["job_id"] == "current-job" and sent[-1][1]["event_id"] is None
+    chat.receive(sent[-1][0], {"text": "휘도 플래시 2구간", "agent_steps": [{
+        "action": "tool_call", "tool": "summarize_video", "reason": "영상 전체를 집계",
+        "arguments": {}, "result_summary": "휘도 플래시 2구간"}]})
+    assert "summarize_video" in chat.history.toPlainText()
+    chat.reset(result)
+    chat.input.setText("1번 장면과 2번 장면의 차이를 알려줘")
+    chat.submit()
+    assert sent[-1][1]["event_ids"] == ["event-1", "event-2"]
+    chat.close()
+    app.processEvents()

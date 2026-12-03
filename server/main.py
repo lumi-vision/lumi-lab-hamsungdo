@@ -113,10 +113,11 @@ def create_server(settings: Settings | None = None) -> MCPServer:
 
     @mcp.tool()
     async def ask_hazard_question(question: str, job_id: str | None = None, event_id: str | None = None,
-                                  previous_topic: str | None = None) -> dict[str, Any]:
+                                  previous_topic: str | None = None,
+                                  event_ids: list[str] | None = None) -> dict[str, Any]:
         """위험 유형 또는 선택한 검출 구간에 대해 기록과 문헌을 조회해 답합니다."""
         try:
-            return await answer_question(hazard_subtitles, question, job_id, event_id, previous_topic)
+            return await answer_question(hazard_subtitles, question, job_id, event_id, previous_topic, event_ids)
         except (ValueError, OSError) as exc:
             raise ToolError(str(exc)) from exc
 
