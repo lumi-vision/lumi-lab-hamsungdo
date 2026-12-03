@@ -98,12 +98,13 @@ def test_invalid_values_stop_at_startup(tmp_path, keys, value, where):
     assert where in str(info.value)
 
 
-def test_cnn_source_requires_cnn_class(tmp_path):
-    data = changed(("detector_sources", "휘도 플래시"), "cnn")
-    load_config(write_config(tmp_path, data))
-    data["cnn"]["class_names"] = [name for name in data["cnn"]["class_names"] if name != "휘도 플래시"]
+def test_only_score_class_can_be_routed_to_cnn(tmp_path):
+    assert load_config().cnn_hazard_types() == ["정적 공간 패턴"]
     with pytest.raises(ConfigError, match="휘도 플래시"):
-        load_config(write_config(tmp_path, data, "missing-class.yaml"))
+        load_config(write_config(tmp_path, changed(("detector_sources", "휘도 플래시"), "cnn")))
+    vendor_only = load_config(write_config(tmp_path, changed(("detector_sources", "정적 공간 패턴"), "vendor"),
+                                           "vendor-only.yaml"))
+    assert vendor_only.cnn_hazard_types() == []
 
 
 def test_duplicate_keys_are_rejected(tmp_path):

@@ -145,11 +145,15 @@ class PipelineConfig(Section):
         missing = [name for name in HAZARD_TYPES if name not in self.detector_sources]
         if missing:
             raise ValueError(f"detector_sources에 판정 소스가 없는 유형이 있습니다: {missing}")
-        unsupported = [name for name, source in self.detector_sources.items()
-                       if source == "cnn" and name not in self.cnn.class_names]
+        # CNN 임계값·점수 설정은 score_class 하나에 대한 것이다. 다른 유형까지 CNN으로 판정하려면
+        # 유형별 설정을 먼저 추가해야 하므로, 같은 임계값을 조용히 재사용하지 않고 멈춘다.
+        unsupported = [name for name in self.cnn_hazard_types() if name != self.cnn.score_class]
         if unsupported:
-            raise ValueError(f"cnn이 판정하도록 지정했지만 cnn.class_names에 없는 유형입니다: {unsupported}")
+            raise ValueError(f"cnn으로 판정할 수 있는 유형은 cnn.score_class({self.cnn.score_class})뿐입니다: {unsupported}")
         return self
+
+    def cnn_hazard_types(self) -> list[str]:
+        return [name for name in HAZARD_TYPES if self.detector_sources.get(name) == "cnn"]
 
 
 class _UniqueKeyLoader(yaml.SafeLoader):
