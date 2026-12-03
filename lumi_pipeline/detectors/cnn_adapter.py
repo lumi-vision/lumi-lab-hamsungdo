@@ -163,23 +163,41 @@ class CnnDetector:
         version = hashlib.sha256(self.weights_path().read_bytes()).hexdigest()[:12]
         return ModelInfo(name=self.config.cnn.model, version=version)
 
-    async def infer(self, video_path: Path) -> FrameProbabilities:
+    async def _run_worker(self, video_path: Path, mode: str, extra_args: list[str]) -> dict:
         cnn = self.config.cnn
         expected = self.model_info()
         stdout = await run_detector_worker(WORKER_MODULE, [
-            "--video", str(video_path), "--weights", str(self.weights_path()), "--model", cnn.model,
-            "--image-size", str(cnn.image_size), "--pad", str(cnn.letterbox_pad),
-            "--sample-fps", repr(cnn.sample_fps), "--device", os.getenv("LUMI_DETECTOR_DEVICE", "cpu"),
-            "--batch-size", str(WORKER_BATCH_SIZE),
+            "--mode", mode, "--video", str(video_path), "--weights", str(self.weights_path()),
+            "--model", cnn.model, "--image-size", str(cnn.image_size), "--pad", str(cnn.letterbox_pad),
+            "--device", os.getenv("LUMI_DETECTOR_DEVICE", "cpu"), *extra_args,
         ], timeout_s=self.timeout_s, name="CNN")
         try:
             payload = json.loads(stdout)
-        except ValueError as exc:
+            model = ModelInfo.model_validate(payload["model"])
+        except (ValueError, KeyError, TypeError) as exc:
             raise DetectorError("CNN 검출 결과 형식이 올바르지 않습니다.") from exc
-        frames = FrameProbabilities.from_worker(payload, cnn.class_names)
-        if frames.model != expected:
+        if model != expected:
             raise DetectorError("CNN 워커가 설정과 다른 모델·가중치를 사용했습니다.")
-        return frames
+        return payload
+
+    async def infer(self, video_path: Path) -> FrameProbabilities:
+        payload = await self._run_worker(video_path, "probs", [
+            "--sample-fps", repr(self.config.cnn.sample_fps), "--batch-size", str(WORKER_BATCH_SIZE)])
+        return FrameProbabilities.from_worker(payload, self.config.cnn.class_names)
+
+    async def gradcam(self, video_path: Path, keyframes_ms: Sequence[int]) -> list[dict]:
+        """score_class의 Grad-CAM 요약(키프레임별 bbox·concentration). 히트맵은 워커 밖으로 나오지 않는다."""
+        cnn = self.config.cnn
+        payload = await self._run_worker(video_path, "gradcam", [
+            "--keyframes-ms", ",".join(str(int(ms)) for ms in keyframes_ms),
+            "--target-index", str(cnn.class_names.index(cnn.score_class)),
+            "--gradcam-layer", cnn.gradcam_layer,
+            "--region-threshold", repr(self.config.evidence.gradcam.region_threshold),
+        ])
+        try:
+            return list(payload["gradcam"])
+        except (KeyError, TypeError) as exc:
+            raise DetectorError("Grad-CAM 결과 형식이 올바르지 않습니다.") from exc
 
     async def detect(self, video_path: Path, media_id: str) -> list[DetectedSegment]:
         return segments_from_probabilities(media_id, await self.infer(video_path), self.config)

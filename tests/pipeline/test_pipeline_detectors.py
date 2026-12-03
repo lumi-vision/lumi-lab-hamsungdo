@@ -1,8 +1,6 @@
 import asyncio
-import functools
 import hashlib
 import os
-import subprocess
 
 import pytest
 
@@ -15,8 +13,7 @@ from lumi_pipeline.detectors.cnn_adapter import (
 from lumi_pipeline.detectors.merge import merge_detections, to_hazards
 from lumi_pipeline.detectors.vendor_adapter import VendorDetector, segments_from_vendor
 from server.hazard_subtitles.contracts import Hazard
-from server.hazard_subtitles.detector import REVISION, detector_python
-from server.media import resolve_ffmpeg
+from server.hazard_subtitles.detector import REVISION
 from shared.config import PROJECT_ROOT
 
 MEDIA = "0123456789abcdef" * 4
@@ -243,46 +240,6 @@ def test_to_hazards_groups_identical_intervals_only():
 
 # --- 실제 워커 (검출 전용 Python) ---------------------------------------------------------------------
 
-@functools.lru_cache(maxsize=1)
-def detector_env_ready() -> bool:
-    python = detector_python()
-    if not python.is_file():
-        return False
-    probe = subprocess.run([str(python), "-c", "import torch, torchvision, cv2"], capture_output=True,
-                           timeout=180, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    return probe.returncode == 0
-
-
-@pytest.fixture(scope="module")
-def synthetic_video(tmp_path_factory):
-    video = tmp_path_factory.mktemp("한글 경로") / "정적 패턴 테스트.mp4"
-    subprocess.run([resolve_ffmpeg(), "-v", "error", "-y", "-f", "lavfi", "-i",
-                    "color=c=gray:s=160x90:r=30:d=2", "-vf", "drawgrid=w=8:h=90:t=4:c=white",
-                    "-c:v", "libx264", "-pix_fmt", "yuv420p", str(video)],
-                   stdin=subprocess.DEVNULL, capture_output=True, check=True, timeout=60,
-                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    return video
-
-
-@pytest.fixture(scope="module")
-def random_checkpoint(tmp_path_factory):
-    if not detector_env_ready():
-        pytest.skip("검출 전용 Python(torch, torchvision, cv2)이 없습니다.")
-    path = tmp_path_factory.mktemp("ckpt") / "random_8class.pt"
-    script = (
-        "import sys, torch\n"
-        "from lumi_pipeline.detectors.models_8class import CLASS_NAMES, ResNet18Truncated6\n"
-        "torch.manual_seed(0)\n"
-        "model = ResNet18Truncated6()\n"
-        "torch.save({'model_name': 'resnet18_trunc6', 'num_classes': 8, 'class_names': list(CLASS_NAMES),\n"
-        "            'class_columns': [], 'image_size': 384, 'pad_value': 128, 'dropout': 0.2,\n"
-        "            'model_state_dict': model.state_dict(), 'val_summary': {'accuracy': 0.0}}, sys.argv[1])\n"
-    )
-    subprocess.run([str(detector_python()), "-B", "-c", script, str(path)], cwd=PROJECT_ROOT, check=True,
-                   capture_output=True, timeout=180, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    return path
-
-
 async def test_worker_with_random_init_model(monkeypatch, synthetic_video, random_checkpoint):
     monkeypatch.setenv("LUMI_CNN_WEIGHTS", str(random_checkpoint))
     config = load_config()
@@ -307,9 +264,7 @@ async def test_worker_reports_checkpoint_mismatch(monkeypatch, synthetic_video, 
 
 
 @pytest.mark.skipif(not os.getenv("LUMI_CNN_WEIGHTS"), reason="실제 가중치 테스트는 LUMI_CNN_WEIGHTS가 있을 때만 실행")
-async def test_worker_with_real_weights(synthetic_video):
-    if not detector_env_ready():
-        pytest.skip("검출 전용 Python(torch, torchvision, cv2)이 없습니다.")
+async def test_worker_with_real_weights(detector_env, synthetic_video):
     config = load_config()
     detector = CnnDetector(config)
     async with asyncio.timeout(300):

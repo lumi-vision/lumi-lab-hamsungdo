@@ -69,8 +69,18 @@ class KeyframesConfig(Section):
     max_saturated_ratio: float = Field(ge=0, le=1)
 
 
+class MeasurementConfig(Section):
+    sample_fps: float = Field(gt=0, allow_inf_nan=False)
+
+
+class GradcamConfig(Section):
+    region_threshold: float = Field(gt=0, le=1)
+
+
 class EvidenceConfig(Section):
     keyframes: KeyframesConfig
+    measurement: MeasurementConfig
+    gradcam: GradcamConfig
     adjacent_scenes: int = Field(ge=0)
     transcript: bool
 
