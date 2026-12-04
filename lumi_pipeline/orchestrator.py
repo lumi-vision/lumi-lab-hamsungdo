@@ -11,6 +11,8 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import os
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timezone
@@ -33,7 +35,7 @@ from .detectors.cnn_adapter import CnnDetector
 from .detectors.merge import merge_detections
 from .detectors.vendor_adapter import VendorDetector
 from .export import to_danger_segments
-from .gate import UncertaintyGate
+from .gate import UncertaintyGate, load_ood_reference
 from .store import MAX_JOBS, PipelineStore, cache_key
 from .subtitles import STATIC_PATTERN, SubtitleError, build_warning_result, generate_subtitle
 from .tools import EvidenceError
@@ -71,7 +73,12 @@ class PipelineOrchestrator:
         self.config = config or load_config(os.getenv("LUMI_PIPELINE_CONFIG") or None)
         self.detectors = dict(detectors) if detectors is not None else {
             "cnn": CnnDetector(self.config), "vendor": VendorDetector()}
+        if ood_reference is None and "OOD" in self.config.uncertainty_gate.enabled and os.getenv("LUMI_OOD_REFERENCE"):
+            ood_reference = load_ood_reference(os.environ["LUMI_OOD_REFERENCE"])
         self.gate = UncertaintyGate(self.config, ood_reference=ood_reference)
+        # OOD 기준 분포는 yaml 밖에 있으므로, 켜져 있으면 그 해시를 모델 버전(= 캐시 키)에 넣는다.
+        self.ood_version = (hashlib.sha256(json.dumps(list(ood_reference)).encode()).hexdigest()[:12]
+                            if "OOD" in self.gate.enabled else None)
         self.describer = describer
         self.configuration_message: str | None = None
         if describer is None:
@@ -113,6 +120,8 @@ class PipelineOrchestrator:
             parts.append(f"{source}={version}")
         vlm = f"{self.describer.backend}:{self.describer.model}" if self.describer else "unconfigured"
         parts.append(f"vlm={vlm}+{SCENE_PROMPT_VERSION}+{SUBTITLE_PROMPT_VERSION}")
+        if self.ood_version:
+            parts.append(f"ood={self.ood_version}")
         return ";".join(parts)
 
     def capabilities(self) -> dict[str, Any]:

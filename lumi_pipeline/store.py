@@ -60,6 +60,12 @@ class PipelineStore:
         with self.lock:
             return self.db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
 
+    def completed_jobs(self) -> list[sqlite3.Row]:
+        """캘리브레이션 내보내기용: 완료된 작업(id, media_id, source_path)을 영상 경로 순으로."""
+        with self.lock:
+            return self.db.execute("SELECT id, media_id, source_path FROM jobs WHERE status='completed' "
+                                   "ORDER BY source_path, id").fetchall()
+
     def create(self, job_id: str, media_id: str, source_path: str, model_version: str, config_hash: str) -> None:
         with self.lock, self.db:
             self.db.execute("DELETE FROM segments WHERE job_id=?", (job_id,))

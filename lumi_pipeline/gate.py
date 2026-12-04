@@ -21,9 +21,11 @@ enabled 목록에 있는 트리거만 실행한다(트리거 이름 = 사유 코
 
 from __future__ import annotations
 
+import json
 import math
 import unicodedata
 from collections.abc import Sequence
+from pathlib import Path
 from statistics import fmean, median
 from typing import Callable
 
@@ -108,6 +110,19 @@ def ood_score(segment: DetectedSegment) -> float | None:
         raise GateError("model_extra.class_means는 0 이상인 확률이어야 합니다.")
     entropy = -sum(p * math.log(p) for p in (value / total for value in values) if p > 0)
     return entropy / math.log(len(values))
+
+
+def load_ood_reference(path: str | Path) -> list[float]:
+    """calibration.suggest_thresholds --ood-reference로 만든 JSON에서 기준 분포(정규화 엔트로피)를 읽는다."""
+    try:
+        payload = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise GateError(f"OOD 기준 분포 파일을 읽을 수 없습니다: {path}") from exc
+    values = payload.get("values") if isinstance(payload, dict) else None
+    reference = _numbers(values, "OOD 기준 분포") if values is not None else []
+    if not reference or any(not 0 <= value <= 1 for value in reference):
+        raise GateError("OOD 기준 분포는 0~1 사이 정규화 엔트로피 목록(values)이어야 합니다.")
+    return reference
 
 
 # --- 트리거 ---------------------------------------------------------------------------------------------

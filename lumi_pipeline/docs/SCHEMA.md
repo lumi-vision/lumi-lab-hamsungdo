@@ -112,3 +112,23 @@
 - 자막 생성에 실패한 구간도 빠뜨리지 않고 `scene`에 "장면 설명을 만들지 못했어요"를 적는다.
 - `get_pipeline_result(job_id, format="danger_segments")`가 `{"media_id", "format", "danger_segments": [...]}`로 돌려준다.
 - 이 형식은 이 문서 기준이며, kim-gwanuk 저장소의 `웹플레이어/server/contracts.py`와 직접 대조하지는 못했다.
+
+## 캘리브레이션 신호 CSV (Phase 7)
+
+`python -m lumi_pipeline.calibration.export_signals`가 구간마다 한 행을 쓴다(UTF-8 BOM). 열 순서는
+`export_signals.SIGNAL_COLUMNS`. 신호는 `gate.py`와 같은 함수로 계산하고, 값이 없으면 빈 칸(0으로 채우지 않음),
+참/거짓은 `1`/`0`이다. 사람이 `label`에 `맞음`/`틀림`/`애매함` 중 하나를 채우고 `note`에 메모를 남긴다.
+학습에 쓰지 않은 영상만 라벨링한다(PLAN 부록 A 주의점 2).
+
+`python -m lumi_pipeline.calibration.suggest_thresholds <csv>`는 검토표만 출력하고 `pipeline.yaml`은 바꾸지 않는다.
+
+## OOD 기준 분포 파일
+
+```json
+{"kind": "lumi-ood-reference", "version": 1, "measure": "normalized_entropy(model_extra.class_means)",
+ "selection": "label=맞음, source=cnn", "source_csv": "signals.csv", "count": 3, "values": [0.1, 0.2, 0.3]}
+```
+
+- `suggest_thresholds --ood-reference <파일>`로 만든다. 서버는 `LUMI_OOD_REFERENCE` 환경변수의 경로에서 읽고,
+  `uncertainty_gate.enabled`에 `OOD`가 있을 때만 쓴다. 켜져 있는데 파일이 없으면 시작할 때 멈춘다.
+- 이 파일은 yaml 밖에 있으므로, OOD가 켜져 있으면 파일 내용의 해시를 `model_version`에 넣어 캐시 키가 바뀌게 한다.
