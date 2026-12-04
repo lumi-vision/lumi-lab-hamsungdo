@@ -1,0 +1,387 @@
+"""게이트형 파이프라인 오케스트레이터: Phase 2→5를 고정 순서로 실행한다(설계 원칙 3).
+
+탐지(CNN·vendor) → 구간마다 근거 수집(키프레임·패턴 측정·Grad-CAM·장면 설명·앞뒤 장면·대사)
+→ 불확실 게이트 → 자막(건너뛰기 + 기존 경고). 단계별 진행률을 기록하고, 취소하면 워커 프로세스까지 멈춘다.
+
+- 탐지 실패는 작업 실패다(탐지는 강제). 근거 수집·자막 실패는 그 항목을 null로 두고 SegmentRecord.errors에 사유를 남긴다.
+- 고정 파이프라인과 근거 조회형 MCP 도구는 같은 tools/ 함수를 호출한다. 도구는 캐시를 먼저 읽고 비어 있을 때만 계산한다.
+- 외부 API에는 선택된 JPEG와 텍스트만 보낸다. 허용 폴더 밖 파일은 읽지 않고, 원본 영상은 복사·업로드·삭제하지 않는다.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+from collections.abc import Callable, Mapping, Sequence
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from server.hazard_subtitles.contracts import to_srt
+from server.hazard_subtitles.detector import REVISION, DetectorError
+from server.hazard_subtitles.media import MediaError
+from server.hazard_subtitles.service import resolve_media
+from server.media import VideoProcessingError, probe_video
+from shared.config import Settings
+from shared.media_identity import MediaIdentity
+from shared.schemas import MediaMetadata, SceneInterval
+
+from .config import PipelineConfig, load_config
+from .contracts import DetectedSegment, PipelineResult, SegmentEvidence, SegmentRecord
+from .detectors.base import Detector
+from .detectors.cnn_adapter import CnnDetector
+from .detectors.merge import merge_detections
+from .detectors.vendor_adapter import VendorDetector
+from .export import to_danger_segments
+from .gate import UncertaintyGate
+from .store import MAX_JOBS, PipelineStore, cache_key
+from .subtitles import STATIC_PATTERN, SubtitleError, build_warning_result, generate_subtitle
+from .tools import EvidenceError
+from .tools.adjacent import get_adjacent_scenes, scan_scenes
+from .tools.gradcam import get_gradcam
+from .tools.keyframes import select_keyframes
+from .tools.measure import measure_pattern
+from .tools.scene import analyze_scene
+from .tools.transcript import get_transcript
+from .vlm.base import SCENE_PROMPT_VERSION, SUBTITLE_PROMPT_VERSION, SceneDescriber, VlmError, create_describer
+
+MAX_SEGMENTS = 100      # 기존 위험 자막 서비스와 같은 한 영상당 구간 상한
+MAX_ACTIVE_JOBS = 4
+EXPECTED_ERRORS = (ValueError, DetectorError, MediaError, VideoProcessingError, EvidenceError, SubtitleError, VlmError)
+EVIDENCE_FIELDS = ("keyframes", "measurement", "gradcam", "scene", "adjacent")
+
+
+def gemini_configuration(settings: Settings) -> tuple[str, str | None]:
+    """기존 LocalSubtitleService와 같은 규칙: 무료 프로젝트 확인과 로컬 .env의 API 키가 있어야 Gemini를 쓴다."""
+    confirmed = os.getenv("LUMI_GEMINI_FREE_PROJECT_CONFIRMED", "false").lower() == "true"
+    key = os.getenv("LUMI_GEMINI_API_KEY", "") or settings.gemini_api_key
+    if not confirmed:
+        return key, "결제가 연결되지 않은 Gemini 무료 프로젝트인지 확인한 뒤 설정하세요."
+    if not key:
+        return key, "Gemini API 키를 로컬 .env에 설정한 뒤 서버를 재시작하세요."
+    return key, None
+
+
+class PipelineOrchestrator:
+    def __init__(self, settings: Settings, config: PipelineConfig | None = None, *,
+                 detectors: Mapping[str, Detector] | None = None, describer: SceneDescriber | None = None,
+                 before_request: Callable[[], None] | None = None,
+                 ood_reference: Sequence[float] | None = None) -> None:
+        self.settings = settings
+        self.config = config or load_config(os.getenv("LUMI_PIPELINE_CONFIG") or None)
+        self.detectors = dict(detectors) if detectors is not None else {
+            "cnn": CnnDetector(self.config), "vendor": VendorDetector()}
+        self.gate = UncertaintyGate(self.config, ood_reference=ood_reference)
+        self.describer = describer
+        self.configuration_message: str | None = None
+        if describer is None:
+            self.describer, self.configuration_message = self._make_describer(before_request)
+        self.store = PipelineStore(settings.data_dir / "gated_pipeline")
+        self.tasks: dict[str, asyncio.Task] = {}
+        self.job_slots = asyncio.Semaphore(1)
+        self.start_lock = asyncio.Lock()
+        self.closed = False
+
+    def _make_describer(self, before_request) -> tuple[SceneDescriber | None, str | None]:
+        api_key, model = "", ""
+        if self.config.vlm.backend == "gemini":
+            api_key, message = gemini_configuration(self.settings)
+            if message:
+                return None, message
+            model = self.settings.gemini_model
+        try:
+            return create_describer(self.config.vlm, api_key=api_key, model=model, before_request=before_request), None
+        except VlmError as exc:
+            return None, str(exc)
+
+    # --- 식별·버전 -----------------------------------------------------------------------------------------
+
+    def _identity(self, video_path: str | Path, expected: str | None = None) -> MediaIdentity:
+        return resolve_media(video_path, self.settings.allowed_dirs, expected)
+
+    def model_version(self) -> str:
+        """판정 소스 탐지기 버전 + VLM 백엔드·모델·프롬프트 버전. 하나라도 바뀌면 캐시를 다시 쓰지 않는다."""
+        parts = []
+        for source in sorted(set(self.config.detector_sources.values())):
+            detector = self.detectors[source]
+            if isinstance(detector, CnnDetector):
+                version = detector.model_info().version
+            elif isinstance(detector, VendorDetector):
+                version = REVISION[:12]
+            else:
+                version = str(getattr(detector, "version"))
+            parts.append(f"{source}={version}")
+        vlm = f"{self.describer.backend}:{self.describer.model}" if self.describer else "unconfigured"
+        parts.append(f"vlm={vlm}+{SCENE_PROMPT_VERSION}+{SUBTITLE_PROMPT_VERSION}")
+        return ";".join(parts)
+
+    def capabilities(self) -> dict[str, Any]:
+        return {
+            "feature": "gated_pipeline", "pipeline_version": self.config.pipeline_version,
+            "config_hash": self.config.config_hash, "ready": self.configuration_message is None,
+            "configuration_message": self.configuration_message,
+            "detector_sources": dict(self.config.detector_sources),
+            "vlm_backend": self.config.vlm.backend, "gate_triggers": list(self.gate.enabled),
+            "input": "allowed_local_video_path", "uploads_required": False,
+        }
+
+    # --- 작업 큐 -------------------------------------------------------------------------------------------
+
+    @staticmethod
+    def _job_id(value: str) -> str:
+        if not isinstance(value, str) or len(value) != 64 or any(c not in "0123456789abcdef" for c in value):
+            raise ValueError("서버가 발급한 파이프라인 작업 ID를 사용하세요.")
+        return value
+
+    async def start(self, video_path: str, retry_failed: bool = False) -> dict[str, Any]:
+        if self.closed:
+            raise ValueError("파이프라인 서버가 종료 중입니다.")
+        identity = await asyncio.to_thread(self._identity, video_path)
+        try:
+            model_version = await asyncio.to_thread(self.model_version)
+        except DetectorError as exc:
+            raise ValueError(str(exc)) from exc
+        job_id = cache_key(identity.media_id, model_version, self.config.config_hash)
+        async with self.start_lock:
+            if self.closed:
+                raise ValueError("파이프라인 서버가 종료 중입니다.")
+            existing = self.store.job(job_id)
+            if existing and existing["status"] == "completed":
+                try:
+                    self.store.result(job_id)
+                except ValueError as exc:
+                    self.store.update(job_id, status="failed", stage="failed", error=str(exc))
+                    existing = self.store.job(job_id)
+            if existing and not (retry_failed and existing["status"] in ("failed", "cancelled")):
+                return {"job_id": job_id, "media_id": identity.media_id, "status": existing["status"],
+                        "cached": existing["status"] == "completed"}
+            if sum(not task.done() for task in self.tasks.values()) >= MAX_ACTIVE_JOBS:
+                raise ValueError("분석 대기열이 가득 찼습니다. 진행 중인 작업이 끝난 뒤 다시 요청하세요.")
+            if not existing and self.store.job_count() >= MAX_JOBS:
+                raise ValueError("파이프라인 작업 저장 한도에 도달했습니다.")
+            self.store.create(job_id, identity.media_id, identity.path, model_version, self.config.config_hash)
+            task = asyncio.create_task(self._run(job_id, identity))
+            self.tasks[job_id] = task
+            task.add_done_callback(lambda finished: self.tasks.pop(job_id, None)
+                                   if self.tasks.get(job_id) is finished else None)
+        return {"job_id": job_id, "media_id": identity.media_id, "status": "queued", "cached": False}
+
+    async def _run(self, job_id: str, identity: MediaIdentity) -> None:
+        try:
+            async with self.job_slots:
+                self.store.update(job_id, status="running", stage="probe", progress=1)
+                current = await asyncio.to_thread(self._identity, identity.path, identity.media_id)
+                metadata = await probe_video(Path(current.path), self.settings.ffmpeg_path, self.settings.ffprobe_path)
+
+                async def verify() -> None:
+                    await asyncio.to_thread(self._identity, identity.path, identity.media_id)
+
+                def progress(stage: str, percent: int) -> None:
+                    self.store.update(job_id, stage=stage, progress=percent)
+
+                result = await self.run(Path(current.path), identity.media_id, metadata, progress=progress,
+                                        verify=verify)
+                await verify()
+                self.store.complete(job_id, result)
+        except asyncio.CancelledError:
+            self.store.update(job_id, status="cancelled", stage="cancelled")
+            raise
+        except Exception as exc:
+            message = str(exc) if isinstance(exc, EXPECTED_ERRORS) else "파이프라인 처리 중 오류가 발생했습니다."
+            self.store.update(job_id, status="failed", stage="failed", error=message)
+
+    def status(self, job_id: str) -> dict[str, Any]:
+        row = self.store.job(self._job_id(job_id))
+        if row is None:
+            raise ValueError("파이프라인 작업을 찾을 수 없습니다.")
+        return {"job_id": job_id, "media_id": row["media_id"], "status": row["status"], "stage": row["stage"],
+                "progress": row["progress"], "error_message": row["error"]}
+
+    def _completed(self, job_id: str) -> tuple[Any, PipelineResult]:
+        row = self.store.job(self._job_id(job_id))
+        if row is None:
+            raise ValueError("파이프라인 작업을 찾을 수 없습니다.")
+        result = self.store.result(job_id)
+        self._identity(row["source_path"], row["media_id"])
+        return row, result
+
+    def result(self, job_id: str, format: str = "json") -> dict[str, Any]:
+        _, result = self._completed(job_id)
+        if format == "json":
+            return result.model_dump(mode="json", by_alias=True)
+        if format == "srt":
+            return {"media_id": result.media_id, "format": "srt", "text": to_srt(result.warning.subtitles)}
+        if format == "danger_segments":
+            return {"media_id": result.media_id, "format": "danger_segments",
+                    "danger_segments": to_danger_segments(result)}
+        raise ValueError("format은 json, srt 또는 danger_segments여야 합니다.")
+
+    async def cancel(self, job_id: str) -> dict[str, Any]:
+        self.status(job_id)
+        task = self.tasks.get(job_id)
+        cancelled = task is not None and not task.done()
+        if cancelled:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            self.store.update(job_id, only_active=True, status="cancelled", stage="cancelled")
+        return {**self.status(job_id), "cancelled": cancelled}
+
+    async def close(self) -> None:
+        if self.closed:
+            return
+        self.closed = True
+        tasks = list(self.tasks.items())
+        for _, task in tasks:
+            task.cancel()
+        await asyncio.gather(*(task for _, task in tasks), return_exceptions=True)
+        for job_id, _ in tasks:
+            self.store.update(job_id, only_active=True, status="cancelled", stage="cancelled")
+        self.store.close()
+
+    # --- 고정 순서 실행 ----------------------------------------------------------------------------------------
+
+    async def run(self, video: Path, media_id: str, metadata: MediaMetadata, *,
+                  progress: Callable[[str, int], None] = lambda stage, percent: None,
+                  verify: Callable[[], Any] | None = None) -> PipelineResult:
+        async def check() -> None:
+            if verify is not None:
+                await verify()
+
+        progress("detecting", 5)
+        detections = {}
+        for source in sorted(set(self.config.detector_sources.values())):
+            detections[source] = await self.detectors[source].detect(video, media_id)
+        segments = merge_detections(detections, self.config.detector_sources, media_id)
+        if len(segments) > MAX_SEGMENTS:
+            raise ValueError(f"검출된 위험 구간이 {MAX_SEGMENTS}개를 넘습니다. 영상을 나누어 분석하세요.")
+        if any(segment.end_ms > metadata.duration_ms for segment in segments):
+            raise ValueError("위험 구간이 원본 영상의 길이를 넘습니다.")
+        await check()
+        if segments and self.describer is None:
+            raise ValueError(self.configuration_message or "장면 설명 백엔드가 설정되지 않았습니다.")
+        scenes: list[SceneInterval] | None = None
+        scene_error = None
+        if segments and self.config.evidence.adjacent_scenes:
+            progress("scenes", 40)
+            try:
+                scenes = await scan_scenes(video, metadata, self.settings.ffmpeg_path)
+            except EvidenceError as exc:
+                scene_error = str(exc)
+        records = []
+        for index, segment in enumerate(segments):
+            progress("evidence", 40 + int(50 * index / len(segments)))
+            evidence, errors = await self.collect_evidence(video, segment, scenes, scene_error)
+            decision = self.gate.evaluate(segment, evidence)
+            subtitle = None
+            try:
+                subtitle = await generate_subtitle(segment, evidence, self.describer, self.config)
+            except SubtitleError as exc:
+                errors["subtitle"] = str(exc)
+            records.append(SegmentRecord(
+                media_id=media_id, segment=segment, evidence=evidence, gate=decision, subtitle=subtitle,
+                errors=errors, pipeline_version=self.config.pipeline_version, created_at=datetime.now(timezone.utc),
+            ))
+            await check()
+        progress("warning", 95)
+        model = self.describer.model if self.describer else self.config.pipeline_version
+        warning = build_warning_result(media_id, metadata, model, records)
+        return PipelineResult.assemble(warning, records)
+
+    async def collect_evidence(self, video: Path, segment: DetectedSegment, scenes: list[SceneInterval] | None,
+                               scene_error: str | None = None) -> tuple[SegmentEvidence, dict[str, str]]:
+        errors: dict[str, str] = {}
+        values: dict[str, Any] = {}
+        for step in EVIDENCE_FIELDS:
+            if step == "adjacent" and scenes is None:
+                if self.config.evidence.adjacent_scenes:
+                    errors[step] = scene_error or "장면 경계를 찾지 못했습니다."
+                continue
+            try:
+                values.update(await self._evidence_step(step, video, segment, values, scenes))
+            except EvidenceError as exc:
+                errors[step] = str(exc)
+        try:
+            values["transcript"] = await get_transcript(video, segment, self.config.evidence.transcript)
+        except EvidenceError as exc:
+            errors["transcript"] = str(exc)
+        return SegmentEvidence(**values), errors
+
+    async def _evidence_step(self, step: str, video: Path, segment: DetectedSegment, values: Mapping[str, Any],
+                             scenes: Sequence[SceneInterval] | None) -> dict[str, Any]:
+        """근거 한 항목을 tools/ 함수로 계산한다. 고정 파이프라인과 근거 조회형 MCP 도구가 함께 쓴다."""
+        evidence = self.config.evidence
+        if step == "keyframes":
+            selection = await select_keyframes(video, segment, evidence.keyframes)
+            return {"keyframes_ms": selection.keyframes_ms, "keyframe_quality": selection.keyframe_quality}
+        if step == "measurement":
+            if segment.hazard_type != STATIC_PATTERN:
+                return {}
+            return {"measurement": await measure_pattern(video, segment, evidence.measurement)}
+        if step == "gradcam":
+            if segment.source != "cnn":
+                return {}
+            if not values.get("keyframes_ms"):
+                raise EvidenceError("키프레임이 없어 Grad-CAM을 계산하지 않았습니다.")
+            cnn = self.detectors.get("cnn")
+            return {"gradcam": await get_gradcam(video, segment, values["keyframes_ms"], self.config,
+                                                 detector=cnn if isinstance(cnn, CnnDetector) else None)}
+        if self.describer is None:
+            raise EvidenceError(self.configuration_message or "장면 설명 백엔드가 설정되지 않았습니다.")
+        if step == "scene":
+            if not values.get("keyframes_ms"):
+                raise EvidenceError("키프레임이 없어 장면 설명을 만들지 않았습니다.")
+            source = SegmentEvidence(keyframes_ms=values["keyframes_ms"], keyframe_quality=values["keyframe_quality"])
+            return {"scene": await analyze_scene(video, segment, source, self.describer, self.config.vlm,
+                                                 measurement=values.get("measurement"),
+                                                 ffmpeg_path=self.settings.ffmpeg_path)}
+        if step == "adjacent":
+            return {"adjacent": await get_adjacent_scenes(video, segment, scenes or [], self.describer,
+                                                          evidence.adjacent_scenes,
+                                                          image_max_side=self.config.vlm.image_max_side,
+                                                          ffmpeg_path=self.settings.ffmpeg_path)}
+        raise ValueError(f"알 수 없는 근거 항목입니다: {step}")
+
+    # --- 근거 조회형 도구 (캐시 먼저, 없을 때만 계산) -------------------------------------------------------
+
+    def segment_record(self, job_id: str, segment_id: str) -> dict[str, Any]:
+        self._completed(job_id)
+        return self.store.record(job_id, segment_id).model_dump(mode="json", by_alias=True)
+
+    async def evidence(self, job_id: str, segment_id: str, step: str) -> dict[str, Any]:
+        if step not in EVIDENCE_FIELDS:
+            raise ValueError(f"알 수 없는 근거 항목입니다: {step}")
+        row, _ = await asyncio.to_thread(self._completed, job_id)
+        record = self.store.record(job_id, segment_id)
+        fields = ("keyframes_ms", "keyframe_quality") if step == "keyframes" else (step,)
+        segment = record.segment
+        if step == "measurement" and segment.hazard_type != STATIC_PATTERN:
+            raise ValueError("정적 패턴 측정은 정적 공간 패턴 구간에만 있습니다.")
+        if step == "gradcam" and segment.source != "cnn":
+            raise ValueError("Grad-CAM은 CNN이 판정한 구간에만 있습니다.")
+        current = record.evidence.model_dump(by_alias=True)
+        if all(current[name] is not None for name in fields):
+            return self._evidence_reply(job_id, record, fields, cached=True)
+        video = Path(row["source_path"])
+        values = {name: getattr(record.evidence, name) for name in SegmentEvidence.model_fields}
+        scenes = None
+        if step == "adjacent":
+            if not self.config.evidence.adjacent_scenes:
+                raise ValueError("설정에서 앞뒤 장면 수집이 꺼져 있습니다(evidence.adjacent_scenes: 0).")
+            metadata = await probe_video(video, self.settings.ffmpeg_path, self.settings.ffprobe_path)
+            scenes = await scan_scenes(video, metadata, self.settings.ffmpeg_path)
+        if step in ("gradcam", "scene") and not values.get("keyframes_ms"):
+            values.update(await self._evidence_step("keyframes", video, segment, values, scenes))
+        values.update(await self._evidence_step(step, video, segment, values, scenes))
+        await asyncio.to_thread(self._identity, row["source_path"], row["media_id"])
+        errors = {name: message for name, message in record.errors.items()
+                  if name != step and not (step in ("gradcam", "scene") and name == "keyframes")}
+        updated = record.model_copy(update={"evidence": SegmentEvidence(**values), "errors": errors})
+        updated = SegmentRecord.model_validate(updated.model_dump(by_alias=True))
+        self.store.save_record(job_id, updated)
+        return self._evidence_reply(job_id, updated, fields, cached=False)
+
+    @staticmethod
+    def _evidence_reply(job_id: str, record: SegmentRecord, fields: Sequence[str], *, cached: bool) -> dict[str, Any]:
+        evidence = record.evidence.model_dump(mode="json", by_alias=True)
+        return {"job_id": job_id, "segment_id": record.segment.segment_id, "cached": cached,
+                **{name: evidence[name] for name in fields}}

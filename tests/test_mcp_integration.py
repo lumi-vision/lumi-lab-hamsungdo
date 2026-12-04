@@ -94,6 +94,10 @@ async def test_real_streamable_http_tools_schemas_result_cache_and_cancel(http_s
         "get_hazard_subtitle_status", "get_hazard_subtitle_result", "cancel_hazard_subtitle_analysis",
         "get_hazard_type_explanations",
         "generate_hazard_type_explanations", "get_hazard_rag_trace", "ask_hazard_question",
+        # 게이트형 파이프라인 (기존 15개는 그대로 유지)
+        "start_pipeline_analysis", "get_pipeline_status", "get_pipeline_result", "cancel_pipeline_analysis",
+        "get_segment_evidence", "select_keyframes", "measure_pattern", "get_gradcam", "analyze_scene",
+        "get_adjacent_scenes",
     }
     answer = await client.ask_hazard_question({"question": "적색 플래시는 뭔가요?"})
     assert answer["topic"] == "적색 플래시" and answer["sources"]

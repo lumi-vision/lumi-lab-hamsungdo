@@ -21,6 +21,7 @@ from .contracts import HAZARD_TYPES, DetectorSource, HazardType, ReasonCode, Tex
 
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent / "config" / "pipeline.yaml"
 SAFE_CLASS = "안전"  # CNN의 안전 클래스는 구간을 만들지 않는다.
+WEBPLAYER_SCENE_MAX_CHARS = 240  # 웹플레이어 danger_segments의 scene 상한(SCHEMA.md)
 WARNING_MAX_CHARS = next(m.max_length for m in DescribedHazard.model_fields["description"].metadata
                          if getattr(m, "max_length", None) is not None)
 
@@ -132,7 +133,7 @@ class AreaPhrase(Section):
 
 class SubtitlesConfig(Section):
     warning_max_chars: int = Field(ge=1, le=WARNING_MAX_CHARS)  # 기존 경고 자막 계약보다 길 수 없다
-    scene_line_max_chars: int = Field(ge=1)
+    scene_line_max_chars: int = Field(ge=1, le=WEBPLAYER_SCENE_MAX_CHARS)
     reason_line_max_chars: int = Field(ge=1)
     banned_phrases: list[Text]
     area_phrases: list[AreaPhrase] = Field(min_length=1)

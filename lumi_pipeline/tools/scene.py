@@ -7,19 +7,25 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Protocol, Sequence
 
 from ..config import VlmConfig
-from ..contracts import DetectedSegment, PatternMeasurement, SceneDescription
+from ..contracts import DetectedSegment, KeyframeQuality, PatternMeasurement, SceneDescription
 from ..vlm.base import SCENE_PROMPT_VERSION, SceneDescriber, VlmError
 from . import EvidenceError
 from .frames import keyframe_jpeg
-from .keyframes import KeyframeSelection
 
 SCENE_NOTES = [
     "섬광이나 반복 무늬는 장면 속 사건일 수 있습니다.",
     "측정값은 참고용이며 위험 판정에 쓰지 않습니다.",
 ]
+
+
+class KeyframeSource(Protocol):
+    """KeyframeSelection(방금 고른 키프레임) 또는 캐시된 SegmentEvidence."""
+
+    keyframes_ms: list[int] | None
+    keyframe_quality: list[KeyframeQuality] | None
 
 
 def pick_evenly(values: Sequence[int], count: int) -> list[int]:
@@ -30,7 +36,7 @@ def pick_evenly(values: Sequence[int], count: int) -> list[int]:
     return [values[round(i * (len(values) - 1) / (count - 1))] for i in range(count)]
 
 
-def scene_context(segment: DetectedSegment, selection: KeyframeSelection, used_ms: Sequence[int],
+def scene_context(segment: DetectedSegment, selection: KeyframeSource, used_ms: Sequence[int],
                   measurement: PatternMeasurement | None) -> dict[str, Any]:
     quality = {q.ms: q for q in selection.keyframe_quality}
     context: dict[str, Any] = {
@@ -48,10 +54,12 @@ def scene_context(segment: DetectedSegment, selection: KeyframeSelection, used_m
     return context
 
 
-async def analyze_scene(video_path: Path, segment: DetectedSegment, selection: KeyframeSelection,
+async def analyze_scene(video_path: Path, segment: DetectedSegment, selection: KeyframeSource,
                         describer: SceneDescriber, config: VlmConfig, *,
                         measurement: PatternMeasurement | None = None,
                         ffmpeg_path: str | None = None) -> SceneDescription:
+    if not selection.keyframes_ms or not selection.keyframe_quality:
+        raise EvidenceError("장면 설명에 쓸 키프레임이 없습니다.")
     used = pick_evenly(selection.keyframes_ms, config.max_keyframes)
     images = [await keyframe_jpeg(Path(video_path), ms, config.image_max_side, ffmpeg_path) for ms in used]
     try:

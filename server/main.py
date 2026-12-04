@@ -18,18 +18,25 @@ from server.hazard_subtitles.contracts import Hazard
 from server.hazard_subtitles.service import LocalSubtitleService
 from server.hazard_subtitles.knowledge import explain_types
 from server.hazard_subtitles.chat import answer_question
+from server.media import VideoProcessingError
+from lumi_pipeline.orchestrator import PipelineOrchestrator
+
+PIPELINE_ERRORS = (ValueError, OSError, VideoProcessingError)
 
 
 def create_server(settings: Settings | None = None) -> MCPServer:
     settings = settings or Settings.from_env()
     manager = JobManager(settings)
     hazard_subtitles = LocalSubtitleService(settings)
+    # 게이트형 파이프라인은 기존 위험 자막 서비스와 같은 Gemini 일일 요청 한도를 함께 쓴다.
+    pipeline = PipelineOrchestrator(settings, before_request=hazard_subtitles._consume_request)
 
     @asynccontextmanager
     async def lifespan(server: MCPServer) -> AsyncIterator[dict]:
         try:
             yield {"jobs": manager}
         finally:
+            await pipeline.close()
             await hazard_subtitles.close()
             await manager.close()
 
@@ -160,6 +167,81 @@ def create_server(settings: Settings | None = None) -> MCPServer:
             return await hazard_subtitles.cancel(job_id)
         except ValueError as exc:
             raise ToolError(str(exc)) from exc
+
+    # --- 게이트형 파이프라인: 작업형 ---------------------------------------------------------------------
+
+    @mcp.tool()
+    async def start_pipeline_analysis(video_path: str, retry_failed: bool = False) -> dict[str, Any]:
+        """게이트형 파이프라인(탐지→근거 수집→불확실 게이트→건너뛰기·경고 자막)을 시작합니다. 같은 영상·모델·설정이면 캐시를 씁니다."""
+        try:
+            return await pipeline.start(video_path, retry_failed)
+        except PIPELINE_ERRORS as exc:
+            raise ToolError(str(exc)) from exc
+
+    @mcp.tool()
+    async def get_pipeline_status(job_id: str) -> dict[str, Any]:
+        """파이프라인 작업의 상태·단계·진행률(0~100)·오류를 조회합니다."""
+        try:
+            return pipeline.status(job_id)
+        except PIPELINE_ERRORS as exc:
+            raise ToolError(str(exc)) from exc
+
+    @mcp.tool()
+    async def get_pipeline_result(job_id: str, format: str = "json") -> dict[str, Any]:
+        """완료된 파이프라인 결과를 json(구간 기록·경고 자막), srt(경고 자막), danger_segments(웹플레이어 형식)로 반환합니다."""
+        try:
+            return await asyncio.to_thread(pipeline.result, job_id, format)
+        except PIPELINE_ERRORS as exc:
+            raise ToolError(str(exc)) from exc
+
+    @mcp.tool()
+    async def cancel_pipeline_analysis(job_id: str) -> dict[str, Any]:
+        """대기 중이거나 실행 중인 파이프라인 작업을 취소하고 탐지 워커를 멈춥니다."""
+        try:
+            return await pipeline.cancel(job_id)
+        except PIPELINE_ERRORS as exc:
+            raise ToolError(str(exc)) from exc
+
+    # --- 게이트형 파이프라인: 근거 조회형 (캐시를 먼저 읽고, 없을 때만 계산) ---------------------------------
+
+    @mcp.tool()
+    async def get_segment_evidence(job_id: str, segment_id: str) -> dict[str, Any]:
+        """저장된 구간 기록(탐지 결과·근거·게이트 사유·자막·실패 사유)을 계산 없이 조회합니다."""
+        try:
+            return await asyncio.to_thread(pipeline.segment_record, job_id, segment_id)
+        except PIPELINE_ERRORS as exc:
+            raise ToolError(str(exc)) from exc
+
+    async def evidence_tool(job_id: str, segment_id: str, step: str) -> dict[str, Any]:
+        try:
+            return await pipeline.evidence(job_id, segment_id, step)
+        except PIPELINE_ERRORS as exc:
+            raise ToolError(str(exc)) from exc
+
+    @mcp.tool()
+    async def select_keyframes(job_id: str, segment_id: str) -> dict[str, Any]:
+        """구간의 키프레임(밝기 포화가 아니고 선명한 프레임)과 품질을 조회합니다. 캐시에 없을 때만 계산합니다."""
+        return await evidence_tool(job_id, segment_id, "keyframes")
+
+    @mcp.tool()
+    async def measure_pattern(job_id: str, segment_id: str) -> dict[str, Any]:
+        """정적 공간 패턴 구간의 면적 비율·줄무늬 쌍 수·cpd를 조회합니다. 설명 근거일 뿐 판정에 쓰지 않습니다."""
+        return await evidence_tool(job_id, segment_id, "measurement")
+
+    @mcp.tool()
+    async def get_gradcam(job_id: str, segment_id: str) -> dict[str, Any]:
+        """CNN 구간의 키프레임별 Grad-CAM 요약(bbox·집중도)을 조회합니다. 히트맵 원본은 내보내지 않습니다."""
+        return await evidence_tool(job_id, segment_id, "gradcam")
+
+    @mcp.tool()
+    async def analyze_scene(job_id: str, segment_id: str) -> dict[str, Any]:
+        """키프레임과 측정 요약으로 만든 구간 장면 설명을 조회합니다. 없으면 VLM을 1회 호출합니다."""
+        return await evidence_tool(job_id, segment_id, "scene")
+
+    @mcp.tool()
+    async def get_adjacent_scenes(job_id: str, segment_id: str) -> dict[str, Any]:
+        """위험 구간 직전·직후 장면의 한 줄 캡션을 조회합니다. 없으면 장면당 1장만 VLM으로 설명합니다."""
+        return await evidence_tool(job_id, segment_id, "adjacent")
 
     return mcp
 

@@ -7,6 +7,7 @@ from typing import Any
 
 from mcp import Client
 
+from player.skip_subtitles import SkipSubtitleResult, parse_pipeline_result
 from shared.schemas import (
     AnalysisOptions,
     AnalysisResult,
@@ -147,6 +148,29 @@ class MCPClient:
 
     async def ask_hazard_question(self, arguments: dict) -> dict:
         return await self._call("ask_hazard_question", arguments, timeout=120)
+
+    # --- 게이트형 파이프라인 (건너뛰기 자막 표시용) ---------------------------------------------------------
+
+    async def start_pipeline_analysis(self, video_path: str, *, retry_failed: bool = False) -> StartAnalysisResponse:
+        return StartAnalysisResponse.model_validate(await self._call(
+            "start_pipeline_analysis", {"video_path": video_path, "retry_failed": retry_failed},
+        ))
+
+    async def get_pipeline_status(self, job_id: str) -> JobStatusResponse:
+        return JobStatusResponse.model_validate(await self._call("get_pipeline_status", {"job_id": job_id}))
+
+    async def get_pipeline_result(self, job_id: str) -> SkipSubtitleResult:
+        payload = await self._call("get_pipeline_result", {"job_id": job_id, "format": "json"})
+        try:
+            return parse_pipeline_result(payload)
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            raise MCPToolError("건너뛰기 자막 결과의 형식이 올바르지 않습니다.") from exc
+
+    async def cancel_pipeline_analysis(self, job_id: str) -> CancelAnalysisResponse:
+        response = await self._call("cancel_pipeline_analysis", {"job_id": job_id})
+        return CancelAnalysisResponse.model_validate({
+            "job_id": response["job_id"], "status": response["status"], "cancelled": response["cancelled"],
+        })
 
     async def cancel_hazard_subtitle_analysis(self, job_id: str) -> CancelAnalysisResponse:
         response = await self._call("cancel_hazard_subtitle_analysis", {"job_id": job_id})

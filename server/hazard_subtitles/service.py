@@ -27,6 +27,28 @@ from .detector import DetectorError, REVISION, detect_hazards, detector_ready
 from .rag import HazardRag
 from .rag_generator import GeminiRagGenerator
 
+VIDEO_SUFFIXES = {
+    ".mp4", ".mkv", ".avi", ".mov", ".webm", ".m4v", ".wmv",
+    ".mpg", ".mpeg", ".ts", ".mts", ".m2ts", ".ogv",
+}
+
+
+def resolve_media(video_path: str | Path, allowed_dirs, expected: str | None = None) -> MediaIdentity:
+    """허용 폴더 안의 일반 영상 파일만 식별한다. expected가 있으면 파일이 바뀌지 않았는지도 확인한다."""
+    try:
+        path = Path(video_path).expanduser().resolve(strict=True)
+        roots = tuple(Path(root).expanduser().resolve() for root in allowed_dirs)
+        if not any(path.is_relative_to(root) for root in roots):
+            raise ValueError("영상이 LUMI_ALLOWED_DIRS의 허용 폴더 밖에 있습니다.")
+        if not path.is_file() or path.suffix.lower() not in VIDEO_SUFFIXES:
+            raise ValueError("지원하는 일반 영상 파일을 선택하세요.")
+        identity = identify_media(path)
+    except (OSError, RuntimeError) as exc:
+        raise ValueError("로컬 영상 파일을 읽을 수 없습니다.") from exc
+    if expected is not None and identity.media_id != expected:
+        raise ValueError("영상 파일이 변경되었습니다. 영상을 다시 열고 분석하세요.")
+    return identity
+
 
 class LocalSubtitleService:
     def __init__(self, root_settings: Settings, *, captioner: Any = None,
@@ -83,22 +105,7 @@ class LocalSubtitleService:
             self.db.execute(query, values)
 
     def _identity(self, video_path: str | Path, expected: str | None = None) -> MediaIdentity:
-        try:
-            path = Path(video_path).expanduser().resolve(strict=True)
-            roots = tuple(Path(root).expanduser().resolve() for root in self.settings.allowed_dirs)
-            if not any(path.is_relative_to(root) for root in roots):
-                raise ValueError("영상이 LUMI_ALLOWED_DIRS의 허용 폴더 밖에 있습니다.")
-            if not path.is_file() or path.suffix.lower() not in {
-                ".mp4", ".mkv", ".avi", ".mov", ".webm", ".m4v", ".wmv",
-                ".mpg", ".mpeg", ".ts", ".mts", ".m2ts", ".ogv",
-            }:
-                raise ValueError("지원하는 일반 영상 파일을 선택하세요.")
-            identity = identify_media(path)
-        except (OSError, RuntimeError) as exc:
-            raise ValueError("로컬 영상 파일을 읽을 수 없습니다.") from exc
-        if expected is not None and identity.media_id != expected:
-            raise ValueError("영상 파일이 변경되었습니다. 영상을 다시 열고 분석하세요.")
-        return identity
+        return resolve_media(video_path, self.settings.allowed_dirs, expected)
 
     @staticmethod
     def _job_id(value: str) -> str:

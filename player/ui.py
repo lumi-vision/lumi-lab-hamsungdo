@@ -21,19 +21,31 @@ from PySide6.QtWidgets import (
 
 from player.mcp_client import MCPClient, MCPConnectionError, MCPToolError
 from player.hazard_chat import HazardChat
+from player.skip_subtitles import SkipSubtitleResult, SkipTimeline
 from player.timeline import CaptionTimeline, format_time
 from shared.config import Settings
 from shared.media_identity import identify_media
 from shared.schemas import AnalysisOptions, AnalysisResult, CapabilitiesResponse
+
+# 분석 종류별 (상태, 결과, 취소) MCP 클라이언트 메서드 이름
+JOB_METHODS = {
+    "scene": ("get_job_status", "get_analysis_result", "cancel_analysis"),
+    "hazard": ("get_hazard_subtitle_status", "get_hazard_subtitle_result", "cancel_hazard_subtitle_analysis"),
+    "pipeline": ("get_pipeline_status", "get_pipeline_result", "cancel_pipeline_analysis"),
+}
+PIPELINE_TOOLS = {"start_pipeline_analysis", "get_pipeline_status", "get_pipeline_result", "cancel_pipeline_analysis"}
+PIPELINE_TOOLTIP = "탐지기 판정 → 근거 수집 → 불확실 게이트 → 건너뛰기 자막을 고정 순서로 실행합니다."
 
 
 class NetworkWorker(QThread):
     connection_changed = Signal(bool, str)
     capabilities_ready = Signal(object)
     hazard_capabilities_ready = Signal(object)
+    pipeline_available = Signal(bool)
     identity_ready = Signal(int, str)
     job_changed = Signal(int, object)
     result_ready = Signal(int, object)
+    skip_subtitles_ready = Signal(int, object)
     operation_error = Signal(int, str)
     analysis_finished = Signal(int)
     chat_ready = Signal(int, object)
@@ -77,7 +89,7 @@ class NetworkWorker(QThread):
                     # Keep the snapshot taken when the file was opened. An
                     # analysis request must never replace it with a newer file.
                     identity_tasks = {args[0]: spawn(self._identify(*args))}
-                elif command in {"analyze", "analyze_hazards"}:
+                elif command in {"analyze", "analyze_hazards", "analyze_pipeline"}:
                     if analysis_task is not None and not analysis_task.done():
                         self.operation_error.emit(args[0], "이전 분석의 취소가 끝난 뒤 다시 시도하세요.")
                         self.analysis_finished.emit(args[0])
@@ -88,6 +100,7 @@ class NetworkWorker(QThread):
                             args[2] if command == "analyze" and len(args) > 2 else None,
                             args[2] if command == "analyze_hazards" else None,
                             command == "analyze_hazards" and args[2] is None,
+                            pipeline=command == "analyze_pipeline",
                         ))
                 elif command == "cancel":
                     if cancel_event is not None:
@@ -129,6 +142,7 @@ class NetworkWorker(QThread):
                     self.hazard_capabilities_ready.emit({"ready": False, "configuration_message": f"위험 자막 설정 조회 실패: {exc}"})
             else:
                 self.hazard_capabilities_ready.emit({"ready": False, "configuration_message": "연결된 서버에 위험 자막 기능이 없습니다."})
+            self.pipeline_available.emit(PIPELINE_TOOLS.issubset(tools))
             self.connection_changed.emit(True, f"MCP 연결됨 · {capabilities.model_version}")
         except Exception as exc:
             self.connection_changed.emit(False, f"MCP 연결 실패 · {exc}")
@@ -155,9 +169,13 @@ class NetworkWorker(QThread):
         options: AnalysisOptions | None = None,
         hazards_file: str | None = None,
         auto_hazards: bool = False,
+        *,
+        pipeline: bool = False,
     ) -> None:
         job_id: str | None = None
         hazard_mode = hazards_file is not None or auto_hazards
+        mode = "pipeline" if pipeline else "hazard" if hazard_mode else "scene"
+        status_name, result_name, cancel_name = JOB_METHODS[mode]
         try:
             opened_identity = await asyncio.shield(opened_identity_task) if opened_identity_task is not None else None
             if opened_identity is None:
@@ -167,7 +185,9 @@ class NetworkWorker(QThread):
                 raise RuntimeError("열려 있는 영상 파일이 변경되었습니다. 영상을 다시 여세요.")
             if cancel_event.is_set():
                 return
-            if hazard_mode:
+            if pipeline:
+                started = await self.client.start_pipeline_analysis(path)
+            elif hazard_mode:
                 hazards = await asyncio.to_thread(self._read_hazards, hazards_file, identity.media_id) if hazards_file else None
                 started = await self.client.start_hazard_subtitle_analysis(path, hazards)
             else:
@@ -178,21 +198,18 @@ class NetworkWorker(QThread):
                 raise RuntimeError("분석을 시작하는 동안 영상 파일이 변경되었습니다. 영상을 다시 여세요.")
             while True:
                 if cancel_event.is_set():
-                    cancelled = await (self.client.cancel_hazard_subtitle_analysis(job_id) if hazard_mode
-                                       else self.client.cancel_analysis(job_id))
+                    cancelled = await getattr(self.client, cancel_name)(job_id)
                     self.job_changed.emit(generation, {"status": cancelled.status, "progress": 0})
                     return
-                status = await (self.client.get_hazard_subtitle_status(job_id) if hazard_mode
-                                else self.client.get_job_status(job_id))
+                status = await getattr(self.client, status_name)(job_id)
                 self.job_changed.emit(generation, status.model_dump())
                 if status.status == "completed":
-                    result = await (self.client.get_hazard_subtitle_result(job_id) if hazard_mode
-                                    else self.client.get_analysis_result(job_id))
+                    result = await getattr(self.client, result_name)(job_id)
                     current = await asyncio.to_thread(identify_media, Path(path))
                     if result.media_id != identity.media_id or current.media_id != identity.media_id:
                         raise RuntimeError("영상이 변경되어 분석 결과를 표시하지 않습니다. 영상을 다시 여세요.")
                     if not cancel_event.is_set():
-                        self.result_ready.emit(generation, result)
+                        (self.skip_subtitles_ready if pipeline else self.result_ready).emit(generation, result)
                     return
                 if status.status in ("failed", "cancelled"):
                     if status.status == "failed":
@@ -204,10 +221,7 @@ class NetworkWorker(QThread):
                     pass
         except asyncio.CancelledError:
             if job_id is not None:
-                cancellation = asyncio.create_task(
-                    self.client.cancel_hazard_subtitle_analysis(job_id) if hazard_mode
-                    else self.client.cancel_analysis(job_id)
-                )
+                cancellation = asyncio.create_task(getattr(self.client, cancel_name)(job_id))
                 cancellation.add_done_callback(lambda task: task.exception() if not task.cancelled() else None)
                 try:
                     async with asyncio.timeout(1.0):
@@ -252,6 +266,7 @@ QMainWindow, QWidget { background: #10151e; color: #e5edf7; font-family: 'Segoe 
 QLabel#brand { color: #c4b5fd; font-size: 25px; font-weight: 700; }
 QLabel#subtitle { color: #93a4bc; font-size: 12px; }
 QLabel#caption { background: #080d15; color: #f8fafc; border-radius: 8px; padding: 14px; font-size: 18px; }
+QLabel#skip { background: #1e1b4b; color: #e0e7ff; border: 1px solid #4338ca; border-radius: 8px; padding: 10px; font-size: 15px; }
 QFrame#panel { background: #192130; border: 1px solid #2b374d; border-radius: 10px; }
 QFrame#panel QLabel, QFrame#panel QCheckBox { background: transparent; }
 QPushButton { background: #253148; border: 1px solid #3a4964; border-radius: 6px; padding: 8px 14px; }
@@ -294,6 +309,8 @@ class PlayerWindow(QMainWindow):
         self._analysis_mode = "scene"
         self._hazard_knowledge_result: AnalysisResult | None = None
         self._hazard_knowledge_signature: tuple | None = None
+        self.skip_timeline = SkipTimeline()
+        self._pipeline_ready = False
         self.setWindowTitle("LUMI · 로컬 미디어 플레이어")
         self.resize(1180, 820)
         self.setMinimumSize(850, 650)
@@ -310,6 +327,8 @@ class PlayerWindow(QMainWindow):
         self.worker.identity_ready.connect(self._identity_ready)
         self.worker.job_changed.connect(self._job_changed)
         self.worker.result_ready.connect(self._result_ready)
+        self.worker.pipeline_available.connect(self._pipeline_available)
+        self.worker.skip_subtitles_ready.connect(self._skip_ready)
         self.worker.operation_error.connect(self._operation_error)
         self.worker.analysis_finished.connect(self._analysis_finished)
         self.worker.finished.connect(self._on_worker_finished)
@@ -365,6 +384,14 @@ class PlayerWindow(QMainWindow):
         self.caption_label.setWordWrap(True)
         self.caption_label.setMinimumHeight(72)
         layout.addWidget(self.caption_label)
+        # 건너뛰기 자막(게이트형 파이프라인). 기존 경고 자막 줄과 따로 표시하고, 내용이 없으면 숨긴다.
+        self.skip_label = QLabel("")
+        self.skip_label.setObjectName("skip")
+        self.skip_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.skip_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.skip_label.setWordWrap(True)
+        self.skip_label.setVisible(False)
+        layout.addWidget(self.skip_label)
 
         seek_row = QHBoxLayout()
         self.seek_slider = QSlider(Qt.Orientation.Horizontal)
@@ -416,6 +443,12 @@ class PlayerWindow(QMainWindow):
         self.hazard_button.setToolTip("로컬 루미가 현재 영상의 위험을 직접 검출하고 경고 자막을 생성합니다.")
         self.hazard_button.clicked.connect(lambda: self.start_hazard_analysis())
         row.addWidget(self.hazard_button)
+        self.pipeline_button = QPushButton("게이트형 분석 · 건너뛰기 자막")
+        self.pipeline_button.setObjectName("secondary")
+        self.pipeline_button.setEnabled(False)
+        self.pipeline_button.setToolTip(PIPELINE_TOOLTIP)
+        self.pipeline_button.clicked.connect(self.start_pipeline_analysis)
+        row.addWidget(self.pipeline_button)
         self.cancel_button = QPushButton("분석 취소")
         self.cancel_button.setEnabled(False)
         self.cancel_button.clicked.connect(self.cancel_analysis)
@@ -547,6 +580,7 @@ class PlayerWindow(QMainWindow):
         self.timeline.clear()
         self.caption_list.clear()
         self.caption_label.clear()
+        self._clear_skip()
         self._hazard_knowledge_result = None
         self._hazard_knowledge_signature = None
         self._refresh_hazard_knowledge()
@@ -564,6 +598,7 @@ class PlayerWindow(QMainWindow):
         self.stop_button.setEnabled(True)
         self.analyze_button.setEnabled(self._provider_ready)
         self.hazard_button.setEnabled(self._hazard_ready)
+        self.pipeline_button.setEnabled(self._pipeline_ready)
         self.worker.submit("identify", self.generation, self.video_path)
 
     def toggle_playback(self) -> None:
@@ -618,6 +653,7 @@ class PlayerWindow(QMainWindow):
         self._analysis_mode = "scene"
         self.analyze_button.setEnabled(False)
         self.hazard_button.setEnabled(False)
+        self.pipeline_button.setEnabled(False)
         self.cancel_button.setEnabled(True)
         self.progress_bar.setValue(0)
         self.analysis_label.setText(f"분석 요청 중… · {self._analysis_context()}")
@@ -647,10 +683,24 @@ class PlayerWindow(QMainWindow):
         self._analyzing = True
         self.analyze_button.setEnabled(False)
         self.hazard_button.setEnabled(False)
+        self.pipeline_button.setEnabled(False)
         self.cancel_button.setEnabled(True)
         self.progress_bar.setValue(0)
         self.analysis_label.setText("위험 자막 요청 중… · " + self._hazard_description)
         self.worker.submit("analyze_hazards", self.generation, self.video_path, str(hazards_file) if hazards_file is not None else None)
+
+    def start_pipeline_analysis(self) -> None:
+        if not self.video_path or self._analyzing or not self._pipeline_ready:
+            return
+        self._analysis_mode = "pipeline"
+        self._analyzing = True
+        self.analyze_button.setEnabled(False)
+        self.hazard_button.setEnabled(False)
+        self.pipeline_button.setEnabled(False)
+        self.cancel_button.setEnabled(True)
+        self.progress_bar.setValue(0)
+        self.analysis_label.setText(f"건너뛰기 자막 요청 중… · {self._analysis_context()}")
+        self.worker.submit("analyze_pipeline", self.generation, self.video_path)
 
     def _maybe_auto_hazard(self) -> None:
         if (self._auto_hazard_pending and self._auto_hazard_supported and self._hazard_ready
@@ -670,10 +720,14 @@ class PlayerWindow(QMainWindow):
         if not connected:
             self._hazard_ready = False
             self.hazard_button.setEnabled(False)
+            self._pipeline_ready = False
+            self.pipeline_button.setEnabled(False)
 
     def _analysis_context(self) -> str:
         if self._analysis_mode == "hazard":
             return self._hazard_description
+        if self._analysis_mode == "pipeline":
+            return "게이트형 파이프라인 · 탐지 → 근거 수집 → 불확실 게이트 → 건너뛰기 자막"
         if not self._provider_ready:
             return self._configuration_message or "AI 모델 설정이 필요합니다 (.env)."
         if self._provider == "mock":
@@ -715,6 +769,7 @@ class PlayerWindow(QMainWindow):
                 self.timeline.clear()
                 self.caption_list.clear()
                 self.caption_label.clear()
+                self._clear_skip()
                 self.chat.reset()
                 self.scene_question.setEnabled(False)
                 self._hazard_knowledge_result = None
@@ -738,6 +793,8 @@ class PlayerWindow(QMainWindow):
             "validation": "결과 검증", "validate": "결과 검증",
             "storage": "결과 저장", "persist": "결과 저장",
             "extracting": "위험 구간 대표 이미지 추출", "describing": "짧은 장면 설명 생성",
+            "detecting": "위험 구간 탐지", "scenes": "장면 전환 감지",
+            "evidence": "근거 수집 · 건너뛰기 자막 생성", "warning": "경고 자막 정리",
         }
         stage = status.get("stage")
         detail = f" · {stages.get(stage, stage)}" if stage else ""
@@ -776,12 +833,41 @@ class PlayerWindow(QMainWindow):
             self._analyzing = False
             self.analyze_button.setEnabled(self.video_path is not None and self._provider_ready)
             self.hazard_button.setEnabled(self.video_path is not None and self._hazard_ready)
+            self.pipeline_button.setEnabled(self.video_path is not None and self._pipeline_ready)
             self.cancel_button.setEnabled(False)
 
     def _refresh_caption(self) -> None:
         text = self.timeline.caption_at(self.media_player.position(), self.media_id) if self.caption_toggle.isChecked() else ""
         self.caption_label.setText(text)
+        self._refresh_skip()
         self._refresh_hazard_knowledge()
+
+    # --- 건너뛰기 자막 (게이트형 파이프라인) ---------------------------------------------------------------
+
+    def _pipeline_available(self, available: bool) -> None:
+        self._pipeline_ready = available
+        self.pipeline_button.setEnabled(self.video_path is not None and available and not self._analyzing)
+        self.pipeline_button.setToolTip(PIPELINE_TOOLTIP if available else "연결된 서버에 게이트형 파이프라인 기능이 없습니다.")
+
+    def _skip_ready(self, generation: int, result: SkipSubtitleResult) -> None:
+        if generation != self.generation or result.media_id != self.media_id:
+            return
+        self.skip_timeline.load(result)
+        self.progress_bar.setValue(100)
+        self.analysis_label.setText(
+            f"건너뛰기 자막 완료 · 위험 구간 {len(result.cues)}개 · 불확실 {result.uncertain_count}개 · 게이트형 파이프라인")
+        self._refresh_skip()
+
+    def _clear_skip(self) -> None:
+        self.skip_timeline.clear()
+        self.skip_label.clear()
+        self.skip_label.setVisible(False)
+
+    def _refresh_skip(self, position_ms: int | None = None) -> None:
+        position = self.media_player.position() if position_ms is None else position_ms
+        text = self.skip_timeline.text_at(position, self.media_id) if self.caption_toggle.isChecked() else ""
+        self.skip_label.setText(text)
+        self.skip_label.setVisible(bool(text))
 
     def _toggle_hazard_knowledge(self, expanded: bool) -> None:
         self.hazard_knowledge_browser.setVisible(expanded)

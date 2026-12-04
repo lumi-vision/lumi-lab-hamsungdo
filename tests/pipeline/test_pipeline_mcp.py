@@ -1,0 +1,135 @@
+"""Phase 6 MCP 통합 테스트: 실제 server.main 서브프로세스(Streamable HTTP)에서 파이프라인 도구를 호출한다.
+
+탐지기는 실제 경로(검출 전용 Python의 CNN 워커 + vendor 엔진)를 쓰고, VLM만 설정 파일에서 fake로 바꾼다.
+CNN 가중치는 무작위 초기화 체크포인트라서 정적 패턴 구간 수는 확인하지 않는다.
+"""
+
+import asyncio
+import os
+import socket
+import subprocess
+import sys
+import time
+
+import pytest
+from mcp import Client
+
+from lumi_pipeline.config import DEFAULT_CONFIG_PATH
+from lumi_pipeline.contracts import PipelineResult
+from player.mcp_client import MCPClient
+from shared.config import PROJECT_ROOT
+
+PIPELINE_TOOLS = {
+    "start_pipeline_analysis", "get_pipeline_status", "get_pipeline_result", "cancel_pipeline_analysis",
+    "get_segment_evidence", "select_keyframes", "measure_pattern", "get_gradcam", "analyze_scene",
+    "get_adjacent_scenes",
+}
+
+
+@pytest.fixture(scope="module")
+def flash_video(make_video):
+    # 흰 화면을 5프레임 중 2프레임씩 반전 → vendor 엔진이 플래시 계열 구간을 만든다.
+    return make_video("섬광 MCP.mp4", "color=c=white:s=160x90:r=30:d=2", "negate=enable='lt(mod(n,5),2)'")
+
+
+@pytest.fixture(scope="module")
+def pipeline_server(tmp_path_factory, detector_env, random_checkpoint, flash_video):
+    folder = tmp_path_factory.mktemp("pipeline-server")
+    config = folder / "pipeline_fake_vlm.yaml"
+    text = DEFAULT_CONFIG_PATH.read_text(encoding="utf-8")
+    assert "backend: gemini" in text
+    config.write_text(text.replace("backend: gemini", "backend: fake", 1), encoding="utf-8")
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    environment = {
+        **os.environ,
+        "LUMI_HOST": "127.0.0.1", "LUMI_PORT": str(port),
+        "LUMI_MCP_URL": f"http://127.0.0.1:{port}/mcp",
+        "LUMI_DATA_DIR": str(folder / "data"),
+        "LUMI_ALLOWED_DIRS": str(flash_video.parent),
+        "LUMI_PIPELINE_CONFIG": str(config),
+        "LUMI_CNN_WEIGHTS": str(random_checkpoint),
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "LUMI_CAPTION_BACKEND": "mock", "LUMI_MODEL_VERSION": "mock-v1",
+        "LUMI_SCENE_DETECTION": "false",
+        "LUMI_GEMINI_FREE_PROJECT_CONFIRMED": "false",
+    }
+    with (folder / "server.log").open("w", encoding="utf-8") as log:
+        process = subprocess.Popen(
+            [sys.executable, "-B", "-m", "server.main"], cwd=PROJECT_ROOT,
+            env=environment, stdout=log, stderr=subprocess.STDOUT,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        try:
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                if process.poll() is not None:
+                    pytest.fail((folder / "server.log").read_text(encoding="utf-8"))
+                try:
+                    with socket.create_connection(("127.0.0.1", port), timeout=0.1):
+                        break
+                except OSError:
+                    time.sleep(0.1)
+            else:
+                pytest.fail("MCP HTTP 서버가 30초 안에 시작되지 않았습니다.")
+            yield environment["LUMI_MCP_URL"], folder
+        finally:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+
+
+async def call(client, name, arguments):
+    response = await client.call_tool(name, arguments)
+    assert not response.is_error, response.content
+    return response.structured_content
+
+
+async def test_pipeline_tools_over_streamable_http(pipeline_server, flash_video):
+    url, folder = pipeline_server
+    async with Client(url) as client:
+        tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+        assert PIPELINE_TOOLS <= set(tools)
+        for name in PIPELINE_TOOLS:
+            assert tools[name].input_schema["type"] == "object" and tools[name].output_schema["type"] == "object"
+        assert {"job_id", "segment_id"} <= set(tools["get_gradcam"].input_schema["properties"])
+
+        started = await call(client, "start_pipeline_analysis", {"video_path": str(flash_video)})
+        job_id = started["job_id"]
+        assert started["status"] == "queued" and started["cached"] is False
+        async with asyncio.timeout(600):
+            while (status := await call(client, "get_pipeline_status", {"job_id": job_id}))["status"] in {
+                    "queued", "running"}:
+                await asyncio.sleep(0.2)
+        assert status["status"] == "completed", (status, (folder / "server.log").read_text(encoding="utf-8"))
+
+        result = PipelineResult.model_validate(await call(client, "get_pipeline_result", {"job_id": job_id}))
+        flashes = [record for record in result.segments if record.segment.source == "vendor"]
+        assert flashes, result.segments                               # 실제 vendor 엔진이 섬광 구간을 찾았다
+        assert result.media_id == started["media_id"]
+        assert len({record.gate.config_hash for record in result.segments}) == 1
+        for record in result.segments:
+            assert record.subtitle is not None and record.subtitle.scene_line == "[가짜 LLM] 구간 장면 문장"
+        exported = await call(client, "get_pipeline_result", {"job_id": job_id, "format": "danger_segments"})
+        assert len(exported["danger_segments"]) == len(result.segments)
+
+        segment_id = flashes[0].segment.segment_id
+        evidence = await call(client, "get_segment_evidence", {"job_id": job_id, "segment_id": segment_id})
+        assert evidence["segment"]["segment_id"] == segment_id and evidence["errors"] == {}
+        keyframes = await call(client, "select_keyframes", {"job_id": job_id, "segment_id": segment_id})
+        assert keyframes["cached"] is True and keyframes["keyframes_ms"] == flashes[0].evidence.keyframes_ms
+        # vendor 구간에는 CNN Grad-CAM이 없다 → 도구 오류로 돌려준다(지어내지 않는다).
+        refused = await client.call_tool("get_gradcam", {"job_id": job_id, "segment_id": segment_id})
+        assert refused.is_error and "CNN" in str(refused.content)
+
+        cached = await call(client, "start_pipeline_analysis", {"video_path": str(flash_video)})
+        assert cached["job_id"] == job_id and cached["cached"] is True
+        # 플레이어 클라이언트가 실제 응답을 건너뛰기 자막 큐로 읽는다.
+        skip = await MCPClient(url, timeout=8).get_pipeline_result(job_id)
+        assert skip.media_id == result.media_id and len(skip.cues) == len(result.segments)
+        outside = await client.call_tool("start_pipeline_analysis", {"video_path": str(PROJECT_ROOT / "README.md")})
+        assert outside.is_error

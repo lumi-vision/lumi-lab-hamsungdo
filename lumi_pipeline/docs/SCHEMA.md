@@ -78,12 +78,16 @@
   "evidence": { "...SegmentEvidence" : "..." },
   "gate": { "...GateDecision" : "..." },
   "subtitle": { "...SkipSubtitle" : "..." },
+  "errors": {"scene": "Gemini 사용 한도에 도달했습니다. 자동 재시도하지 않습니다."},
   "pipeline_version": "gated-v1",
   "created_at": "2026-12-03T07:00:00Z"
 }
 ```
 
+- `errors`: 근거 수집·자막 생성에 실패한 단계(`keyframes`, `measurement`, `gradcam`, `scene`, `adjacent`, `transcript`, `subtitle`)와 사유. 실패한 항목은 `null`로 두고 대체 문구를 넣지 않는다.
+
 캐시 키: `media_id + model.version + config_hash`. 모델이나 설정이 바뀌면 이전 결과를 재사용하지 않는다.
+여기서 model.version은 판정 소스 탐지기 버전(CNN 가중치 해시, vendor 엔진 리비전)과 VLM 백엔드·모델·프롬프트 버전을 합친 값이다.
 
 ## PipelineResult
 
@@ -103,3 +107,8 @@
 ```json
 {"start": 42.0, "end": 51.3, "risk": "정적 공간 패턴", "scene": "<scene_line 240자 이내>"}
 ```
+
+- 구간(SegmentRecord)마다 한 항목. `start`/`end`는 정수 ms를 1000으로 나눈 초.
+- 자막 생성에 실패한 구간도 빠뜨리지 않고 `scene`에 "장면 설명을 만들지 못했어요"를 적는다.
+- `get_pipeline_result(job_id, format="danger_segments")`가 `{"media_id", "format", "danger_segments": [...]}`로 돌려준다.
+- 이 형식은 이 문서 기준이며, kim-gwanuk 저장소의 `웹플레이어/server/contracts.py`와 직접 대조하지는 못했다.

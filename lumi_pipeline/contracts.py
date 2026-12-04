@@ -28,6 +28,8 @@ ReasonCode = Literal["SCORE_MARGIN", "VLM_LOW_INFO", "TEMPORAL_FLIP", "EXPLANATI
 REASON_CODES: tuple[str, ...] = get_args(ReasonCode)
 VlmBackend = Literal["gemini", "qwen_llama", "fake"]
 SubtitleSource = Literal["pipeline", "agent"]
+# 실패 사유를 기록하는 단계 이름(SegmentRecord.errors 키).
+EvidenceStep = Literal["keyframes", "measurement", "gradcam", "scene", "adjacent", "transcript", "subtitle"]
 
 MEDIA_ID_PATTERN = r"^[0-9a-f]{64}$"   # shared.media_identity: sha256 hex
 HASH12_PATTERN = r"^[0-9a-f]{12}$"     # 가중치·설정 sha256 앞 12자
@@ -187,6 +189,7 @@ class SegmentRecord(Contract):
     evidence: SegmentEvidence = Field(default_factory=SegmentEvidence)
     gate: GateDecision
     subtitle: SkipSubtitle | None = None
+    errors: dict[EvidenceStep, Text] = Field(default_factory=dict)  # 수집·생성에 실패한 단계와 사유
     pipeline_version: Text
     created_at: datetime
 
