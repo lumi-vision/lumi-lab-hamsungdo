@@ -64,6 +64,10 @@ subtitles:
   scene_line_max_chars: 80
   reason_line_max_chars: 60
   banned_phrases: ["안전합니다", "볼 수 있어요", "괜찮아요"]
+  area_phrases:              # 정적 패턴 면적(%) → reason_line의 쉬운 말. 위에서부터 처음 맞는 것(면적 >= min_pct)을 쓴다.
+    - {min_pct: 70, text: "화면 대부분을 덮는"}
+    - {min_pct: 40, text: "화면 절반 가까이를 덮는"}
+    - {min_pct: 0, text: "화면 일부에 있는"}
 
 agent:                       # Phase 8
   enabled: false

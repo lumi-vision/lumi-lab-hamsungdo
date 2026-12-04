@@ -89,6 +89,11 @@ def test_config_is_immutable():
     (("uncertainty_gate", "OOD"), DELETE, "uncertainty_gate.OOD"),
     (("uncertainty_gate", "VLM_LOW_INFO", "keywords"), [], "uncertainty_gate.VLM_LOW_INFO.keywords"),
     (("subtitles", "warning_max_chars"), 40, "subtitles.warning_max_chars"),
+    (("subtitles", "area_phrases"), [], "subtitles.area_phrases"),
+    (("subtitles", "area_phrases"), [{"min_pct": 40, "text": "절반"}, {"min_pct": 70, "text": "대부분"},
+                                     {"min_pct": 0, "text": "일부"}], "subtitles.area_phrases"),   # 큰 기준부터
+    (("subtitles", "area_phrases"), [{"min_pct": 40, "text": "절반"}], "subtitles.area_phrases"),  # 0%까지 덮어야 함
+    (("subtitles", "area_phrases"), [{"min_pct": 0, "text": " "}], "subtitles.area_phrases"),
     (("agent", "max_tool_calls"), True, "agent.max_tool_calls"),  # bool을 정수로 받지 않는다
     (("cnn", "thresold"), 0.5, "cnn.thresold"),                    # 오타 키
     (("pipline_version",), "gated-v1", "pipline_version"),

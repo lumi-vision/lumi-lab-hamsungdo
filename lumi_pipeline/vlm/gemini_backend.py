@@ -1,7 +1,8 @@
 """Gemini 장면 설명 백엔드.
 
 기존 GeminiCaptioner를 재사용한다: 키·모델 검증과 앞뒤 장면의 한 줄(30자) 캡션.
-여러 키프레임을 한 번에 보내는 장면 설명 요청만 같은 REST 계약·오류 처리 방식으로 따로 만든다.
+여러 키프레임을 한 번에 보내는 장면 설명과 자막 문장(scene_line·warning_line) 요청만
+같은 REST 계약·오류 처리 방식으로 따로 만든다.
 - 외부로는 선택된 JPEG와 맥락 텍스트만 보낸다. 자동 재시도·유료 대체·모델 전환을 하지 않는다.
 - before_request(예: 기존 서비스의 일일 요청 한도 차감)를 요청마다 먼저 호출한다.
 """
@@ -15,13 +16,17 @@ from typing import Any, Callable
 import httpx2 as httpx
 from pydantic import ValidationError
 
+from server.hazard_subtitles.contracts import Contract
 from server.hazard_subtitles.gemini import CaptionError, GeminiCaptioner
 
-from .base import SCENE_SYSTEM_PROMPT, SceneOutput, VlmError
+from .base import SCENE_SYSTEM_PROMPT, SUBTITLE_SYSTEM_PROMPT, SceneOutput, SubtitleLines, VlmError
 
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 RESPONSE_SCHEMA = {"type": "OBJECT", "properties": {"text": {"type": "STRING"}, "low_info": {"type": "BOOLEAN"}},
                    "required": ["text", "low_info"]}
+SUBTITLE_SCHEMA = {"type": "OBJECT",
+                   "properties": {"scene_line": {"type": "STRING"}, "warning_line": {"type": "STRING"}},
+                   "required": ["scene_line", "warning_line"]}
 
 
 class GeminiSceneDescriber:
@@ -55,15 +60,23 @@ class GeminiSceneDescriber:
     async def describe_scene(self, images: list[bytes], context: dict[str, Any]) -> SceneOutput:
         if not images:
             raise VlmError("장면 설명에 보낼 키프레임이 없습니다.")
+        parts = [{"inlineData": {"mimeType": "image/jpeg", "data": base64.b64encode(image).decode("ascii")}}
+                 for image in images]
+        return await self._generate(SCENE_SYSTEM_PROMPT, context, parts, RESPONSE_SCHEMA, SceneOutput,
+                                    "Gemini가 형식에 맞는 장면 설명을 반환하지 않았습니다.")
+
+    async def write_lines(self, context: dict[str, Any]) -> SubtitleLines:
+        return await self._generate(SUBTITLE_SYSTEM_PROMPT, context, [], SUBTITLE_SCHEMA, SubtitleLines,
+                                    "Gemini가 형식에 맞는 자막 문장을 반환하지 않았습니다.")
+
+    async def _generate(self, system_prompt: str, context: dict[str, Any], image_parts: list[dict],
+                        schema: dict, output: type[Contract], format_error: str):
         self._consume()
-        parts = [{"text": json.dumps(context, ensure_ascii=False)}]
-        parts += [{"inlineData": {"mimeType": "image/jpeg", "data": base64.b64encode(image).decode("ascii")}}
-                  for image in images]
         body = {
-            "systemInstruction": {"parts": [{"text": SCENE_SYSTEM_PROMPT}]},
-            "contents": [{"role": "user", "parts": parts}],
+            "systemInstruction": {"parts": [{"text": system_prompt}]},
+            "contents": [{"role": "user", "parts": [{"text": json.dumps(context, ensure_ascii=False)}, *image_parts]}],
             "generationConfig": {"temperature": 0.1, "maxOutputTokens": 256,
-                                 "responseMimeType": "application/json", "responseSchema": RESPONSE_SCHEMA,
+                                 "responseMimeType": "application/json", "responseSchema": schema,
                                  "thinkingConfig": {"thinkingBudget": 0}},
         }
         if self.model == "gemini-3.5-flash-lite":
@@ -83,6 +96,6 @@ class GeminiSceneDescriber:
             if candidate.get("finishReason") != "STOP":
                 raise ValueError("Incomplete or blocked response")
             text = "".join(part.get("text", "") for part in candidate["content"]["parts"] if not part.get("thought"))
-            return SceneOutput.model_validate(json.loads(text))
+            return output.model_validate(json.loads(text))
         except (ValueError, TypeError, KeyError, IndexError, AttributeError, ValidationError) as exc:
-            raise VlmError("Gemini가 형식에 맞는 장면 설명을 반환하지 않았습니다.") from exc
+            raise VlmError(format_error) from exc

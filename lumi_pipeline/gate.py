@@ -29,7 +29,7 @@ from typing import Callable
 
 import numpy as np
 
-from .config import PipelineConfig
+from .config import PipelineConfig, VlmLowInfoConfig
 from .contracts import REASON_CODES, DetectedSegment, GateDecision, SegmentEvidence
 
 # 부동소수 비교 오차(예: 0.8 - 0.7 = 0.10000000000000009). 판정 임계값이 아니라 계산 오차 보정용이다.
@@ -117,13 +117,21 @@ def _score_margin(gate: UncertaintyGate, segment: DetectedSegment, evidence: Seg
     return distance is not None and distance <= gate.settings.SCORE_MARGIN.margin + FLOAT_TOLERANCE
 
 
-def _vlm_low_info(gate: UncertaintyGate, segment: DetectedSegment, evidence: SegmentEvidence) -> bool:
-    settings = gate.settings.VLM_LOW_INFO
+def is_saturated(evidence: SegmentEvidence, settings: VlmLowInfoConfig) -> bool:
+    saturation = mean_saturated_ratio(evidence)
+    return saturation is not None and saturation >= settings.luma_saturated_ratio - FLOAT_TOLERANCE
+
+
+def is_low_info(evidence: SegmentEvidence, settings: VlmLowInfoConfig) -> bool:
+    """VLM_LOW_INFO 조건. 자막 생성도 이 함수로 정보 부족 경로를 고른다(트리거가 꺼져 있어도 지어내지 않도록)."""
     scene = evidence.scene
     if scene is None or scene.low_info or low_info_keyword(scene.text, settings.keywords):
         return True
-    saturation = mean_saturated_ratio(evidence)
-    return saturation is not None and saturation >= settings.luma_saturated_ratio - FLOAT_TOLERANCE
+    return is_saturated(evidence, settings)
+
+
+def _vlm_low_info(gate: UncertaintyGate, segment: DetectedSegment, evidence: SegmentEvidence) -> bool:
+    return is_low_info(evidence, gate.settings.VLM_LOW_INFO)
 
 
 def _temporal_flip(gate: UncertaintyGate, segment: DetectedSegment, evidence: SegmentEvidence) -> bool:

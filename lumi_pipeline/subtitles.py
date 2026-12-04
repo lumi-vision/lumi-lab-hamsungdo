@@ -1,0 +1,204 @@
+"""자막 생성: 기존 경고 자막 + 새 건너뛰기 자막.
+
+- 경고 자막: 기존 contracts.build_cues 그대로(위험 3초 전 예고, 설명 30자 이하). 설명은 구간 자막의 warning_line.
+- 건너뛰기 자막 = scene_line(무슨 일이 있었는지) + reason_line(왜 건너뛰었는지 한 줄).
+  - reason_line은 템플릿. 정적 패턴 측정값이 있으면 면적을 쉬운 말(subtitles.area_phrases)로 바꾼다.
+  - scene_line·warning_line은 LLM 1회(장면 설명·앞뒤 장면 캡션·있으면 대사, 이미지 없음).
+  - 근거가 부족하거나 VLM이 정보 부족이면(게이트의 VLM_LOW_INFO 조건) LLM을 부르지 않고
+    "내용을 확인하기 어려운 구간"이라고 안내한다. 지어내지 않는다.
+- 길이 제한과 금지 표현은 pipeline.yaml에서 읽는다. LLM 문장이 규칙을 어기면 고치거나 바꿔 넣지 않고 실패로 올린다.
+- 안전을 보장하는 표현은 쓰지 않는다. 보정본이 있으면 "보정된 버전이 있어요"까지만 덧붙인다.
+"""
+
+from __future__ import annotations
+
+import unicodedata
+from collections import defaultdict
+from collections.abc import Sequence
+from typing import Any
+
+from server.hazard_subtitles.contracts import DescribedHazard, SubtitleResult, build_cues, clean_description
+from shared.schemas import MediaMetadata
+
+from .config import PipelineConfig, SubtitlesConfig
+from .contracts import HAZARD_TYPES, DetectedSegment, SegmentEvidence, SegmentRecord, SkipSubtitle
+from .detectors.merge import to_hazards
+from .gate import is_low_info, is_saturated
+from .vlm.base import SUBTITLE_PROMPT_VERSION, SceneDescriber, VlmError
+
+STATIC_PATTERN = "정적 공간 패턴"
+# 유형 설명은 config/hazard_knowledge.json의 정의 문장을 한 줄로 줄인 것이다.
+REASON_TEMPLATES = {
+    "휘도 플래시": "화면이 밝아졌다 어두워지는 깜박임이 빠르게 반복돼 건너뛰었어요.",
+    "교집합": "밝기 깜박임과 빠른 화면 변화가 함께 겹쳐 건너뛰었어요.",
+    "빠른 장면 전환": "화면의 넓은 영역이 짧은 간격으로 계속 바뀌어 건너뛰었어요.",
+    "적색 플래시": "강한 붉은빛 변화가 빠르게 반복돼 건너뛰었어요.",
+    "휘도 연장": "밝기 변화가 한동안 계속 반복돼 건너뛰었어요.",
+    "적색 연장": "붉은빛 변화가 한동안 계속 반복돼 건너뛰었어요.",
+    STATIC_PATTERN: "밝고 어두운 부분이 규칙적으로 반복되는 무늬가 있어 건너뛰었어요.",
+}
+PATTERN_AREA_TEMPLATE = "{area} 반복 무늬가 있어 건너뛰었어요."
+CORRECTED_NOTE = "보정된 버전이 있어요."
+LOW_INFO_SCENE = "장면 내용을 확인하기 어려운 구간이에요."
+LOW_INFO_SATURATED_SCENE = "화면 전체가 섬광으로 덮여 내용을 확인하기 어려운 구간이에요."
+LOW_INFO_WARNING = "내용을 확인하기 어려운 장면"
+# 구간 자막 생성에 실패해 경고 설명이 없을 때. 경고 자체는 유지하고(안전 쪽 기본값), 실패를 숨기지 않고 그대로 알린다.
+MISSING_WARNING = "장면 설명을 만들지 못했어요"
+
+
+class SubtitleError(ValueError):
+    pass
+
+
+# --- 문장 검사 -------------------------------------------------------------------------------------------
+
+def normalize_line(text: str) -> str:
+    return " ".join(unicodedata.normalize("NFC", text).split())
+
+
+def _compact(text: str) -> str:
+    return "".join(unicodedata.normalize("NFC", text).casefold().split())
+
+
+def find_banned(text: str, phrases: Sequence[str]) -> str | None:
+    """띄어쓰기·대소문자·한글 정규화 차이를 무시하고 금지 표현을 찾는다."""
+    compact = _compact(text)
+    return next((phrase for phrase in phrases if _compact(phrase) and _compact(phrase) in compact), None)
+
+
+def check_line(text: str, max_chars: int, banned_phrases: Sequence[str], name: str) -> str:
+    line = normalize_line(text)
+    if not line:
+        raise SubtitleError(f"{name}이(가) 비어 있습니다.")
+    if len(line) > max_chars:
+        raise SubtitleError(f"{name}이(가) {max_chars}자를 넘습니다({len(line)}자).")
+    banned = find_banned(line, banned_phrases)
+    if banned is not None:
+        raise SubtitleError(f"{name}에 금지 표현({banned})이 있습니다.")
+    return line
+
+
+# --- reason_line (템플릿) -----------------------------------------------------------------------------------
+
+def area_phrase(area_pct: float, settings: SubtitlesConfig) -> str:
+    return next(phrase.text for phrase in settings.area_phrases if area_pct >= phrase.min_pct)
+
+
+def reason_line(segment: DetectedSegment, evidence: SegmentEvidence, settings: SubtitlesConfig, *,
+                corrected_available: bool = False) -> str:
+    measurement = evidence.measurement
+    if segment.hazard_type == STATIC_PATTERN and measurement is not None and measurement.pairs > 0:
+        text = PATTERN_AREA_TEMPLATE.format(area=area_phrase(measurement.area_pct, settings))
+    else:
+        text = REASON_TEMPLATES[segment.hazard_type]
+    if corrected_available:
+        text = f"{text} {CORRECTED_NOTE}"
+    return check_line(text, settings.reason_line_max_chars, settings.banned_phrases, "reason_line")
+
+
+# --- 정보 부족 경로 -------------------------------------------------------------------------------------------
+
+def _caption(text: str) -> str:
+    return normalize_line(text).rstrip(" .。!?")
+
+
+def low_info_scene_line(evidence: SegmentEvidence, config: PipelineConfig) -> str:
+    """원인(섬광 포화)이 확인될 때만 원인을 말하고, 앞뒤 장면 캡션은 길이가 허락하는 만큼만 붙인다."""
+    settings = config.subtitles
+    saturated = is_saturated(evidence, config.uncertainty_gate.VLM_LOW_INFO)
+    base = LOW_INFO_SATURATED_SCENE if saturated else LOW_INFO_SCENE
+    adjacent = evidence.adjacent
+    before = _caption(adjacent.prev[-1]) if adjacent and adjacent.prev else ""
+    after = _caption(adjacent.next[0]) if adjacent and adjacent.next else ""
+    options = []
+    if before and after:
+        options.append(f"{base} 직전에는 {before}, 직후에는 {after}.")
+    if before:
+        options.append(f"{base} 직전에는 {before}.")
+    if after:
+        options.append(f"{base} 직후에는 {after}.")
+    options.append(base)
+    for option in options:
+        line = normalize_line(option)
+        if len(line) <= settings.scene_line_max_chars and find_banned(line, settings.banned_phrases) is None:
+            return line
+    raise SubtitleError("정보 부족 안내 문장이 subtitles.scene_line_max_chars보다 길거나 금지 표현과 겹칩니다.")
+
+
+# --- 구간 자막 ------------------------------------------------------------------------------------------------
+
+def subtitle_context(evidence: SegmentEvidence, settings: SubtitlesConfig) -> dict[str, Any]:
+    if evidence.scene is None:
+        raise SubtitleError("장면 설명이 없어 LLM 자막을 만들 수 없습니다.")
+    adjacent = evidence.adjacent
+    return {
+        "prompt_version": SUBTITLE_PROMPT_VERSION,
+        "scene": evidence.scene.text,
+        "previous_scenes": list(adjacent.prev) if adjacent else [],
+        "next_scenes": list(adjacent.next) if adjacent else [],
+        "transcript": evidence.transcript,
+        "limits": {"scene_line_max_chars": settings.scene_line_max_chars,
+                   "warning_line_max_chars": settings.warning_max_chars},
+        "banned_phrases": list(settings.banned_phrases),
+    }
+
+
+async def generate_subtitle(segment: DetectedSegment, evidence: SegmentEvidence, writer: SceneDescriber,
+                            config: PipelineConfig, *, corrected_available: bool = False) -> SkipSubtitle:
+    settings = config.subtitles
+    reason = reason_line(segment, evidence, settings, corrected_available=corrected_available)
+    if is_low_info(evidence, config.uncertainty_gate.VLM_LOW_INFO):
+        return SkipSubtitle(
+            scene_line=low_info_scene_line(evidence, config), reason_line=reason,
+            warning_line=check_line(LOW_INFO_WARNING, settings.warning_max_chars, settings.banned_phrases,
+                                    "warning_line"),
+            source="pipeline", low_info=True,
+        )
+    try:
+        lines = await writer.write_lines(subtitle_context(evidence, settings))
+    except VlmError as exc:
+        raise SubtitleError(str(exc)) from exc
+    return SkipSubtitle(
+        scene_line=check_line(lines.scene_line, settings.scene_line_max_chars, settings.banned_phrases, "scene_line"),
+        reason_line=reason,
+        warning_line=check_line(lines.warning_line, settings.warning_max_chars, settings.banned_phrases,
+                                "warning_line"),
+        source="pipeline", low_info=False,
+    )
+
+
+# --- 기존 경고 자막 ---------------------------------------------------------------------------------------------
+
+def _measurements(record: SegmentRecord) -> list[dict]:
+    if record.segment.source == "vendor":
+        return list(record.segment.extra.get("measurements") or [])
+    if record.evidence.measurement is not None:
+        return [{"channel": "pattern", **record.evidence.measurement.model_dump()}]
+    return []
+
+
+def build_warning_result(media_id: str, metadata: MediaMetadata, model: str,
+                         records: Sequence[SegmentRecord]) -> SubtitleResult:
+    """탐지된 모든 구간으로 기존 경고 자막을 만든다. 같은 시간대 구간은 기존처럼 한 경고로 묶는다."""
+    if any(record.media_id != media_id for record in records):
+        raise SubtitleError("다른 영상의 구간이 섞여 있습니다.")
+    groups: dict[tuple[int, int], list[SegmentRecord]] = defaultdict(list)
+    for record in sorted(records, key=lambda r: HAZARD_TYPES.index(r.segment.hazard_type)):
+        groups[(record.segment.start_ms, record.segment.end_ms)].append(record)
+    events = []
+    for index, hazard in enumerate(to_hazards([record.segment for record in records]), 1):
+        group = groups[(hazard.start_ms, hazard.end_ms)]
+        described = [record for record in group if record.subtitle is not None]
+        chosen = next((record for record in described if not record.subtitle.low_info), None) or \
+            next(iter(described), None)
+        description = chosen.subtitle.warning_line if chosen else MISSING_WARNING
+        keyframes = (chosen or group[0]).evidence.keyframes_ms
+        events.append(DescribedHazard(
+            **hazard.model_dump(),
+            measurements={record.segment.hazard_type: _measurements(record) for record in group},
+            event_id=f"event-{index}", warning_start_ms=max(0, hazard.start_ms - 3000),
+            representative_ms=keyframes[0] if keyframes else (hazard.start_ms + hazard.end_ms) // 2,
+            description=clean_description(description),
+        ))
+    return SubtitleResult(media_id=media_id, model=model, duration_ms=metadata.duration_ms, metadata=metadata,
+                          events=events, subtitles=build_cues(events))

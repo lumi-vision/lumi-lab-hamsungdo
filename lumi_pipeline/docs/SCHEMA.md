@@ -59,12 +59,15 @@
 {
   "scene_line": "직전 장면에서 대화하던 여자가 회전하는 원판을 바라보며 쓰러짐",
   "reason_line": "화면 절반 가까이를 덮는 촘촘한 무늬가 있어 건너뛰었어요.",
+  "warning_line": "회전하는 원판을 바라보는 여자",
   "source": "pipeline",
   "low_info": false
 }
 ```
 
-`source`: `"pipeline"` 또는 `"agent"` (비교 실험 집계용).
+- `scene_line`·`reason_line`: 건너뛰기 자막(무슨 일이 있었는지 + 왜 건너뛰었는지).
+- `warning_line`: 기존 경고 자막(위험 3초 전 예고, `warning_max_chars` 이내)에 들어갈 장면 설명. 같은 시간대 구간들을 `Hazard`로 묶을 때 이 값을 `DescribedHazard.description`으로 쓴다.
+- `source`: `"pipeline"` 또는 `"agent"` (비교 실험 집계용).
 
 ## SegmentRecord (구간 캐시 1행)
 

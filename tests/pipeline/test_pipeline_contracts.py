@@ -65,7 +65,7 @@ def warning(duration_ms=60000) -> SubtitleResult:
 def full_result() -> PipelineResult:
     skip = {"scene_line": "직전 장면의 여자가 회전하는 원판을 바라봄",
             "reason_line": "화면 절반 가까이를 덮는 촘촘한 무늬가 있어 건너뛰었어요.",
-            "source": "pipeline", "low_info": False}
+            "warning_line": "회전하는 원판을 바라보는 여자", "source": "pipeline", "low_info": False}
     records = [
         SegmentRecord.model_validate(record(cnn_segment(), evidence(), subtitle=skip,
                                             gate=gate(True, ["SCORE_MARGIN"]))),
@@ -230,9 +230,11 @@ def test_gate_reasons_are_canonical_and_match_uncertain():
 
 
 def test_skip_subtitle_rejects_unknown_source_and_blank_lines():
-    base = {"scene_line": "장면", "reason_line": "이유", "source": "agent", "low_info": True}
+    base = {"scene_line": "장면", "reason_line": "이유", "warning_line": "경고", "source": "agent", "low_info": True}
     SkipSubtitle.model_validate(base)
-    for bad in ({**base, "source": "llm"}, {**base, "scene_line": " "}, {**base, "reason_line": ""}):
+    missing_warning = {key: value for key, value in base.items() if key != "warning_line"}
+    for bad in ({**base, "source": "llm"}, {**base, "scene_line": " "}, {**base, "reason_line": ""},
+                {**base, "warning_line": "\t "}, missing_warning):
         with pytest.raises(ValidationError):
             SkipSubtitle.model_validate(bad)
 

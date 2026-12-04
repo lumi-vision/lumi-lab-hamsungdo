@@ -12,7 +12,9 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 import yaml
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, PrivateAttr, ValidationError, model_validator
+from pydantic import (
+    AfterValidator, BaseModel, ConfigDict, Field, PrivateAttr, ValidationError, field_validator, model_validator,
+)
 
 from server.hazard_subtitles.contracts import DescribedHazard
 from .contracts import HAZARD_TYPES, DetectorSource, HazardType, ReasonCode, Text, VlmBackend
@@ -123,11 +125,27 @@ class GateConfig(Section):
     OOD: OodConfig
 
 
+class AreaPhrase(Section):
+    min_pct: float = Field(ge=0, le=100, allow_inf_nan=False)
+    text: Text
+
+
 class SubtitlesConfig(Section):
     warning_max_chars: int = Field(ge=1, le=WARNING_MAX_CHARS)  # 기존 경고 자막 계약보다 길 수 없다
     scene_line_max_chars: int = Field(ge=1)
     reason_line_max_chars: int = Field(ge=1)
     banned_phrases: list[Text]
+    area_phrases: list[AreaPhrase] = Field(min_length=1)
+
+    @field_validator("area_phrases")
+    @classmethod
+    def validate_area_phrases(cls, phrases: list[AreaPhrase]) -> list[AreaPhrase]:
+        bounds = [phrase.min_pct for phrase in phrases]
+        if any(high <= low for high, low in zip(bounds, bounds[1:])):
+            raise ValueError("area_phrases는 min_pct가 큰 것부터 겹치지 않게 적어야 합니다.")
+        if bounds[-1] != 0:
+            raise ValueError("area_phrases의 마지막 min_pct는 0이어야 모든 면적을 덮습니다.")
+        return phrases
 
 
 class AgentConfig(Section):

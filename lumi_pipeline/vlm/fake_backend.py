@@ -8,18 +8,20 @@ from __future__ import annotations
 
 from typing import Any
 
-from .base import SceneOutput, VlmError
+from .base import SceneOutput, SubtitleLines, VlmError
 
 
 class FakeSceneDescriber:
     backend = "fake"
 
     def __init__(self, text: str = "[가짜 VLM] 장면 설명", low_info: bool = False, *,
-                 captions: list[str] | None = None, fail: bool = False, model: str = "fake-vlm") -> None:
+                 captions: list[str] | None = None, lines: tuple[str, str] | None = None, fail: bool = False,
+                 model: str = "fake-vlm") -> None:
         self.model = model
         self.text = text
         self.low_info = low_info
         self.captions = list(captions or [])
+        self.lines = lines or ("[가짜 LLM] 구간 장면 문장", "[가짜 LLM] 경고 설명")
         self.fail = fail
         self.calls: list[tuple[str, Any]] = []
 
@@ -35,3 +37,9 @@ class FakeSceneDescriber:
             raise VlmError("가짜 VLM 실패")
         index = sum(name == "caption" for name, _ in self.calls) - 1
         return self.captions[index] if index < len(self.captions) else f"[가짜 캡션 {index + 1}]"
+
+    async def write_lines(self, context: dict[str, Any]) -> SubtitleLines:
+        self.calls.append(("write_lines", context))
+        if self.fail:
+            raise VlmError("가짜 VLM 실패")
+        return SubtitleLines(scene_line=self.lines[0], warning_line=self.lines[1])

@@ -167,10 +167,14 @@ class GateDecision(Contract):
 
 
 class SkipSubtitle(Contract):
-    """길이 제한·금지 표현은 pipeline.yaml의 subtitles 설정으로 자막 생성 단계에서 검사한다."""
+    """구간 자막 한 벌. 길이 제한·금지 표현은 pipeline.yaml의 subtitles 설정으로 자막 생성 단계에서 검사한다.
+
+    scene_line·reason_line은 건너뛰기 자막, warning_line은 기존 경고 자막(위험 3초 전 예고)의 장면 설명이다.
+    """
 
     scene_line: Text
     reason_line: Text
+    warning_line: Text
     source: SubtitleSource
     low_info: bool
 
