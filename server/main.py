@@ -20,6 +20,7 @@ from server.hazard_subtitles.knowledge import explain_types
 from server.hazard_subtitles.chat import answer_question
 from server.media import VideoProcessingError
 from lumi_pipeline.orchestrator import PipelineOrchestrator
+from lumi_pipeline.qa import answer_pipeline_question
 
 PIPELINE_ERRORS = (ValueError, OSError, VideoProcessingError)
 
@@ -121,9 +122,18 @@ def create_server(settings: Settings | None = None) -> MCPServer:
     @mcp.tool()
     async def ask_hazard_question(question: str, job_id: str | None = None, event_id: str | None = None,
                                   previous_topic: str | None = None,
-                                  event_ids: list[str] | None = None) -> dict[str, Any]:
-        """위험 유형 또는 선택한 검출 구간에 대해 기록과 문헌을 조회해 답합니다."""
+                                  event_ids: list[str] | None = None,
+                                  pipeline_job_id: str | None = None,
+                                  segment_id: str | None = None) -> dict[str, Any]:
+        """위험 유형 또는 선택한 검출 구간에 대해 기록과 문헌을 조회해 답합니다. pipeline_job_id와 segment_id를 함께 주면 게이트형 파이프라인 구간의 캐시된 근거를 먼저 읽고, 질문에 필요한데 비어 있는 근거만 새로 계산한 뒤 지식그래프·근거 카드·PDF RAG로 답합니다."""
         try:
+            if pipeline_job_id is not None or segment_id is not None:
+                if not (pipeline_job_id and segment_id):
+                    raise ValueError("파이프라인 구간 질문에는 pipeline_job_id와 segment_id가 모두 필요합니다.")
+                if job_id or event_id or event_ids:
+                    raise ValueError("파이프라인 구간과 기존 위험 자막 장면은 한 질문에서 함께 고를 수 없습니다.")
+                return await answer_pipeline_question(pipeline, hazard_subtitles, question, pipeline_job_id,
+                                                      segment_id, previous_topic)
             return await answer_question(hazard_subtitles, question, job_id, event_id, previous_topic, event_ids)
         except (ValueError, OSError) as exc:
             raise ToolError(str(exc)) from exc
@@ -242,6 +252,16 @@ def create_server(settings: Settings | None = None) -> MCPServer:
     async def get_adjacent_scenes(job_id: str, segment_id: str) -> dict[str, Any]:
         """위험 구간 직전·직후 장면의 한 줄 캡션을 조회합니다. 없으면 장면당 1장만 VLM으로 설명합니다."""
         return await evidence_tool(job_id, segment_id, "adjacent")
+
+    # --- 게이트형 파이프라인: 불확실 구간 보강 (Phase 8) ------------------------------------------------------
+
+    @mcp.tool()
+    async def reinforce_uncertain_segment(job_id: str, segment_id: str) -> dict[str, Any]:
+        """게이트가 불확실로 표시한 구간에 근거를 더 모아(밝기 보정 프레임·시간 중앙값 합성·앞뒤 장면·측정·Grad-CAM) 자막을 다시 씁니다. 위험 판정과 게이트 사유는 바꾸지 않으며, 이미 보강한 구간은 저장된 결과를 돌려줍니다."""
+        try:
+            return await pipeline.reinforce(job_id, segment_id)
+        except PIPELINE_ERRORS as exc:
+            raise ToolError(str(exc)) from exc
 
     return mcp
 

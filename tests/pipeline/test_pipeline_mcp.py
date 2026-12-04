@@ -22,7 +22,7 @@ from shared.config import PROJECT_ROOT
 PIPELINE_TOOLS = {
     "start_pipeline_analysis", "get_pipeline_status", "get_pipeline_result", "cancel_pipeline_analysis",
     "get_segment_evidence", "select_keyframes", "measure_pattern", "get_gradcam", "analyze_scene",
-    "get_adjacent_scenes",
+    "get_adjacent_scenes", "reinforce_uncertain_segment",
 }
 
 
@@ -97,6 +97,7 @@ async def test_pipeline_tools_over_streamable_http(pipeline_server, flash_video)
         for name in PIPELINE_TOOLS:
             assert tools[name].input_schema["type"] == "object" and tools[name].output_schema["type"] == "object"
         assert {"job_id", "segment_id"} <= set(tools["get_gradcam"].input_schema["properties"])
+        assert {"pipeline_job_id", "segment_id"} <= set(tools["ask_hazard_question"].input_schema["properties"])
 
         started = await call(client, "start_pipeline_analysis", {"video_path": str(flash_video)})
         job_id = started["job_id"]
@@ -125,6 +126,20 @@ async def test_pipeline_tools_over_streamable_http(pipeline_server, flash_video)
         # vendor 구간에는 CNN Grad-CAM이 없다 → 도구 오류로 돌려준다(지어내지 않는다).
         refused = await client.call_tool("get_gradcam", {"job_id": job_id, "segment_id": segment_id})
         assert refused.is_error and "CNN" in str(refused.content)
+
+        # Phase 8: 파이프라인 구간 질의응답과 불확실 구간 보강.
+        answer = await call(client, "ask_hazard_question", {"question": "이 구간은 왜 검출됐나요?",
+                                                            "pipeline_job_id": job_id, "segment_id": segment_id})
+        assert answer["pipeline"]["segment_id"] == segment_id and "판정 · 규칙 엔진(LUMI)" in answer["text"]
+        half = await client.call_tool("ask_hazard_question", {"question": "왜요?", "segment_id": segment_id})
+        assert half.is_error and "pipeline_job_id" in str(half.content)
+        reinforced = await client.call_tool("reinforce_uncertain_segment", {"job_id": job_id, "segment_id": segment_id})
+        if flashes[0].gate.uncertain:
+            assert not reinforced.is_error, reinforced.content
+            assert reinforced.structured_content["agent"]["budget"] >= 1
+            assert reinforced.structured_content["gate"]["reasons"] == flashes[0].gate.reasons
+        else:
+            assert reinforced.is_error and "불확실" in str(reinforced.content)
 
         cached = await call(client, "start_pipeline_analysis", {"video_path": str(flash_video)})
         assert cached["job_id"] == job_id and cached["cached"] is True

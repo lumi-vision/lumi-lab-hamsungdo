@@ -69,6 +69,16 @@ subtitles:
     - {min_pct: 40, text: "화면 절반 가까이를 덮는"}
     - {min_pct: 0, text: "화면 일부에 있는"}
 
-agent:                       # Phase 8
-  enabled: false
-  max_tool_calls: 6
+agent:                       # Phase 8: 게이트가 불확실로 표시한 구간만 보강한다. 판정·게이트 사유는 바꾸지 않는다.
+  enabled: false             # true면 파이프라인 작업 안에서 불확실 구간마다 자동 실행 (false여도 MCP 도구로 요청 가능)
+  max_tool_calls: 6          # 구간당 도구 호출 예산. 정보가 부족한 채로 넘으면 정보 부족 자막으로 마무리
+  adjacent_scenes: 2         # 에이전트가 볼 앞뒤 장면 수(각각). 파이프라인 기본(evidence.adjacent_scenes)보다 넓게
+  composite_frames: 15       # 시간 중앙값 합성에 쓸 구간 프레임 수(고르게)
+  clahe_clip_limit: 2.0      # 밝기 보정 프레임(CLAHE) 대비 제한
+  clahe_tiles: 8             # CLAHE 격자 수(가로·세로)
+  priorities:                # 사유 코드별로 시도할 도구 순서. 이미 있는 근거·해당 없는 도구는 예산을 쓰지 않고 건너뛴다
+    VLM_LOW_INFO: [corrected_frames, median_composite, adjacent_scenes, transcript]
+    SCORE_MARGIN: [measure_pattern, get_gradcam]
+    TEMPORAL_FLIP: [get_gradcam, median_composite]
+    EXPLANATION_MISMATCH: [measure_pattern, get_gradcam]
+    OOD: [median_composite, adjacent_scenes]

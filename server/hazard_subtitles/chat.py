@@ -84,13 +84,14 @@ async def answer_question(service, question, job_id=None, event_id=None, previou
 
 
 async def answer_scene_question(service, question, job_id=None, event_id=None, previous_topic=None,
-                                *, _context_only=False, _risk_type=None):
+                                *, _context_only=False, _risk_type=None, _event=None, _observations=None):
+    # _event·_observations: 게이트형 파이프라인 질의응답(lumi_pipeline/qa.py)이 구간과 관찰 문장을 직접 넘길 때 쓴다.
     question = unicodedata.normalize("NFC", question).strip()
-    if len(question) > 600 or not question and not event_id:
+    if len(question) > 600 or not question and not (event_id or _event):
         raise ValueError("질문은 1~600자로 입력하세요.")
     question = question or "이 장면은 왜 위험으로 검출됐나요?"
-    event = None
-    if event_id:
+    event = _event
+    if event is None and event_id:
         if not job_id:
             raise ValueError("이 영상을 위험 분석한 뒤 장면을 선택하세요.")
         result = service.result(job_id)
@@ -157,7 +158,7 @@ async def answer_scene_question(service, question, job_id=None, event_id=None, p
 
     for passage in passages:
         add_passage(passage)
-    observations = measurement_lines(event) if event else []
+    observations = list(_observations) if _observations is not None else measurement_lines(event) if event else []
     context = {"question": question, "sources": facts, "detected_types": event["risk_types"] if event else [],
                "event_observations": observations, "selected_event": bool(event)}
     if _context_only:

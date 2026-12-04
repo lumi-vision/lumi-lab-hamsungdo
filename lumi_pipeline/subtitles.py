@@ -21,7 +21,7 @@ from server.hazard_subtitles.contracts import DescribedHazard, SubtitleResult, b
 from shared.schemas import MediaMetadata
 
 from .config import PipelineConfig, SubtitlesConfig
-from .contracts import HAZARD_TYPES, DetectedSegment, SegmentEvidence, SegmentRecord, SkipSubtitle
+from .contracts import HAZARD_TYPES, DetectedSegment, SegmentEvidence, SegmentRecord, SkipSubtitle, SubtitleSource
 from .detectors.merge import to_hazards
 from .gate import is_low_info, is_saturated
 from .vlm.base import SUBTITLE_PROMPT_VERSION, SceneDescriber, VlmError
@@ -144,15 +144,19 @@ def subtitle_context(evidence: SegmentEvidence, settings: SubtitlesConfig) -> di
 
 
 async def generate_subtitle(segment: DetectedSegment, evidence: SegmentEvidence, writer: SceneDescriber,
-                            config: PipelineConfig, *, corrected_available: bool = False) -> SkipSubtitle:
+                            config: PipelineConfig, *, corrected_available: bool = False,
+                            low_info: bool | None = None, source: SubtitleSource = "pipeline") -> SkipSubtitle:
+    """low_info=None이면 is_low_info 규칙으로 정한다. 에이전트는 보강 프레임으로 받은 설명이 충분할 때만 False를 준다."""
     settings = config.subtitles
     reason = reason_line(segment, evidence, settings, corrected_available=corrected_available)
-    if is_low_info(evidence, config.uncertainty_gate.VLM_LOW_INFO):
+    if low_info is None:
+        low_info = is_low_info(evidence, config.uncertainty_gate.VLM_LOW_INFO)
+    if low_info:
         return SkipSubtitle(
             scene_line=low_info_scene_line(evidence, config), reason_line=reason,
             warning_line=check_line(LOW_INFO_WARNING, settings.warning_max_chars, settings.banned_phrases,
                                     "warning_line"),
-            source="pipeline", low_info=True,
+            source=source, low_info=True,
         )
     try:
         lines = await writer.write_lines(subtitle_context(evidence, settings))
@@ -163,7 +167,7 @@ async def generate_subtitle(segment: DetectedSegment, evidence: SegmentEvidence,
         reason_line=reason,
         warning_line=check_line(lines.warning_line, settings.warning_max_chars, settings.banned_phrases,
                                 "warning_line"),
-        source="pipeline", low_info=False,
+        source=source, low_info=False,
     )
 
 

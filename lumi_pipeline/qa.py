@@ -1,0 +1,157 @@
+"""Phase 8 장면 질의응답: 기존 ask_hazard_question을 게이트형 파이프라인 구간으로 확장한다.
+
+순서(PLAN.md Phase 8): 캐시된 구간 기록 → 질문에 필요한데 비어 있는 근거만 근거 조회형 도구로 계산
+→ 기존 chat.answer_scene_question(지식그래프·근거 카드·PDF RAG, 설정돼 있으면 LLM 답변 생성).
+
+- 위험 판정은 탐지기 결과를 그대로 옮긴다. 이 모듈과 LLM은 판정·게이트 사유를 바꾸지 않는다(설계 원칙 1).
+- 근거 계산은 오케스트레이터의 evidence(= MCP 근거 조회형 도구와 같은 함수)로만 한다(설계 원칙 2).
+- 근거가 없거나 계산에 실패한 항목은 지어내지 않고 "확인하기 어려운 항목"으로 사유와 함께 적는다(설계 원칙 6).
+- 보강 에이전트는 질문 중에 자동으로 돌리지 않는다(호출이 여러 번 필요해 응답 시간 한도를 넘을 수 있음).
+  이미 보강한 구간이면 그 결과를 함께 쓰고, 아니면 보강 도구(reinforce_uncertain_segment)를 안내한다.
+"""
+
+from __future__ import annotations
+
+import unicodedata
+from typing import Any
+
+from server.hazard_subtitles.chat import answer_scene_question
+
+from .contracts import SegmentRecord
+from .orchestrator import EXPECTED_ERRORS, PipelineOrchestrator
+from .subtitles import STATIC_PATTERN
+
+MAX_QUESTION_CHARS = 600            # 기존 ask_hazard_question과 같은 질문 길이 상한
+DEFAULT_QUESTION = "이 구간은 왜 위험으로 검출됐나요?"
+ADJACENT_TERMS = ("앞", "뒤", "전후", "직전", "직후", "이전", "다음", "맥락")
+
+SOURCE_LABELS = {"cnn": "8클래스 CNN", "vendor": "규칙 엔진(LUMI)"}
+REASON_LABELS = {
+    "SCORE_MARGIN": "점수가 판정 기준에 가까움",
+    "VLM_LOW_INFO": "화면 정보가 부족함(어둡거나 밝기 포화, 또는 장면 설명이 부족)",
+    "TEMPORAL_FLIP": "구간 안에서 프레임별 판정이 자주 바뀜",
+    "EXPLANATION_MISMATCH": "모델이 주목한 영역과 패턴 측정이 서로 맞지 않음",
+    "OOD": "학습 때 본 화면과 성격이 다를 수 있음",
+}
+STEP_LABELS = {"keyframes": "키프레임", "measurement": "정적 패턴 측정", "gradcam": "Grad-CAM",
+               "scene": "장면 설명", "adjacent": "앞뒤 장면", "transcript": "대사", "subtitle": "건너뛰기 자막"}
+TOOL_LABELS = {"corrected_frames": "밝기 보정 프레임", "median_composite": "시간 중앙값 합성",
+               "adjacent_scenes": "앞뒤 장면", "transcript": "대사", "measure_pattern": "정적 패턴 측정",
+               "get_gradcam": "Grad-CAM"}
+STATUS_LABELS = {"ok": "성공", "failed": "실패", "skipped": "건너뜀"}
+
+
+def needed_steps(record: SegmentRecord, question: str, adjacent_enabled: bool) -> list[str]:
+    """질문에 답하는 데 필요한 근거 항목. 장면 설명은 늘, 측정·Grad-CAM은 해당 구간만, 앞뒤 장면은 물을 때만."""
+    steps = ["scene"]
+    if record.segment.hazard_type == STATIC_PATTERN:
+        steps.append("measurement")
+    if record.segment.source == "cnn":
+        steps.append("gradcam")
+    if adjacent_enabled and any(term in question for term in ADJACENT_TERMS):
+        steps.append("adjacent")
+    return steps
+
+
+def _seconds(ms: int) -> str:
+    return f"{ms / 1000:g}초"
+
+
+def observation_lines(record: SegmentRecord, missing: dict[str, str]) -> list[str]:
+    """구간 기록을 사람이 읽는 관찰 문장으로. LLM에는 이 문장만 사실로 넘긴다."""
+    segment, evidence, gate = record.segment, record.evidence, record.gate
+    lines = []
+    judged = f"판정 · {SOURCE_LABELS.get(segment.source, segment.source)}이(가) {segment.hazard_type}(으)로 판정"
+    if segment.score is not None and segment.threshold is not None:
+        judged += f" (구간 점수 {segment.score:.2f}, 판정 기준 {segment.threshold:.2f})"
+    else:
+        judged += " (규칙 엔진은 점수 없이 조건 충족 여부로 판정)"
+    lines.append(judged + ". 이 판정은 설명 단계에서 바뀌지 않습니다.")
+    if evidence.measurement is not None:
+        m = evidence.measurement
+        lines.append(f"정적 패턴 측정 · 면적 {m.area_pct:g}%, 명암 {m.pairs}쌍, {m.cpd:g} cpd "
+                     "(설명 근거이며 판정에 쓰지 않음).")
+    if evidence.gradcam:
+        largest = max(evidence.gradcam, key=lambda region: region.bbox[2] * region.bbox[3])
+        area = largest.bbox[2] * largest.bbox[3] * 100
+        lines.append(f"Grad-CAM · 키프레임 {len(evidence.gradcam)}장에서 모델이 주목한 영역을 확인함 "
+                     f"(가장 넓은 영역이 화면의 {area:.0f}%, 집중도 {largest.concentration:.2f}).")
+    agent = record.agent
+    scene = agent.scene if agent is not None and "VLM_LOW_INFO" in agent.resolved else evidence.scene
+    if scene is not None:
+        note = " (정보가 부족한 설명으로 표시됨)" if scene.low_info else ""
+        origin = "보강 에이전트의 " if scene is not evidence.scene else ""
+        lines.append(f"{origin}장면 설명 · {scene.text}{note}")
+    adjacent = evidence.adjacent or (agent.adjacent if agent is not None else None)
+    if adjacent is not None:
+        if adjacent.prev:
+            lines.append("앞 장면 · " + " / ".join(adjacent.prev))
+        if adjacent.next:
+            lines.append("뒤 장면 · " + " / ".join(adjacent.next))
+    transcript = evidence.transcript or (agent.transcript if agent is not None else None)
+    if transcript:
+        lines.append(f"대사 · {transcript}")
+    if gate.uncertain:
+        reasons = ", ".join(REASON_LABELS.get(code, code) for code in gate.reasons)
+        lines.append(f"불확실 게이트 · 판단이 불확실한 구간으로 표시됨({reasons}). 안전을 위해 경고는 유지합니다.")
+    else:
+        lines.append("불확실 게이트 · 불확실 사유가 없는 구간입니다.")
+    if agent is not None:
+        used = [f"{TOOL_LABELS.get(a.tool, a.tool)} {STATUS_LABELS[a.status]}" for a in agent.actions]
+        summary = f"보강 에이전트 · 도구 {agent.tool_calls}회 사용(예산 {agent.budget}회)"
+        if used:
+            summary += ": " + ", ".join(used)
+        if agent.resolved:
+            summary += ". 화면 정보 부족은 보강으로 해소됨"
+        elif agent.exhausted:
+            summary += ". 예산을 다 써서 정보 부족 상태로 마무리함"
+        lines.append(summary + ".")
+    elif gate.uncertain:
+        lines.append("보강 에이전트 · 아직 실행하지 않음. 보강 분석을 요청하면 추가 근거를 모을 수 있습니다.")
+    if record.subtitle is not None:
+        sub = record.subtitle
+        origin = "보강 에이전트" if sub.source == "agent" else "고정 파이프라인"
+        lines.append(f"건너뛰기 자막({origin}) · {sub.scene_line} {sub.reason_line}")
+    if missing:
+        hard = "; ".join(f"{STEP_LABELS.get(step, step)}: {reason}" for step, reason in missing.items())
+        lines.append(f"확인하기 어려운 항목 · {hard}")
+    return lines
+
+
+async def answer_pipeline_question(pipeline: PipelineOrchestrator, service: Any, question: str, job_id: str,
+                                   segment_id: str, previous_topic: str | None = None) -> dict[str, Any]:
+    question = unicodedata.normalize("NFC", question or "").strip()
+    if len(question) > MAX_QUESTION_CHARS:
+        raise ValueError(f"질문은 1~{MAX_QUESTION_CHARS}자로 입력하세요.")
+    question = question or DEFAULT_QUESTION
+    record = SegmentRecord.model_validate(pipeline.segment_record(job_id, segment_id))
+    steps: list[dict[str, Any]] = []
+    computed: dict[str, str] = {}
+    for step in needed_steps(record, question, bool(pipeline.config.evidence.adjacent_scenes)):
+        if getattr(record.evidence, step) is not None:
+            continue
+        try:
+            await pipeline.evidence(job_id, segment_id, step)
+        except EXPECTED_ERRORS as exc:
+            computed[step] = str(exc)
+            steps.append({"action": "pipeline_evidence", "step": step, "status": "failed"})
+            continue
+        steps.append({"action": "pipeline_evidence", "step": step, "status": "ok"})
+    if steps:
+        record = SegmentRecord.model_validate(pipeline.segment_record(job_id, segment_id))
+    # 새로 계산하지 못한 항목 → 저장된 실패 사유 순. 성공해 채워진 항목은 저장된 실패 사유가 지워져 있다.
+    missing = {**{step: reason for step, reason in record.errors.items()}, **computed}
+    segment = record.segment
+    event = {"event_id": segment.segment_id, "start_ms": segment.start_ms, "end_ms": segment.end_ms,
+             "risk_types": [segment.hazard_type]}
+    answer = await answer_scene_question(service, question, previous_topic=previous_topic, _event=event,
+                                         _observations=observation_lines(record, missing))
+    answer["agent_steps"] = steps + list(answer.get("agent_steps", []))
+    answer["pipeline"] = {
+        "job_id": job_id, "segment_id": segment_id, "hazard_type": segment.hazard_type,
+        "source": segment.source, "uncertain": record.gate.uncertain, "reasons": list(record.gate.reasons),
+        "reinforced": record.agent is not None,
+        "subtitle_source": record.subtitle.source if record.subtitle is not None else None,
+        "missing": missing,
+    }
+    return answer

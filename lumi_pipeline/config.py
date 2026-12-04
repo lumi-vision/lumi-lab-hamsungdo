@@ -17,7 +17,7 @@ from pydantic import (
 )
 
 from server.hazard_subtitles.contracts import DescribedHazard
-from .contracts import HAZARD_TYPES, DetectorSource, HazardType, ReasonCode, Text, VlmBackend
+from .contracts import HAZARD_TYPES, AgentTool, DetectorSource, HazardType, ReasonCode, Text, VlmBackend
 
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent / "config" / "pipeline.yaml"
 SAFE_CLASS = "안전"  # CNN의 안전 클래스는 구간을 만들지 않는다.
@@ -150,8 +150,21 @@ class SubtitlesConfig(Section):
 
 
 class AgentConfig(Section):
-    enabled: bool
+    enabled: bool                    # true면 파이프라인 작업 안에서 불확실 구간마다 자동으로 보강
     max_tool_calls: int = Field(ge=1)
+    adjacent_scenes: int = Field(ge=1)
+    composite_frames: int = Field(ge=2)
+    clahe_clip_limit: float = Field(gt=0, allow_inf_nan=False)
+    clahe_tiles: int = Field(ge=1)
+    priorities: dict[ReasonCode, list[AgentTool]]
+
+    @field_validator("priorities")
+    @classmethod
+    def validate_priorities(cls, priorities: dict[str, list[str]]) -> dict[str, list[str]]:
+        for reason, tools in priorities.items():
+            if not tools or len(set(tools)) != len(tools):
+                raise ValueError(f"agent.priorities.{reason}에는 도구를 하나 이상, 중복 없이 적어야 합니다.")
+        return priorities
 
 
 class PipelineConfig(Section):

@@ -30,6 +30,11 @@ VlmBackend = Literal["gemini", "qwen_llama", "fake"]
 SubtitleSource = Literal["pipeline", "agent"]
 # 실패 사유를 기록하는 단계 이름(SegmentRecord.errors 키).
 EvidenceStep = Literal["keyframes", "measurement", "gradcam", "scene", "adjacent", "transcript", "subtitle"]
+# Phase 8 에이전트가 쓸 수 있는 도구. 모두 근거 수집용이고, 위험 판정·게이트 사유를 바꾸는 도구는 없다.
+AgentTool = Literal["corrected_frames", "median_composite", "adjacent_scenes", "transcript",
+                    "measure_pattern", "get_gradcam"]
+AGENT_TOOLS: tuple[str, ...] = get_args(AgentTool)
+AgentStepStatus = Literal["ok", "failed", "skipped"]
 
 MEDIA_ID_PATTERN = r"^[0-9a-f]{64}$"   # shared.media_identity: sha256 hex
 HASH12_PATTERN = r"^[0-9a-f]{12}$"     # 가중치·설정 sha256 앞 12자
@@ -181,6 +186,43 @@ class SkipSubtitle(Contract):
     low_info: bool
 
 
+class AgentAction(Contract):
+    """에이전트가 사유 코드 하나를 위해 도구 하나를 시도한 기록. skipped는 예산을 쓰지 않는다."""
+
+    reason: ReasonCode
+    tool: AgentTool
+    status: AgentStepStatus
+    detail: Text
+
+
+class AgentRun(Contract):
+    """불확실 구간 보강 결과(Phase 8). 판정·게이트 사유는 바꾸지 않고, 보강한 근거와 자막만 남긴다.
+
+    - scene·adjacent·transcript: 에이전트가 새로 모은 근거. 파이프라인 근거(evidence)는 덮어쓰지 않는다.
+      (비어 있던 measurement·gradcam은 근거 조회형 도구와 같은 규칙으로 evidence에 채운다.)
+    - pipeline_subtitle: 비교 실험용으로 남긴 보강 전 파이프라인 자막. 보강 후 자막은 SegmentRecord.subtitle(source=agent).
+    - error: 보강 후 자막을 만들지 못한 사유. 이때 SegmentRecord.subtitle은 파이프라인 자막을 그대로 둔다.
+    """
+
+    actions: list[AgentAction] = Field(default_factory=list)
+    tool_calls: int = Field(ge=0)
+    budget: int = Field(ge=1)
+    exhausted: bool                       # 예산을 다 써서 멈췄다
+    resolved: list[ReasonCode] = Field(default_factory=list)   # 보강으로 정보가 충분해진 사유 (VLM_LOW_INFO)
+    scene: SceneDescription | None = None
+    adjacent: AdjacentScenes | None = None
+    transcript: Text | None = None
+    pipeline_subtitle: SkipSubtitle | None = None
+    error: Text | None = None
+
+    @model_validator(mode="after")
+    def validate_run(self) -> AgentRun:
+        used = sum(action.status != "skipped" for action in self.actions)
+        if used != self.tool_calls or self.tool_calls > self.budget:
+            raise ValueError("tool_calls는 건너뛰지 않은 시도 수와 같고 예산을 넘을 수 없습니다.")
+        return self
+
+
 class SegmentRecord(Contract):
     """구간 캐시 1행. subtitle이 null이면 아직 생성하지 않았거나 생성에 실패한 구간이다."""
 
@@ -190,6 +232,7 @@ class SegmentRecord(Contract):
     gate: GateDecision
     subtitle: SkipSubtitle | None = None
     errors: dict[EvidenceStep, Text] = Field(default_factory=dict)  # 수집·생성에 실패한 단계와 사유
+    agent: AgentRun | None = None   # 불확실 구간을 에이전트가 보강했을 때만 (Phase 8)
     pipeline_version: Text
     created_at: datetime
 

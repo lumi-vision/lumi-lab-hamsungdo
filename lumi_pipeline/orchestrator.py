@@ -6,6 +6,8 @@
 - 탐지 실패는 작업 실패다(탐지는 강제). 근거 수집·자막 실패는 그 항목을 null로 두고 SegmentRecord.errors에 사유를 남긴다.
 - 고정 파이프라인과 근거 조회형 MCP 도구는 같은 tools/ 함수를 호출한다. 도구는 캐시를 먼저 읽고 비어 있을 때만 계산한다.
 - 외부 API에는 선택된 JPEG와 텍스트만 보낸다. 허용 폴더 밖 파일은 읽지 않고, 원본 영상은 복사·업로드·삭제하지 않는다.
+- Phase 8: 게이트가 불확실로 표시한 구간만 에이전트(agent.py)가 보강한다. agent.enabled면 작업 안에서 자동으로,
+  아니면 reinforce(근거 조회형 MCP 도구)로 요청할 때만. 에이전트 도구는 PipelineToolbox가 같은 tools/ 함수로 실행한다.
 """
 
 from __future__ import annotations
@@ -29,13 +31,14 @@ from shared.media_identity import MediaIdentity
 from shared.schemas import MediaMetadata, SceneInterval
 
 from .config import PipelineConfig, load_config
-from .contracts import DetectedSegment, PipelineResult, SegmentEvidence, SegmentRecord
+from .agent import AgentState, SegmentAgent
+from .contracts import DetectedSegment, PipelineResult, SceneDescription, SegmentEvidence, SegmentRecord
 from .detectors.base import Detector
 from .detectors.cnn_adapter import CnnDetector
 from .detectors.merge import merge_detections
 from .detectors.vendor_adapter import VendorDetector
 from .export import to_danger_segments
-from .gate import UncertaintyGate, load_ood_reference
+from .gate import UncertaintyGate, load_ood_reference, scene_low_info
 from .store import MAX_JOBS, PipelineStore, cache_key
 from .subtitles import STATIC_PATTERN, SubtitleError, build_warning_result, generate_subtitle
 from .tools import EvidenceError
@@ -43,6 +46,7 @@ from .tools.adjacent import get_adjacent_scenes, scan_scenes
 from .tools.gradcam import get_gradcam
 from .tools.keyframes import select_keyframes
 from .tools.measure import measure_pattern
+from .tools.reinforce import COMPOSITE_NOTE, CORRECTED_NOTE, corrected_keyframes, describe_images, median_composite
 from .tools.scene import analyze_scene
 from .tools.transcript import get_transcript
 from .vlm.base import SCENE_PROMPT_VERSION, SUBTITLE_PROMPT_VERSION, SceneDescriber, VlmError, create_describer
@@ -51,6 +55,102 @@ MAX_SEGMENTS = 100      # 기존 위험 자막 서비스와 같은 한 영상당
 MAX_ACTIVE_JOBS = 4
 EXPECTED_ERRORS = (ValueError, DetectorError, MediaError, VideoProcessingError, EvidenceError, SubtitleError, VlmError)
 EVIDENCE_FIELDS = ("keyframes", "measurement", "gradcam", "scene", "adjacent")
+SUMMARY_CHARS = 60      # 에이전트 기록에 남길 장면 설명 앞부분 길이(표시용)
+
+
+def _summary(text: str) -> str:
+    return text if len(text) <= SUMMARY_CHARS else text[:SUMMARY_CHARS] + "…"
+
+
+class PipelineToolbox:
+    """에이전트 도구 실행기. 파이프라인과 같은 tools/ 함수만 부르고, 판정·게이트를 바꾸는 도구는 없다."""
+
+    DESCRIBER_TOOLS = ("corrected_frames", "median_composite", "adjacent_scenes")
+
+    def __init__(self, pipeline: PipelineOrchestrator, video: Path, *, scenes: list[SceneInterval] | None = None,
+                 metadata: MediaMetadata | None = None) -> None:
+        self.pipeline, self.video, self.scenes, self.metadata = pipeline, video, scenes, metadata
+
+    def check(self, tool: str, state: AgentState) -> str | None:
+        pipeline, segment, evidence = self.pipeline, state.record.segment, state.evidence
+        if tool in self.DESCRIBER_TOOLS and pipeline.describer is None:
+            return pipeline.configuration_message or "장면 설명 백엔드가 설정되지 않음"
+        if tool == "corrected_frames" and not evidence.keyframes_ms:
+            return "키프레임이 없어 밝기 보정 프레임을 만들 수 없음"
+        if (tool == "adjacent_scenes" and evidence.adjacent is not None
+                and pipeline.config.agent.adjacent_scenes <= pipeline.config.evidence.adjacent_scenes):
+            return "파이프라인이 같은 범위의 앞뒤 장면을 이미 모음"
+        if tool == "transcript" and not pipeline.config.evidence.transcript:
+            return "설정에서 대사 수집이 꺼져 있음(evidence.transcript: false)"
+        if tool == "measure_pattern":
+            if segment.hazard_type != STATIC_PATTERN:
+                return "정적 공간 패턴 구간에만 해당"
+            if evidence.measurement is not None:
+                return "정적 패턴 측정이 이미 있음"
+        if tool == "get_gradcam":
+            if segment.source != "cnn":
+                return "CNN이 판정한 구간에만 해당"
+            if evidence.gradcam is not None:
+                return "Grad-CAM이 이미 있음"
+            if not evidence.keyframes_ms:
+                return "키프레임이 없어 Grad-CAM을 계산할 수 없음"
+        return None
+
+    def _keep_scene(self, state: AgentState, scene: SceneDescription) -> str:
+        """정보가 충분한 설명을 이미 얻었으면 바꾸지 않는다."""
+        settings = self.pipeline.config.uncertainty_gate.VLM_LOW_INFO
+        if state.scene is None or scene_low_info(state.scene, settings):
+            state.scene = scene
+        status = "정보 부족" if scene_low_info(scene, settings) else "설명 확보"
+        return f"{status}: {_summary(scene.text)}"
+
+    async def _scenes(self) -> list[SceneInterval]:
+        if self.scenes is None:
+            pipeline = self.pipeline
+            try:
+                metadata = self.metadata or await probe_video(self.video, pipeline.settings.ffmpeg_path,
+                                                              pipeline.settings.ffprobe_path)
+            except VideoProcessingError as exc:
+                raise EvidenceError(str(exc)) from exc
+            self.scenes = await scan_scenes(self.video, metadata, pipeline.settings.ffmpeg_path)
+        return self.scenes
+
+    async def run(self, tool: str, state: AgentState) -> str:
+        pipeline, segment, evidence = self.pipeline, state.record.segment, state.evidence
+        config, ffmpeg = pipeline.config, pipeline.settings.ffmpeg_path
+        if tool == "corrected_frames":
+            images = await corrected_keyframes(self.video, evidence.keyframes_ms, config.vlm, config.agent, ffmpeg)
+            scene = await describe_images(pipeline.describer, segment, images, CORRECTED_NOTE,
+                                          measurement=evidence.measurement)
+            return f"밝기 보정 키프레임 {len(images)}장 · " + self._keep_scene(state, scene)
+        if tool == "median_composite":
+            image = await median_composite(self.video, segment, config.vlm, config.agent)
+            scene = await describe_images(pipeline.describer, segment, [image], COMPOSITE_NOTE,
+                                          measurement=evidence.measurement)
+            return "시간 중앙값 합성 1장 · " + self._keep_scene(state, scene)
+        if tool == "adjacent_scenes":
+            adjacent = await get_adjacent_scenes(self.video, segment, await self._scenes(), pipeline.describer,
+                                                 config.agent.adjacent_scenes,
+                                                 image_max_side=config.vlm.image_max_side, ffmpeg_path=ffmpeg)
+            state.adjacent = adjacent
+            return f"앞 장면 {len(adjacent.prev)}개 · 뒤 장면 {len(adjacent.next)}개 설명"
+        if tool == "transcript":
+            text = await get_transcript(self.video, segment, config.evidence.transcript)
+            if text is None:
+                raise EvidenceError("이 구간의 대사를 찾지 못했습니다.")
+            state.transcript = text
+            return f"대사 {len(text)}자"
+        if tool == "measure_pattern":
+            measurement = await measure_pattern(self.video, segment, config.evidence.measurement)
+            state.evidence = state.evidence.model_copy(update={"measurement": measurement})
+            return f"면적 {measurement.area_pct:g}% · 명암 {measurement.pairs}쌍 · {measurement.cpd:g} cpd"
+        if tool == "get_gradcam":
+            cnn = pipeline.detectors.get("cnn")
+            regions = await get_gradcam(self.video, segment, evidence.keyframes_ms, config,
+                                        detector=cnn if isinstance(cnn, CnnDetector) else None)
+            state.evidence = state.evidence.model_copy(update={"gradcam": regions})
+            return f"키프레임 {len(regions)}장의 주목 영역"
+        raise EvidenceError(f"알 수 없는 에이전트 도구입니다: {tool}")
 
 
 def gemini_configuration(settings: Settings) -> tuple[str, str | None]:
@@ -87,6 +187,7 @@ class PipelineOrchestrator:
         self.tasks: dict[str, asyncio.Task] = {}
         self.job_slots = asyncio.Semaphore(1)
         self.start_lock = asyncio.Lock()
+        self.record_lock = asyncio.Lock()   # 근거 조회형 도구·보강이 같은 구간 행을 동시에 덮어쓰지 않게
         self.closed = False
 
     def _make_describer(self, before_request) -> tuple[SceneDescriber | None, str | None]:
@@ -131,6 +232,7 @@ class PipelineOrchestrator:
             "configuration_message": self.configuration_message,
             "detector_sources": dict(self.config.detector_sources),
             "vlm_backend": self.config.vlm.backend, "gate_triggers": list(self.gate.enabled),
+            "agent_auto": self.config.agent.enabled, "agent_max_tool_calls": self.config.agent.max_tool_calls,
             "input": "allowed_local_video_path", "uploads_required": False,
         }
 
@@ -291,6 +393,14 @@ class PipelineOrchestrator:
                 errors=errors, pipeline_version=self.config.pipeline_version, created_at=datetime.now(timezone.utc),
             ))
             await check()
+        if self.config.agent.enabled:
+            toolbox = PipelineToolbox(self, video, scenes=scenes, metadata=metadata)
+            agent = SegmentAgent(self.config, toolbox, self.describer)
+            for index, record in enumerate(records):
+                if record.gate.uncertain:
+                    progress("agent", 90 + int(5 * index / len(records)))
+                    records[index] = await agent.reinforce(record)
+                    await check()
         progress("warning", 95)
         model = self.describer.model if self.describer else self.config.pipeline_version
         warning = build_warning_result(media_id, metadata, model, records)
@@ -360,6 +470,10 @@ class PipelineOrchestrator:
         if step not in EVIDENCE_FIELDS:
             raise ValueError(f"알 수 없는 근거 항목입니다: {step}")
         row, _ = await asyncio.to_thread(self._completed, job_id)
+        async with self.record_lock:
+            return await self._evidence_locked(job_id, segment_id, step, row)
+
+    async def _evidence_locked(self, job_id: str, segment_id: str, step: str, row: Any) -> dict[str, Any]:
         record = self.store.record(job_id, segment_id)
         fields = ("keyframes_ms", "keyframe_quality") if step == "keyframes" else (step,)
         segment = record.segment
@@ -388,6 +502,30 @@ class PipelineOrchestrator:
         updated = SegmentRecord.model_validate(updated.model_dump(by_alias=True))
         self.store.save_record(job_id, updated)
         return self._evidence_reply(job_id, updated, fields, cached=False)
+
+    async def reinforce(self, job_id: str, segment_id: str) -> dict[str, Any]:
+        """불확실 구간 보강(Phase 8). 이미 보강한 구간은 저장된 결과를 돌려준다. 판정·게이트 사유는 바꾸지 않는다."""
+        row, _ = await asyncio.to_thread(self._completed, job_id)
+        async with self.record_lock:
+            record = self.store.record(job_id, segment_id)
+            if record.agent is not None:
+                return self._agent_reply(job_id, record, cached=True)
+            if not record.gate.uncertain:
+                raise ValueError("게이트가 불확실로 표시한 구간만 보강합니다.")
+            toolbox = PipelineToolbox(self, Path(row["source_path"]))
+            updated = await SegmentAgent(self.config, toolbox, self.describer).reinforce(record)
+            await asyncio.to_thread(self._identity, row["source_path"], row["media_id"])
+            result = self.store.result(job_id)
+            records = [updated if item.segment.segment_id == segment_id else item for item in result.segments]
+            warning = build_warning_result(result.media_id, result.warning.metadata, result.warning.model, records)
+            self.store.save_record(job_id, updated, warning=warning)
+        return self._agent_reply(job_id, updated, cached=False)
+
+    @staticmethod
+    def _agent_reply(job_id: str, record: SegmentRecord, *, cached: bool) -> dict[str, Any]:
+        data = record.model_dump(mode="json", by_alias=True)
+        return {"job_id": job_id, "segment_id": record.segment.segment_id, "cached": cached,
+                "gate": data["gate"], "agent": data["agent"], "subtitle": data["subtitle"], "errors": data["errors"]}
 
     @staticmethod
     def _evidence_reply(job_id: str, record: SegmentRecord, fields: Sequence[str], *, cached: bool) -> dict[str, Any]:

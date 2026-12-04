@@ -114,12 +114,16 @@ class PipelineStore:
         except ValidationError as exc:
             raise ValueError("저장된 구간 기록이 유효하지 않습니다.") from exc
 
-    def save_record(self, job_id: str, record: SegmentRecord) -> None:
+    def save_record(self, job_id: str, record: SegmentRecord, *, warning: SubtitleResult | None = None) -> None:
+        """구간 행을 갱신한다. warning을 주면(에이전트 보강 후) 경고 자막도 같은 트랜잭션으로 바꾼다."""
         with self.lock, self.db:
             updated = self.db.execute("UPDATE segments SET record=? WHERE job_id=? AND segment_id=?",
                                       (record.model_dump_json(by_alias=True), job_id, record.segment.segment_id))
             if updated.rowcount != 1:
                 raise ValueError("이 작업에서 해당 구간을 찾을 수 없습니다.")
+            if warning is not None:
+                self.db.execute("UPDATE jobs SET warning=? WHERE id=? AND status='completed'",
+                                (warning.model_dump_json(), job_id))
 
     def close(self) -> None:
         with self.lock:

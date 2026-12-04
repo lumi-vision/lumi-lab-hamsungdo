@@ -67,7 +67,7 @@
 
 - `scene_line`·`reason_line`: 건너뛰기 자막(무슨 일이 있었는지 + 왜 건너뛰었는지).
 - `warning_line`: 기존 경고 자막(위험 3초 전 예고, `warning_max_chars` 이내)에 들어갈 장면 설명. 같은 시간대 구간들을 `Hazard`로 묶을 때 이 값을 `DescribedHazard.description`으로 쓴다.
-- `source`: `"pipeline"` 또는 `"agent"` (비교 실험 집계용).
+- `source`: `"pipeline"` 또는 `"agent"` (비교 실험 집계용). 에이전트가 새 근거를 하나 이상 얻어 자막을 다시 썼을 때만 `"agent"`.
 
 ## SegmentRecord (구간 캐시 1행)
 
@@ -79,6 +79,7 @@
   "gate": { "...GateDecision" : "..." },
   "subtitle": { "...SkipSubtitle" : "..." },
   "errors": {"scene": "Gemini 사용 한도에 도달했습니다. 자동 재시도하지 않습니다."},
+  "agent": null,
   "pipeline_version": "gated-v1",
   "created_at": "2026-12-03T07:00:00Z"
 }
@@ -86,8 +87,70 @@
 
 - `errors`: 근거 수집·자막 생성에 실패한 단계(`keyframes`, `measurement`, `gradcam`, `scene`, `adjacent`, `transcript`, `subtitle`)와 사유. 실패한 항목은 `null`로 두고 대체 문구를 넣지 않는다.
 
+- `agent`: 불확실 구간을 에이전트가 보강했을 때만 채운다(아래 AgentRun). 보강하지 않은 구간은 `null`.
+
 캐시 키: `media_id + model.version + config_hash`. 모델이나 설정이 바뀌면 이전 결과를 재사용하지 않는다.
 여기서 model.version은 판정 소스 탐지기 버전(CNN 가중치 해시, vendor 엔진 리비전)과 VLM 백엔드·모델·프롬프트 버전을 합친 값이다.
+
+## AgentRun (불확실 구간 보강 결과, Phase 8)
+
+```json
+{
+  "actions": [
+    {"reason": "SCORE_MARGIN", "tool": "measure_pattern", "status": "skipped", "detail": "정적 패턴 측정이 이미 있음"},
+    {"reason": "VLM_LOW_INFO", "tool": "corrected_frames", "status": "ok", "detail": "밝기 보정 키프레임 2장 · 설명 확보: 무대 위에서…"}
+  ],
+  "tool_calls": 1,
+  "budget": 6,
+  "exhausted": false,
+  "resolved": ["VLM_LOW_INFO"],
+  "scene": { "...SceneDescription (보강 이미지로 받은 설명)" : "..." },
+  "adjacent": null,
+  "transcript": null,
+  "pipeline_subtitle": { "...보강 전 SkipSubtitle (source=pipeline)" : "..." },
+  "error": null
+}
+```
+
+- 게이트가 불확실로 표시한 구간에서만 돈다. `segment`(판정)와 `gate`(사유)는 바꾸지 않는다. 에이전트에는 판정을 바꾸는 도구가 없다.
+- 도구 순서: `pipeline.yaml`의 `agent.priorities`(사유 코드별 목록)를 게이트 사유 순서대로 따른다. 같은 도구는 한 번만 시도한다.
+- 도구(`tool`): `corrected_frames`(밝기·대비를 CLAHE로 보정한 키프레임. 영상 보정본이 아직 없어 프레임 단위로 대신함),
+  `median_composite`(구간 프레임의 화소별 시간 중앙값 1장. 짧은 섬광이 지워짐), `adjacent_scenes`, `transcript`,
+  `measure_pattern`, `get_gradcam`. 모두 파이프라인과 같은 `tools/` 함수를 쓴다.
+- `status`: `ok`(성공), `failed`(실패, 사유는 `detail`), `skipped`(이미 근거가 있거나 해당 없음). `skipped`는 예산을 쓰지 않는다.
+- `tool_calls` = 건너뛰지 않은 시도 수 ≤ `budget`(`agent.max_tool_calls`). 다음 시도가 예산을 넘으면 `exhausted: true`로 멈춘다.
+- `resolved`: 보강 이미지로 받은 설명이 정보 부족이 아니면 `VLM_LOW_INFO`가 들어가고 남은 도구를 멈춘다.
+  나머지 사유(점수·시계열·설명 불일치·OOD)는 판정 쪽 불확실이라 해결 개념이 없고 부족한 근거만 채운다.
+- 자막: 새 근거를 하나 이상 얻었으면 다시 쓴다(`source: "agent"`). `VLM_LOW_INFO`가 풀리지 않았으면 정보 부족 자막으로 마무리한다.
+  자막 생성이 실패하면 `error`에 사유를 남기고 `SegmentRecord.subtitle`은 파이프라인 자막을 그대로 둔다.
+- 비어 있던 `measurement`·`gradcam`을 채우면 `SegmentRecord.evidence`에 넣고 해당 `errors` 항목을 지운다.
+  `scene`·`adjacent`·`transcript`는 파이프라인 근거를 덮어쓰지 않고 `AgentRun`에만 둔다.
+- 실행 시점: `agent.enabled: true`면 파이프라인 작업 안에서 자동으로(진행 단계 `agent`), 아니면
+  `reinforce_uncertain_segment(job_id, segment_id)` MCP 도구로 요청할 때만. 이미 보강한 구간은 저장된 결과를 돌려주며,
+  보강 후 경고 자막(`warning`)도 같은 트랜잭션으로 다시 만든다.
+
+## 장면 질의응답 (Phase 8)
+
+`ask_hazard_question`에 `pipeline_job_id`와 `segment_id`를 함께 주면 게이트형 파이프라인 구간에 대해 답한다
+(기존 `job_id`·`event_id`와 함께 쓸 수 없다).
+
+1. 저장된 구간 기록을 읽는다.
+2. 질문에 필요한데 비어 있는 근거만 근거 조회형 도구로 계산한다: 장면 설명은 늘, 정적 패턴 측정은 정적 공간 패턴 구간,
+   Grad-CAM은 CNN 구간, 앞뒤 장면은 질문에 앞·뒤·전후 같은 말이 있을 때만. 계산한 근거는 구간 기록에 저장된다.
+3. 기록을 관찰 문장(판정·측정·Grad-CAM·장면 설명·게이트 사유·보강 결과·자막·확인하기 어려운 항목)으로 바꿔
+   기존 지식그래프·근거 카드·PDF RAG 답변에 넘긴다. LLM 답변 생성이 설정돼 있으면 이 문장만 사실로 쓴다.
+
+응답은 기존 형식(`text`, `mode`, `topic`, `sources`, `evidence_paths`, `agent_steps`)에 다음을 더한다.
+
+```json
+{"pipeline": {"job_id": "...", "segment_id": "...", "hazard_type": "정적 공간 패턴", "source": "cnn",
+              "uncertain": true, "reasons": ["SCORE_MARGIN"], "reinforced": false, "subtitle_source": "pipeline",
+              "missing": {"adjacent": "장면 경계를 찾지 못했습니다."}}}
+```
+
+- `agent_steps` 앞쪽에 `{"action": "pipeline_evidence", "step": "scene", "status": "ok"}`처럼 새로 계산한 근거가 기록된다.
+- 계산에 실패한 근거는 지어내지 않고 `missing`과 본문의 "확인하기 어려운 항목"에 사유를 적는다.
+- 보강 에이전트는 질문 중에 자동으로 돌리지 않는다(응답 시간 한도). 보강한 구간이면 그 결과를 함께 쓴다.
 
 ## PipelineResult
 
