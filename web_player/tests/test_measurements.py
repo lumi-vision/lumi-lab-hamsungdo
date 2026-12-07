@@ -49,9 +49,16 @@ def fake_result(intervals=(("휘도 플래시", 1, 3),), *, frames=6, fps=30.0, 
             "timestamp_ms": np.arange(frames) * 1000 / fps,
             "hazard_labels": np.array(["안전"] * frames, dtype=object),
             "is_dangerous": np.zeros(frames, dtype=bool),
+            "lum_step_area": np.zeros(frames, dtype=np.float64),
+            "red_step_area": np.zeros(frames, dtype=np.float64),
+            "lum_transitions_1s": np.zeros(frames, dtype=np.int64),
+            "scene_transitions_1s": np.zeros(frames, dtype=np.int64),
+            "red_transitions_1s": np.zeros(frames, dtype=np.int64),
             "pattern_area": np.full(frames, 0.41, dtype=np.float32),
             "pattern_pairs": np.full(frames, 7, dtype=np.int32),
             "pattern_cpd": np.array([3.1] * (frames - 1) + [np.nan], dtype=np.float32),
+            "diag_transitions_25pct": np.zeros(frames, dtype=np.int32),
+            "risk_calibrated": np.zeros(frames, dtype=np.float64),
         }
     records = [SimpleNamespace(label=label, start_frame=start, end_frame=end, peak_risk_calibrated=0.71,
                                peak_risk_ppr_pct=12.5, peak_risk_nomura=0.25, peak_risk_vfm_weibull=float("nan"))
@@ -132,10 +139,14 @@ def test_original_check_saves_measurements_for_each_engine(monkeypatch, tmp_path
         "1.1": {"profile": "laptop", "l_max_cd_m2": 200.0, "analysis_max_width": 640},
     }[version]
     assert record["criteria"] == asdict(FakePSE())
+    # Every type was checked, so the measured zeros stay zeros.
     assert record["measurements"] == {
         "frame_ms": [0, 33, 67, 100, 133, 167],
         "hazard_labels": ["안전"] * 6, "is_dangerous": [False] * 6,
+        "lum_step_area": [0.0] * 6, "red_step_area": [0.0] * 6, "lum_transitions_1s": [0] * 6,
+        "scene_transitions_1s": [0] * 6, "red_transitions_1s": [0] * 6,
         "pattern_area": [0.41] * 6, "pattern_pairs": [7] * 6, "pattern_cpd": [3.1] * 5 + [None],
+        "diag_transitions_25pct": [0] * 6, "risk_calibrated": [0.0] * 6,
     }
     assert record["unmeasured"] == [] and record["masks"] is None
     assert record["segments"] == [{
@@ -144,23 +155,53 @@ def test_original_check_saves_measurements_for_each_engine(monkeypatch, tmp_path
     }]
 
 
-@pytest.mark.parametrize("version", ["1.0", "1.1"])
-def test_selected_types_are_recorded_and_unchecked_pattern_is_not_a_zero(monkeypatch, tmp_path, version):
-    install_engine(monkeypatch, version, fake_result())
-    payload = b2_video.process_b2(tmp_path / "input.mp4", tmp_path / "processed.mp4", version, "detect", ["휘도 플래시"])
-    assert payload["hazard_types"] == ["휘도 플래시"]
-    record = read(tmp_path / b2_video.MEASUREMENTS_FILE)
-    assert record["hazard_types_checked"] == ["휘도 플래시"]
-    assert record["engine"]["hazard_types_supported"] == list(B2_HAZARD_TYPES[ENGINE_IDS[version]])
-    # The engine skips the pattern detector and writes 0; the file says "not measured" instead.
-    assert record["unmeasured"] == ["pattern_area", "pattern_pairs", "pattern_cpd"]
-    assert all(record["measurements"][name] == [None] * 6 for name in record["unmeasured"])
-    assert record["measurements"]["frame_ms"] == [0, 33, 67, 100, 133, 167]
+LUM = ["lum_step_area", "lum_transitions_1s", "diag_transitions_25pct"]
+SCENE = ["scene_transitions_1s"]
+RED = ["red_step_area", "red_transitions_1s"]
+PATTERN = ["pattern_area", "pattern_pairs", "pattern_cpd"]
+FILE_ORDER = ["lum_step_area", "red_step_area", "lum_transitions_1s", "scene_transitions_1s",
+              "red_transitions_1s", "pattern_area", "pattern_pairs", "pattern_cpd", "diag_transitions_25pct"]
 
+
+@pytest.mark.parametrize("version", ["1.0", "1.1"])
+@pytest.mark.parametrize(("checked", "unmeasured"), [
+    (["휘도 플래시"], RED + PATTERN),
+    (["빠른 장면 전환"], RED + PATTERN),
+    (["교집합"], RED + PATTERN),
+    (["휘도 연장"], SCENE + RED + PATTERN),  # flashes of luminance are counted, scene cuts are not
+    (["적색 플래시"], LUM + SCENE + PATTERN),
+    (["적색 연장"], LUM + SCENE + PATTERN),
+    (["정적 공간 패턴"], LUM + SCENE + RED),
+    (["휘도 연장", "적색 플래시"], SCENE + PATTERN),
+])
+def test_unchecked_types_are_unmeasured_and_checked_zeros_stay(monkeypatch, tmp_path, version, checked, unmeasured):
     install_engine(monkeypatch, version, fake_result())
-    b2_video.process_b2(tmp_path / "input.mp4", tmp_path / "processed.mp4", version, "detect", ["정적 공간 패턴"])
+    payload = b2_video.process_b2(tmp_path / "input.mp4", tmp_path / "processed.mp4", version, "detect", checked)
+    assert payload["hazard_types"] == checked
     record = read(tmp_path / b2_video.MEASUREMENTS_FILE)
-    assert record["unmeasured"] == [] and record["measurements"]["pattern_pairs"] == [7] * 6
+    assert record["hazard_types_checked"] == checked
+    assert record["engine"]["hazard_types_supported"] == list(B2_HAZARD_TYPES[ENGINE_IDS[version]])
+    assert record["unmeasured"] == [name for name in FILE_ORDER if name in unmeasured]
+    measurements = record["measurements"]
+    # The engine skipped these steps and wrote 0; the file says "not measured" instead.
+    assert all(measurements[name] == [None] * 6 for name in unmeasured)
+    # Columns of checked types keep the engine's values, zeros included.
+    for name in FILE_ORDER:
+        if name not in unmeasured:
+            assert None not in measurements[name][:5] and measurements[name] != [None] * 6
+    assert measurements["lum_step_area"] == ([None] * 6 if "lum_step_area" in unmeasured else [0.0] * 6)
+    # Judgment and composite risk columns are always computed and stay as they are.
+    assert measurements["is_dangerous"] == [False] * 6 and measurements["risk_calibrated"] == [0.0] * 6
+    assert measurements["frame_ms"] == [0, 33, 67, 100, 133, 167]
+
+
+def test_dynamic_pattern_alone_measures_the_pattern_columns(monkeypatch, tmp_path):
+    install_engine(monkeypatch, "1.1", fake_result())
+    b2_video.process_b2(tmp_path / "input.mp4", tmp_path / "processed.mp4", "1.1", "detect", ["동적 공간 패턴"])
+    record = read(tmp_path / b2_video.MEASUREMENTS_FILE)
+    assert record["unmeasured"] == ["lum_step_area", "red_step_area", "lum_transitions_1s", "scene_transitions_1s",
+                                    "red_transitions_1s", "diag_transitions_25pct"]
+    assert record["measurements"]["pattern_pairs"] == [7] * 6
 
 
 def test_masks_are_summarized_per_segment(tmp_path):
@@ -239,6 +280,7 @@ DRIVER = textwrap.dedent('''
     import json, shutil, sys
     from pathlib import Path
     colab, work, version, mode = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], sys.argv[4]
+    hazard_types = json.loads(sys.argv[5]) if len(sys.argv) > 5 else None
     sys.path.insert(0, str(colab))
     import cv2
     import numpy as np
@@ -262,27 +304,57 @@ DRIVER = textwrap.dedent('''
         b2_video.source_timing = lambda path: None
         b2_video.render_candidate = stop
     try:
-        payload = b2_video.process_b2(source, work / "processed.mp4", version, mode)
+        payload = b2_video.process_b2(source, work / "processed.mp4", version, mode, hazard_types)
     except BeforeCandidates:
         payload = None
     print(json.dumps(payload, ensure_ascii=False))
 ''')
 
 
-@pytest.mark.skipif(not Path(ENGINE_PYTHON).is_file(), reason="LUMI_B2_PYTHON(루미 엔진 실행 환경)이 없습니다.")
-@pytest.mark.parametrize("mode", ["detect", "verify"])
-@pytest.mark.parametrize("version", ["1.0", "1.1"])
-def test_real_engines_write_measurement_files(tmp_path, version, mode):
+needs_engine = pytest.mark.skipif(not Path(ENGINE_PYTHON).is_file(), reason="LUMI_B2_PYTHON(루미 엔진 실행 환경)이 없습니다.")
+# Columns the engines always compute: per-frame judgment and composite risk scores.
+ALWAYS_COMPUTED = {"hazard_labels", "is_dangerous", "risk_ppr_pct", "risk_calibrated", "risk_nomura",
+                   "risk_nomura_scaled", "risk_vfm_weibull"}
+
+
+def run_real_engine(tmp_path, version, mode, hazard_types=None):
     driver = tmp_path / "driver.py"
     driver.write_text(DRIVER, encoding="utf-8")
     work = tmp_path / "work"
     work.mkdir()
     environment = dict(os.environ, PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1", LUMI_B2_DEVICE="cpu")
-    process = subprocess.run([ENGINE_PYTHON, str(driver), str(COLAB), str(work), version, mode],
-                             capture_output=True, text=True, encoding="utf-8", env=environment, timeout=300)
+    arguments = [ENGINE_PYTHON, str(driver), str(COLAB), str(work), version, mode]
+    if hazard_types is not None:
+        arguments.append(json.dumps(hazard_types, ensure_ascii=False))
+    process = subprocess.run(arguments, capture_output=True, text=True, encoding="utf-8", env=environment, timeout=300)
     assert process.returncode == 0, process.stderr[-2000:]
     record = read(work / b2_video.MEASUREMENTS_FILE)
     assert record["status"] == "completed", record.get("error")
+    # Every engine column is either tied to hazard types or always computed (new columns fail here).
+    for name in record["measurements"]:
+        assert name == "frame_ms" or b2_video.column_types(name) is not None or name in ALWAYS_COMPUTED, name
+    return process, record
+
+
+@needs_engine
+@pytest.mark.parametrize("version", ["1.0", "1.1"])
+def test_real_engines_mark_unchecked_types_unmeasured(tmp_path, version):
+    _, record = run_real_engine(tmp_path, version, "detect", ["적색 플래시"])
+    measurements = record["measurements"]
+    assert record["hazard_types_checked"] == ["적색 플래시"] and record["segments"] == []
+    assert set(record["unmeasured"]) == {name for name in measurements if name.startswith("pattern_")} | {
+        "lum_step_area", "lum_transitions_1s", "diag_transitions_25pct", "scene_transitions_1s"}
+    assert all(measurements[name] == [None] * 60 for name in record["unmeasured"])
+    # Red was checked: the clip has no red, and the measured zeros are kept as zeros.
+    assert measurements["red_step_area"] == [0.0] * 60 and measurements["red_transitions_1s"] == [0] * 60
+
+
+@needs_engine
+@pytest.mark.parametrize("mode", ["detect", "verify"])
+@pytest.mark.parametrize("version", ["1.0", "1.1"])
+def test_real_engines_write_measurement_files(tmp_path, version, mode):
+    process, record = run_real_engine(tmp_path, version, mode)
+    assert record["unmeasured"] == []
     assert record["engine"]["name"] == f"lumi-{version}" and record["engine"]["model_id"] == ENGINE_IDS[version]
     assert record["frames"] == 60 and record["measurements"]["frame_ms"][:3] == [0, 33, 67]
     assert all(len(values) == 60 for values in record["measurements"].values())

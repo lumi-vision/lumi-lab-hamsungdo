@@ -64,6 +64,21 @@ ENGINES = {  # server/contracts.py B2_VERSIONS와 같은 대응
             "upstream": "lumi-vision/lumi-lab-kim-gwanuk@d7b1e87 웹플레이어/colab/lumi11/vdcoreps"},
 }
 PATTERN_TYPES = ("정적 공간 패턴", "동적 공간 패턴")
+# The engines skip a measuring step and write 0 unless one of these types is checked
+# (the check_* flags in both vdcoreps/pipeline.py and the shared temporal.py).
+SCENE_TYPES = ("휘도 플래시", "빠른 장면 전환", "교집합")
+LUM_TYPES = (*SCENE_TYPES, "휘도 연장")
+RED_TYPES = ("적색 플래시", "적색 연장")
+COLUMN_TYPES = {
+    "lum_step_area": LUM_TYPES, "lum_transitions_1s": LUM_TYPES, "diag_transitions_25pct": LUM_TYPES,
+    "scene_transitions_1s": SCENE_TYPES,
+    "red_step_area": RED_TYPES, "red_transitions_1s": RED_TYPES,
+}
+
+
+def column_types(name):
+    """Hazard types that make the engine measure this column (None: always computed)."""
+    return PATTERN_TYPES if name.startswith("pattern_") else COLUMN_TYPES.get(name)
 
 
 def engine_version(source, settings):
@@ -106,9 +121,10 @@ def frame_measurements(result, checked):
             columns[name] = measurement_values(values)
     if "frame_ms" not in columns:
         raise ValueError("프레임 측정에 시각(timestamp_ms)이 없습니다.")
-    # The engine skips the pattern detector and writes 0 when no pattern type is checked.
-    unmeasured = [] if any(label in PATTERN_TYPES for label in checked) else [
-        name for name in columns if name.startswith("pattern_")
+    # "Not measured" must not read as "measured 0": a 0 stays only where its types were checked.
+    unmeasured = [
+        name for name in columns
+        if (types := column_types(name)) is not None and not any(label in types for label in checked)
     ]
     for name in unmeasured:
         columns[name] = [None] * result.total_frames
