@@ -249,3 +249,6 @@ media/*
 *.pem
 *.key
 credentials*.json
+
+# Claude 작업 산출물(로컬 전용)
+Claude outputs/
