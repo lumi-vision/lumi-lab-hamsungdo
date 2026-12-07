@@ -46,9 +46,15 @@ CNN 판정 구간에만 의미가 있어서 V2.4에서는 실행 대상이 없�
 
 ### 2.4 장면 서술 `analyze_scene`, `get_adjacent_scenes`
 
-- 백엔드: `vlm.backend`. **[미구현]** 기본값을 `openai`(`gpt-4.1-mini`, 이미지 입력)로 바꾼다. 선택지: `openai` / `qwen_llama`(로컬) / `gemini`(기존, 유지만) / `fake`(테스트). 키프레임 최대 3장(`max_keyframes`), 긴 변 448px(`image_max_side`)로 줄여 **한 번의 호출**에 넣는다. 측정 요약을 함께 전달한다.
+- 백엔드: `vlm.backend`. **[현행, M7]** 기본값은 `openai`(`gpt-4.1-mini`, Responses API, 이미지 입력)다. 선택지: `openai` / `qwen_llama`(로컬) / `gemini`(기존, 유지만) / `fake`(테스트). 키프레임 최대 3장(`max_keyframes`), 긴 변 448px(`image_max_side`)로 줄여 **한 번의 호출**에 넣는다. 측정 요약을 함께 전달한다.
 - `qwen_llama` **[미구현: 이식]**: 현재 hamsungdo는 "아직 구현하지 않았습니다" 오류를 낸다. kim-gwanuk `server/skip_captions.py` `LocalSceneModel`(llama-server, `LUMI_SCENE_SERVER`, `LUMI_SCENE_MODEL`, `LUMI_SCENE_PROJECTOR`, `LUMI_SCENE_DEVICE`, `LUMI_SCENE_GPU_LAYERS`)을 옮긴다. 응답 형식은 `{"text", "low_info"}`로 맞춘다.
-- **개인정보 안내 변경:** `openai` 백엔드는 위험 구간 키프레임(축소 이미지)을 OpenAI로 보낸다. kim-gwanuk 챗봇 안내("영상과 프레임은 전송하지 않습니다")를 `장면 설명을 위해 위험 구간의 일부 프레임(축소 이미지)을 OpenAI로 보냅니다. 영상 파일 전체는 보내지 않습니다.`로 바꾸고, 로컬 Qwen을 쓰면 전송하지 않는다고 안내한다.
+  - 구현(M7): `lumi_pipeline/vlm/openai_backend.py` `OpenAISceneDescriber`. 모델은 `LUMI_OPENAI_MODEL` > `vlm.openai_model`. `vlm.timeout_seconds`(기본 60초), `vlm.image_detail`(기본 `low`). 응답은 엄격한 JSON 스키마로 받고 다시 검증한다. 형식이 어긋나거나, 거절하거나, 시간이 초과되거나, 키가 없거나, 일일 한도(`LUMI_HAZARD_CHAT_DAILY_REQUESTS`)를 넘으면 그 구간의 장면 설명만 실패로 기록한다. 이때 건너뛰기 자막은 만들지 않는다(화면에는 위험 유형만, W05). 정보 부족 자막은 모델이 실제로 보고 `low_info`라고 답한 경우에만 쓴다.
+  - 호출 수: 구간마다 장면 설명 1 + 전후 장면 최대 2(`evidence.adjacent_scenes: 1`) + 자막 문장 1 = 최대 4회. 챗봇 질문은 1~2회.
+- **개인정보 안내 변경 [현행, M7]:** `openai` 백엔드는 위험 구간 키프레임(축소 이미지)을 OpenAI로 보낸다. kim-gwanuk 챗봇 안내("영상과 프레임은 전송하지 않습니다")를 `장면 설명을 위해 위험 구간의 일부 프레임(축소 이미지)을 OpenAI로 보냅니다. 영상 파일 전체는 보내지 않습니다.`로 바꾸고, 로컬 Qwen을 쓰면 전송하지 않는다고 안내한다.
+  - 구현(M7): 문구는 루트 MCP 서버가 설정에서 만든다(`orchestrator.privacy_notice`, `get_pipeline_capabilities`의 `privacy_notice`). 실제 문구: "장면 설명을 위해 위험 구간과 그 앞뒤 장면의 일부 프레임(축소 이미지)을 OpenAI로 보냅니다. 영상 파일 전체는 보내지 않습니다. 챗봇 답변을 만들 때는 질문과 검색한 근거 문장을 OpenAI로 보냅니다. 보낸 내용을 OpenAI가 어떻게 보관·이용하는지는 OpenAI의 정책을 따르며, LUMI가 확인한 내용이 아닙니다." (`adjacent_scenes: 0`이면 "위험 구간"만). 받는 쪽의 보관 정책은 우리가 확인하지 않았으므로 단정하지 않는다.
+  - 웹은 `GET /api/config`의 `explanation_notice`로 받아 "분석 시작" 버튼 아래에 그대로 보여준다. MCP 서버에 물어보지 못하면 "설정에 따라 … 외부 AI 서비스(기본: OpenAI)로 전송될 수 있어요"를 보여주고, 파이프라인 미연결이면 보여주지 않는다.
+  - **[미구현, M9]** 로컬 Qwen 안내 문구는 `qwen_llama`를 옮길 때 함께 넣는다. 지금 `fake`·`qwen_llama`는 `null`이다.
+  - **[README 단계]** `web_player/README.md` 177행의 옛 안내("영상과 프레임은 전송하지 않습니다")는 README 정리 단계에서 고친다.
 - 응답 형식: `{"text": "...", "low_info": false}`. 프롬프트에 "화면이 날아가거나 흐려서 확인하기 어려우면 지어내지 말고 `low_info`를 true로" 규칙이 있다. VLM 자가 신뢰도 수치는 받지 않는다.
 - 전후 장면: `server/scenes.py`의 장면 경계로 앞뒤 장면을 찾고 장면당 1장만 설명한다.
 - 다중 프레임 일관성 검사는 [확장]이다([08 §2.1](08_confidence_gate_policy.md)).

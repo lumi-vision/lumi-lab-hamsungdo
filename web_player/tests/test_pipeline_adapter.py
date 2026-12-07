@@ -91,6 +91,7 @@ class FakeMcp:
         self.lost = set()          # segment ids whose evidence call loses the connection
         self.calls = []
         self.started = threading.Event()
+        self.notice = None         # get_pipeline_capabilities: privacy_notice (M7)
 
     def names(self):
         return [name for name, _ in self.calls]
@@ -116,6 +117,9 @@ class FakeMcp:
                 if record["segment"]["segment_id"] == arguments["segment_id"]:
                     return record
             raise pipeline_adapter.PipelineError("이 작업에서 해당 구간을 찾을 수 없습니다.")
+        if name == "get_pipeline_capabilities":
+            return {"ready": True, "vlm_backend": "openai", "vlm_model": "gpt-4.1-mini",
+                    "privacy_notice": self.notice, "daily_request_limit": 30, "daily_requests_used": 0}
         if name == "cancel_pipeline_analysis":
             return {"job_id": arguments["job_id"], "status": "cancelled", "cancelled": True}
         raise AssertionError(name)
@@ -505,9 +509,11 @@ def test_real_mcp_server_explains_the_lumi_segments(environment, tmp_path):
         port = sock.getsockname()[1]
     config = tmp_path / "pipeline_fake_vlm.yaml"
     text = (ROOT / "lumi_pipeline" / "config" / "pipeline.yaml").read_text(encoding="utf-8")
-    config.write_text(text.replace("backend: gemini", "backend: fake", 1), encoding="utf-8")
+    assert "backend: openai" in text   # 기본 백엔드(M7). 테스트는 실제 OpenAI를 부르지 않도록 fake로 바꾼다
+    config.write_text(text.replace("backend: openai", "backend: fake", 1), encoding="utf-8")
     server_env = {**os.environ, "LUMI_HOST": "127.0.0.1", "LUMI_PORT": str(port),
                   "LUMI_DATA_DIR": str(tmp_path / "mcp-data"), "LUMI_ALLOWED_DIRS": str(web / "videos"),
+                  "OPENAI_API_KEY": "", "LUMI_OPENAI_ENV_FILE": "",   # 루트 .env의 OpenAI 키를 읽지 않는다
                   "LUMI_PIPELINE_CONFIG": str(config), "LUMI_CAPTION_BACKEND": "mock",
                   "LUMI_MODEL_VERSION": "mock-v1", "LUMI_SCENE_DETECTION": "false", "PYTHONDONTWRITEBYTECODE": "1"}
     segments = [{"start": 0.2, "end": 1.2, "risk": "휘도 플래시"}]
@@ -537,10 +543,13 @@ def test_real_mcp_server_explains_the_lumi_segments(environment, tmp_path):
                 done = wait(client, job_id, settled, seconds=300)
                 skip = {"view": "original", "start": 0.2, "end": 1.2}
                 skipped = client.post(f"/api/jobs/{job_id}/skip-scene", json=skip).json()
+                # M7: the fake backend sends nothing outside, so the real server words no notice.
+                notice = client.get("/api/config").json()["explanation_notice"]
         finally:
             server.terminate()
             server.wait(timeout=10)
     assert done["status"] == "completed", done
+    assert notice is None
     pipeline = {key: value for key, value in done.items() if key.startswith("pipeline_")}
     log = (tmp_path / "server.log").read_text(encoding="utf-8")
     assert done["pipeline_status"] == "completed", f"{pipeline}\n{log[-3000:]}"

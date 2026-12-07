@@ -13,9 +13,12 @@
 from __future__ import annotations
 
 import unicodedata
+from types import SimpleNamespace
 from typing import Any
 
 from server.hazard_subtitles.chat import answer_scene_question
+from server.hazard_subtitles.openai_client import OpenAIError
+from server.hazard_subtitles.rag_generator import OpenAIChatGenerator, RagGenerationError
 
 from .contracts import INTEGER_MEASURES, SegmentRecord
 from .orchestrator import EXPECTED_ERRORS, PipelineOrchestrator
@@ -153,6 +156,42 @@ def observation_lines(record: SegmentRecord, missing: dict[str, str]) -> list[st
     return lines
 
 
+class PipelineChat:
+    """answer_scene_question이 받는 서비스 모양. 답변 생성은 파이프라인과 같은 LLM(vlm.backend: openai)을 쓴다(M7).
+
+    PDF 인덱스 위치(data_dir)는 기존 위험 자막 서비스와 같다. 한도는 장면 설명과 같은 OpenAI 카운터를 쓰고,
+    한도를 넘으면 RagGenerationError로 바꿔 answer_scene_question이 근거 카드 답변으로 마무리하게 한다.
+    """
+
+    def __init__(self, data_dir: Any, generator: Any, quota: Any, configuration_message: str | None) -> None:
+        self.data_dir = data_dir
+        self.rag = SimpleNamespace(generator=generator)
+        self.configuration_message = configuration_message
+        self._quota = quota
+
+    def _consume_request(self) -> None:
+        try:
+            self._quota.consume()
+        except OpenAIError as exc:
+            raise RagGenerationError(str(exc)) from None
+
+
+def chat_backend(pipeline: PipelineOrchestrator, service: Any) -> Any:
+    """질의응답 답변 생성기. openai 백엔드면 장면 설명과 같은 클라이언트·한도, 아니면 기존 서비스(Gemini) 그대로.
+
+    키가 없으면(describer 없음) 생성기 없이 근거 카드 답변만 한다(W05).
+    """
+    backend = pipeline.describer.backend if pipeline.describer is not None else pipeline.config.vlm.backend
+    if backend != "openai":
+        return service
+    data_dir = getattr(service, "data_dir", None)
+    client = getattr(pipeline.describer, "client", None)
+    if client is None or pipeline.openai_quota is None:
+        return PipelineChat(data_dir, None, None,
+                            pipeline.configuration_message or "OpenAI 답변 생성기가 설정되지 않았습니다.")
+    return PipelineChat(data_dir, OpenAIChatGenerator(client), pipeline.openai_quota, None)
+
+
 async def answer_pipeline_question(pipeline: PipelineOrchestrator, service: Any, question: str, job_id: str,
                                    segment_id: str, previous_topic: str | None = None) -> dict[str, Any]:
     question = unicodedata.normalize("NFC", question or "").strip()
@@ -179,8 +218,8 @@ async def answer_pipeline_question(pipeline: PipelineOrchestrator, service: Any,
     segment = record.segment
     event = {"event_id": segment.segment_id, "start_ms": segment.start_ms, "end_ms": segment.end_ms,
              "risk_types": [segment.hazard_type]}
-    answer = await answer_scene_question(service, question, previous_topic=previous_topic, _event=event,
-                                         _observations=observation_lines(record, missing))
+    answer = await answer_scene_question(chat_backend(pipeline, service), question, previous_topic=previous_topic,
+                                         _event=event, _observations=observation_lines(record, missing))
     answer["agent_steps"] = steps + list(answer.get("agent_steps", []))
     answer["pipeline"] = {
         "job_id": job_id, "segment_id": segment_id, "hazard_type": segment.hazard_type,

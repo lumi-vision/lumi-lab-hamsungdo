@@ -2,7 +2,7 @@
 
 이 문서는 웹플레이어 UI를 새로 만드는 분을 위한 안내예요. 서버 API가 화면에 주는 값과 화면이 지켜야 할 규칙을 정리했어요.
 
-- 기준 코드: 원본은 `lumi-lab-kim-gwanuk` `d7b1e87`(이 저장소 커밋 `1959eba`로 가져옴)이에요. 그 위에 `feat/lumi-v2` 브랜치에서 V2.5 명세 M3~M6을 반영했어요.
+- 기준 코드: 원본은 `lumi-lab-kim-gwanuk` `d7b1e87`(이 저장소 커밋 `1959eba`로 가져옴)이에요. 그 위에 `feat/lumi-v2` 브랜치에서 V2.5 명세 M3~M7을 반영했어요.
 - 명세: `docs/spec/docs/04_caption_player.md`(화면), `02_e2e_contract.md` §5(`correction`), `07_implementation_validation.md`(수용 테스트 W01~W07, V01~V05).
 - 진행 방식: 새 데이터는 **서버 API에 먼저** 넣었어요. 지금 화면에는 최소한만 붙였어요. 화면 문구 규칙은 DOM을 쓰지 않는 **별도 JS 파일**에 모았어요. 새 UI에서도 그 파일을 그대로 불러 쓰거나, 같은 규칙으로 옮기면 돼요.
 
@@ -11,13 +11,14 @@
 | 파일 | 변경 | 이유 |
 |---|---|---|
 | `web/danger-skip.js` | 건너뛰기 버튼을 누른 뒤 영상이 실제로 목표 시각에 도착(`seeked`, 0.25초 이내)했을 때만 자막을 띄워요. 위험 유형을 먼저 보여주고, `describe(range)`로 저장된 설명을 받으면 `장면 설명 줄` + `건너뛴 이유 줄`로 바꿔요. 다른 결과를 열거나 다시 건너뛰면 늦게 온 응답은 버려요. `engineTitle()`로 자막 툴팁에 엔진 이름을 넣어요. 원본에서 쓰던 구간별 `scene` 합치기는 지웠어요. | 04 §2.1: "건너뛰었어요"는 실제로 건너뛴 경우에만. 설명은 서버 파이프라인이 미리 만든 것만 쓰고, 화면에서 새로 만들지 않아요(M4). 04 §2.3 엔진 표시(M5) |
-| `web/app.js` | `describeSkip`(→ `POST /api/jobs/{id}/skip-scene`) 추가. 결과 상태·작업 목록 제목·위험 타임라인 접두어를 `engine-label.js`로 만들어요. 작업 목록에 진행 줄 하나를 더 넣었어요(`job-progress.js`). 설명이 진행 중이면 작업이 완료돼도 목록을 계속 새로 고쳐요(`jobIsActive`). 원본의 `lumi-partial-1-1` 하드코딩과 `B2` 접두어는 지웠어요. | M4, M5, M6 |
+| `web/app.js` | `describeSkip`(→ `POST /api/jobs/{id}/skip-scene`) 추가. 처음 불러올 때 `/api/config`의 `explanation_notice`를 `#ai-notice`에 넣어요(없으면 숨김). 결과 상태·작업 목록 제목·위험 타임라인 접두어를 `engine-label.js`로 만들어요. 작업 목록에 진행 줄 하나를 더 넣었어요(`job-progress.js`). 설명이 진행 중이면 작업이 완료돼도 목록을 계속 새로 고쳐요(`jobIsActive`). 원본의 `lumi-partial-1-1` 하드코딩과 `B2` 접두어는 지웠어요. | M4, M5, M6, M7 |
 | `web/engine-label.js` (새 파일) | 엔진 이름, 실험 모델, "검사하지 않음" 문구 규칙 | 04 §2.3, V02, V05 (M5) |
 | `web/job-progress.js` (새 파일) | 두 진행률(보정·장면 설명)과 "재생 가능" 문구 규칙 | 04 §2.2, W04 (M6) |
-| `web/index.html` | `engine-label.js`, `job-progress.js`를 `app.js` 앞에 불러와요. 마크업은 바꾸지 않았어요. | |
+| `web/index.html` | `engine-label.js`, `job-progress.js`를 `app.js` 앞에 불러와요. "분석 시작" 버튼 아래에 개인정보 안내 한 줄(`<p id="ai-notice" class="ai-notice" hidden>`)을 넣었어요. | 06 §2.4 (M7) |
+| `web/styles.css` | `.ai-notice` 한 줄(작은 회색 글씨) | M7 |
 | `LUMI-preview.html` | `tools/build_preview.py`로 다시 만든 단독 미리보기 파일 (위 스크립트 포함) | |
 
-`web/styles.css`, `web/local.js`는 바꾸지 않았어요. 작업 목록의 새 진행 줄은 기존 `.job-item small` 스타일을 그대로 써요(클래스 `job-phases`).
+`web/local.js`는 바꾸지 않았어요(로컬 미리보기에는 안내 문구가 없어요). 작업 목록의 새 진행 줄은 기존 `.job-item small` 스타일을 그대로 써요(클래스 `job-phases`).
 
 ## 2. 화면 규칙 파일 (DOM 없음, Node로 테스트)
 
@@ -40,10 +41,11 @@
 | `format` | `b2`(내장 루미 1.0·1.1만), `roi`, `onnx`·`pt` 등(업로드 확장자) | **`b2`면 판정 엔진, 아니면 실험 모델**이에요(`isLumiEngine`) |
 | `runnable` | `true`/`false` | 분석 버튼 사용 가능 여부 |
 
-### 3.2 `GET /api/config` — 검사 유형
+### 3.2 `GET /api/config` — 검사 유형, 개인정보 안내
 
 | 필드 | 값 | 화면 |
 |---|---|---|
+| `explanation_notice` | 문자열 또는 `null` (M7) | 장면 설명이 외부 AI 서비스로 무엇을 보내는지 알리는 문구예요. **값이 있으면 그대로 보여주고, `null`이면 아무것도 표시하지 마세요.** 문구는 루트 MCP 서버가 자기 설정으로 만들어요(`get_pipeline_capabilities`의 `privacy_notice`). 서버에 물어보지 못하면 "설정에 따라 … 외부 AI 서비스(기본: OpenAI)로 전송될 수 있어요"라는 조심스러운 문구가 와요. 파이프라인 미연결이거나 외부 서비스를 쓰지 않는 설정이면 `null`이에요. 웹 서버가 5분 동안 기억하므로 화면에서 따로 다시 물을 필요는 없어요. |
 | `hazard_types` | 전체 8종 `["휘도 플래시", "교집합", "빠른 장면 전환", "적색 플래시", "휘도 연장", "적색 연장", "정적 공간 패턴", "동적 공간 패턴"]` | |
 | `lumi_hazard_types` | `{model_id: [그 엔진이 검사하는 유형]}`. 1.0은 7종(`동적 공간 패턴` 없음), 1.1은 8종 | 유형 선택 체크박스. **전체 − 이 목록 = "검사하지 않음"** |
 | `lumi_analysis_modes` | `true` | 원본만 검사(`detect`) / 보정 검증(`verify`) 선택을 보여줄지 |
@@ -163,11 +165,12 @@
 1. **건너뛰기 버튼은 아무것도 기다리지 않아요.** 위험 3초 전부터 루미 원본 검사 결과(`danger_segments`)만으로 동작해요. 장면 설명·MCP·LLM 상태와 상관없어요.
 2. **"건너뛰었어요/건너뜀"은 실제로 건너뛰었을 때만 써요.** 버튼을 눌러 목표 시각에 도착한 뒤에만 자막을 띄워요. 그냥 재생해서 지나간 구간이나 보정본을 그대로 본 경우에는 띄우지 않아요.
 3. **다른 작업의 자막을 섞지 마세요.** 같은 영상에 루미 1.0·1.1 작업이 함께 있으면, 지금 재생 중인 작업의 구간·자막·보정본만 보여주세요. `skip-scene`은 그 작업 id로 불러요. 다른 결과로 바꾸면 늦게 온 응답은 버려요.
-4. **장면 설명이 없어도 정상이에요.** 설명 실패, MCP 꺼짐, 파이프라인 미연결이면 `장면 설명 없음`으로만 표시하고, 재생·보정본·건너뛰기·타임라인은 그대로 동작해야 해요. 오류 알림으로 띄우지 마세요.
+4. **장면 설명이 없어도 정상이에요.** 설명 실패, MCP 꺼짐, 파이프라인 미연결이면 `장면 설명 없음`으로만 표시하고, 재생·보정본·건너뛰기·타임라인은 그대로 동작해야 해요. 오류 알림으로 띄우지 마세요. OpenAI 키 없음·일일 한도 초과·OpenAI 시간 초과(W05)도 같아요. 설명 전체가 실패하면 `phases.explanation.state`가 `failed`, 일부 구간만 실패하면 그 구간의 `skip-scene`이 `unavailable`(위험 유형만)로 와요.
 5. **3초 전 경고는 버튼이 맡아요.** 파이프라인의 `warning_line`(유형 템플릿)은 웹 API에 오지 않아요. 경고에 장면 내용을 넣지 마세요(스포일러 방지).
 6. **실험 모델 결과는 판정이 아니에요.** `format`이 `b2`가 아니면 `실험 모델 결과`로 표시하고, 장면 설명을 기대하지 마세요(`phases`·`correction` 없음).
 7. **원본 위험 프레임을 자동으로 보여주지 마세요**(04 §5). 썸네일·미리보기도 위험 구간을 피하세요.
 8. **늦게 끝난 이전 영상·이전 작업의 응답은 버려요**(지금은 `state.version`으로 확인).
+9. **개인정보 안내 문구를 화면에서 새로 쓰지 마세요**(06 §2.4). `explanation_notice`를 그대로 보여주세요. 외부 서비스의 데이터 보관 방식을 단정하는 문구(예: "저장하지 않아요")를 덧붙이지 마세요. 우리가 확인한 내용이 아니에요.
 
 ## 5. 확인 방법
 
@@ -179,7 +182,7 @@ node tests\test_engine_label.cjs
 node tests\test_job_progress.cjs
 node tests\test_danger_skip.cjs
 node tests\test_local_preview.cjs
-.\.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider tests\test_job_progress.py tests\test_correction.py tests\test_skip_scene.py
+.\.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider tests\test_job_progress.py tests\test_correction.py tests\test_skip_scene.py tests\test_explanation_openai.py
 ```
 
-서버 쪽 계산은 `server/job_progress.py`(`phases`), `server/pipeline_adapter.py`(`correction_record`, `describe_skip`), `server/contracts.py`(`DangerSegment`, `Correction`)에 있어요.
+서버 쪽 계산은 `server/job_progress.py`(`phases`), `server/pipeline_adapter.py`(`correction_record`, `describe_skip`, `explanation_notice`), `server/contracts.py`(`DangerSegment`, `Correction`)에 있어요.

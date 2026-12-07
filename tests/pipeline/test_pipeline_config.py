@@ -170,7 +170,10 @@ def test_config_is_immutable():
     (("evidence", "measurement", "sample_fps"), 0, "evidence.measurement.sample_fps"),
     (("evidence", "gradcam", "region_threshold"), 0, "evidence.gradcam.region_threshold"),
     (("evidence", "gradcam"), DELETE, "evidence.gradcam"),
-    (("vlm", "backend"), "openai", "vlm.backend"),
+    (("vlm", "backend"), "claude", "vlm.backend"),
+    (("vlm", "timeout_seconds"), 0, "vlm.timeout_seconds"),
+    (("vlm", "image_detail"), "medium", "vlm.image_detail"),
+    (("vlm", "openai_model"), "", "vlm.openai_model"),
     (("uncertainty_gate", "enabled"), ["SCORE_MARGIN", "UNKNOWN"], "uncertainty_gate.enabled"),
     (("uncertainty_gate", "enabled"), ["SCORE_MARGIN", "SCORE_MARGIN"], "uncertainty_gate.enabled"),
     (("uncertainty_gate", "SCORE_MARGIN"), DELETE, "SCORE_MARGIN"),   # 켠 트리거의 설정이 없음

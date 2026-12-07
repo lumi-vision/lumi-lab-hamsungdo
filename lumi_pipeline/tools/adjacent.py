@@ -17,7 +17,7 @@ from shared.schemas import AnalysisOptions, MediaMetadata, SceneInterval
 
 from ..contracts import AdjacentScenes, DetectedSegment
 from ..vlm.base import SceneDescriber, VlmError
-from . import EvidenceError
+from . import DescriberError, EvidenceError
 from .frames import keyframe_jpeg
 
 # 장면 인접 정보에는 긴 장면을 인위로 나누지 않고(max_scene_ms 최대), 장면 수 상한도 최대로 둔다.
@@ -50,6 +50,6 @@ async def get_adjacent_scenes(video_path: Path, segment: DetectedSegment, scenes
         try:
             return await describer.caption(image)
         except VlmError as exc:
-            raise EvidenceError(str(exc)) from exc
+            raise DescriberError(str(exc)) from exc
 
     return AdjacentScenes(prev=[await caption(span) for span in before], next=[await caption(span) for span in after])

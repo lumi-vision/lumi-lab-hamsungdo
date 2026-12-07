@@ -59,12 +59,20 @@
 
 순서: 캐시된 구간 기록 → 질문에 필요한데 비어 있는 근거만 근거 함수로 계산 → 기존 `chat.answer_scene_question`(지식그래프·근거 카드·PDF RAG) → 답변 생성.
 
-### 4.1 답변 생성 모델: OpenAI `gpt-4.1-mini` [미구현: 교체]
+### 4.1 답변 생성 모델: OpenAI `gpt-4.1-mini` [현행, M7]
 
 - kim-gwanuk 챗봇 설정을 그대로 쓴다: OpenAI Responses API, `OPENAI_API_KEY` 또는 `LUMI_OPENAI_ENV_FILE`, `LUMI_OPENAI_MODEL=gpt-4.1-mini`, 일일 한도 `LUMI_HAZARD_CHAT_DAILY_REQUESTS`(기본 30).
 - hamsungdo의 Gemini 생성기(`rag_generator.GeminiRagGenerator`, 건너뛰기 자막 문장 생성)를 OpenAI 생성기로 바꾼다. 생성기는 설정으로 고르게 하되 기본값은 `openai`. 입력 검증·출력 검증(`validate_generation`)은 그대로 쓴다.
 - 키가 없거나 생성이 실패하면 근거 카드 답변을 보여준다(현행 kim-gwanuk 동작). 실패를 Mock 문구로 대체하지 않는다.
-- 웹 챗봇 연결: 현재 kim-gwanuk `hazard_chat.py`는 hamsungdo 옛 리비전(`3e41168`)의 계약(`start_ms`, `end_ms`, `risk_types`, `scenes`)을 쓴다. 파이프라인 결과가 있으면 `pipeline_job_id`·`segment_id`로 호출하고, 없으면(파이프라인 실패 등) 현행 방식으로 호출한다.
+
+구현(M7):
+
+- OpenAI 호출은 루트 MCP 서버 한 곳(`server/hazard_subtitles/openai_client.py` `OpenAIResponses`)에서만 한다. `POST /v1/responses`에 `instructions`, 입력(글 + 선택 이미지), `text.format`(엄격한 JSON 스키마), `store: false`를 보낸다. 키는 `OPENAI_API_KEY` 또는 `LUMI_OPENAI_ENV_FILE`이 가리키는 `.env`에서만 읽고, 로그·오류 문구·결과·`repr`에 넣지 않는다. 모델은 `LUMI_OPENAI_MODEL` > `pipeline.yaml` `vlm.openai_model`(기본 `gpt-4.1-mini`).
+- 질의응답 답변: `rag_generator.OpenAIChatGenerator`(근거 인용 검증은 Gemini 생성기와 같은 `chat_result`). 파이프라인 백엔드가 `openai`이면 `lumi_pipeline/qa.py`가 이 생성기를 쓴다. 키가 없거나 한도를 넘었거나 OpenAI가 실패하면 근거 카드 답변(`mode: retrieved`)이 된다(W05).
+- 건너뛰기 자막 문장(`scene_line`, `reason_line`)도 같은 모델이 쓴다(`lumi_pipeline/vlm/openai_backend.py` `write_lines`, 글만 보냄). `warning_line`은 유형 템플릿이고 프롬프트에 넣지 않는다.
+- 일일 한도: `LUMI_HAZARD_CHAT_DAILY_REQUESTS`(기본 30, 1~10000). 루트 데이터 폴더의 `openai_usage.sqlite3` 카운터 하나를 장면 설명·전후 장면·자막 문장·챗봇 답변이 함께 센다. 날짜는 UTC 기준(한국 시간 오전 9시에 초기화). 한도를 넘으면 자동 재시도하지 않는다.
+- Gemini 생성기(`GeminiRagGenerator`)는 지우지 않았다. `vlm.backend: gemini`이면 기존 위험 자막 서비스의 Gemini 설정을 그대로 쓴다.
+- **[미구현, M8]** 웹 챗봇 연결: 현재 kim-gwanuk `hazard_chat.py`는 hamsungdo 옛 리비전(`3e41168`)의 계약(`start_ms`, `end_ms`, `risk_types`, `scenes`)을 쓴다. 파이프라인 결과가 있으면 `pipeline_job_id`·`segment_id`로 호출하고, 없으면(파이프라인 실패 등) 현행 방식으로 호출한다.
 
 - 판정은 탐지 결과를 그대로 옮긴다. 질의응답과 LLM은 판정·게이트 사유를 바꾸지 않는다.
 - 근거가 없거나 계산에 실패한 항목은 지어내지 않고 "확인하기 어려운 항목"으로 사유와 함께 적는다.

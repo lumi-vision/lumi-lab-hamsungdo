@@ -17,6 +17,7 @@
 | 건너뛴 장면 자막 | `POST /api/jobs/{id}/skip-scene` | `get_segment_evidence(job_id, segment_id)` |
 | 챗봇 | `POST /api/hazard-chat` | `ask_hazard_question(question, …, pipeline_job_id, segment_id)` |
 | (선택) 불확실 구간 다시 설명 | 챗봇 안내 또는 타임라인 메뉴 | `reinforce_uncertain_segment(job_id, segment_id)` |
+| 개인정보 안내 (M7) | `GET /api/config`의 `explanation_notice` | `get_pipeline_capabilities()`의 `privacy_notice` |
 
 어댑터 규칙:
 
@@ -26,7 +27,7 @@
 - `segment_id` 찾기: 재생 시각(초)을 ms로 바꿔 `[start_ms, end_ms)`에 들어가는 `SegmentRecord`를 고른다. 여러 개면 모두 넘기거나 가장 짧은 구간을 고른다(현행 `hazard_chat.playback_event`의 겹침 규칙과 같게).
 - `view = "result"`(보정본 화면)일 때도 구간 기준은 원본 시간이다(보정본은 원본과 같은 시간축 유지, kim-gwanuk 계약).
 
-## 1. 현행 Tool 26종 [현행]
+## 1. 현행 Tool 27종 [현행]
 
 ### 1.1 기존 Tool 15종 — 유지, 삭제·재정의 금지
 
@@ -41,10 +42,11 @@
 
 `get_analysis_result`는 장면 캡션 작업의 결과 조회 도구다. 파이프라인 결과는 `get_pipeline_result`, 구간 단위는 `get_segment_evidence`를 쓴다. `ask_hazard_question`은 `pipeline_job_id`와 `segment_id`를 함께 받으면 파이프라인 구간 질의응답(`lumi_pipeline/qa.py`)으로 동작한다.
 
-### 1.2 파이프라인 Tool 11종
+### 1.2 파이프라인 Tool 12종
 
 | 묶음 | Tool | 권한·동작 |
 |---|---|---|
+| 서버 정보 (M7) | `get_pipeline_capabilities()` | 설명 파이프라인의 준비 상태(`ready`, `configuration_message`), 장면 설명 백엔드·모델(`vlm_backend`, `vlm_model`), 외부 전송 안내(`privacy_notice`, 외부로 보내지 않는 백엔드면 `null`), OpenAI 일일 한도와 오늘 사용량(`daily_request_limit`, `daily_requests_used`). AI를 부르지 않고 키 값은 돌려주지 않는다 |
 | 작업형 | `start_pipeline_analysis`, `get_pipeline_status`, `get_pipeline_result`, `cancel_pipeline_analysis` | 설명 파이프라인 작업. `detections`가 없으면 vendor 엔진도 실행한다. 보강 에이전트 툴박스에는 없다. [02 §3](02_e2e_contract.md) |
 | 근거 조회형 | `get_segment_evidence(job_id, segment_id)` | 저장된 구간 기록을 계산 없이 반환 |
 | 근거 조회형 | `select_keyframes`, `measure_pattern`, `get_gradcam`, `analyze_scene`, `get_adjacent_scenes` (모두 `job_id, segment_id`) | **캐시 우선.** 구간 기록에 없을 때만 `lumi_pipeline/tools/`의 같은 함수로 계산해서 저장한다. 판정·게이트는 쓰지 않는다. V2.4에서 `get_gradcam`은 CNN 구간이 없어 항상 "해당 없음"이고, `measure_pattern`은 `detections.measurements`가 있으면 그 값을 반환한다 |

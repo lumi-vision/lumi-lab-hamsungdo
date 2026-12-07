@@ -35,7 +35,7 @@ REASON_CODES: tuple[str, ...] = get_args(ReasonCode)
 # NEAR_CRITERIA 기준 비교 상태. compared가 아니면 판단하지 않은 것(미확보)이다.
 # not_comparable: 판정한 엔진이 아닌 다른 엔진으로 잰 측정뿐이라 기준 비교·자막에 쓰지 않음(02 §4, V04).
 CriteriaStatus = Literal["compared", "no_measurement", "no_criteria", "not_comparable"]
-VlmBackend = Literal["gemini", "qwen_llama", "fake"]
+VlmBackend = Literal["openai", "gemini", "qwen_llama", "fake"]
 SubtitleSource = Literal["pipeline", "agent"]
 # 실패 사유를 기록하는 단계 이름(SegmentRecord.errors 키).
 EvidenceStep = Literal["keyframes", "measurement", "gradcam", "scene", "adjacent", "transcript", "subtitle"]

@@ -99,6 +99,10 @@ class EvidenceConfig(Section):
 
 class VlmConfig(Section):
     backend: VlmBackend
+    # openai 백엔드 설정(V2.5 M7). 모델은 .env의 LUMI_OPENAI_MODEL이 있으면 그 값이 이긴다. gemini는 LUMI_GEMINI_MODEL.
+    openai_model: Text = Field(max_length=100)
+    timeout_seconds: float = Field(ge=5, le=300, allow_inf_nan=False)
+    image_detail: Literal["low", "high", "auto"]
     max_keyframes: int = Field(ge=1)
     image_max_side: int = Field(gt=0)
 

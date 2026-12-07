@@ -16,6 +16,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import time
 from urllib.parse import urlsplit
 
 import httpx
@@ -38,6 +39,12 @@ CLEARED = {"pipeline_status": None, "pipeline_job_id": None, "pipeline_stage": N
 UNREACHABLE = "장면 설명 서버에 연결하지 못했어요."
 NO_RESPONSE = "장면 설명 서버가 응답하지 않아요."
 SKIP_LOOKUP_SECONDS = 5  # the player already shows the hazard types; a late caption is simply not shown
+NOTICE_SECONDS = 3  # the notice must not hold up the page; the fallback below stands in for it
+NOTICE_CACHE_SECONDS = 300  # the MCP server reads its settings at start, so the answer rarely changes
+NOTICE_RETRY_SECONDS = 30  # after a failed lookup, keep the fallback for a short while
+NOTICE_MAX_LENGTH = 600
+NOTICE_FALLBACK = ("장면 설명 서버에서 설정을 확인하지 못했어요. 설정에 따라 장면 설명을 위해 영상의 일부 프레임이 "
+                   "외부 AI 서비스(기본: OpenAI)로 전송될 수 있어요.")
 logger = logging.getLogger("lumi.pipeline")
 
 
@@ -316,6 +323,7 @@ class PipelineLink:
         self.timeout = float(os.getenv("LUMI_PIPELINE_TIMEOUT", "1800"))
         self.tasks = {}
         self.keep_remote = set()
+        self._notice = (None, 0.0)  # (text, monotonic time it expires)
 
     @property
     def enabled(self):
@@ -327,6 +335,32 @@ class PipelineLink:
 
     def patch(self, job_id, **values):
         return self.store.patch("jobs", job_id, preserve_order=True, **values)
+
+    async def explanation_notice(self):
+        """The privacy notice of the explanation pipeline (spec 06 §2.4, V2.5 M7), or None.
+
+        The root MCP server words it from its own settings (`get_pipeline_capabilities`): which service gets the
+        keyframes and the chat evidence. None when the pipeline is not connected (no frame leaves this PC) or
+        the server uses no external service. When the server cannot be asked, the fallback says that frames may
+        be sent, since the default backend is OpenAI.
+        """
+        if self.client is None:
+            return None
+        text, expires = self._notice
+        if time.monotonic() < expires:
+            return text
+        try:
+            async with asyncio.timeout(NOTICE_SECONDS):
+                reply = await self.client.call("get_pipeline_capabilities", {}, timeout=NOTICE_SECONDS)
+            notice = reply.get("privacy_notice")
+            if notice is not None and (not isinstance(notice, str) or not notice.strip()):
+                raise PipelineError("장면 설명 서버의 안내 문구 형식이 올바르지 않아요.")
+            text, keep = (notice.strip()[:NOTICE_MAX_LENGTH] if notice else None), NOTICE_CACHE_SECONDS
+        except Exception as exc:  # the notice must never break the page
+            logger.info("Pipeline privacy notice unavailable (%s)", type(exc).__name__)
+            text, keep = NOTICE_FALLBACK, NOTICE_RETRY_SECONDS
+        self._notice = (text, time.monotonic() + keep)
+        return text
 
     def begin(self, job, analysis, out, source):
         """Call when the local LUMI run starts; the pipeline starts once the original check is saved."""

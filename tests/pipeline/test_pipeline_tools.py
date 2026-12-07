@@ -35,6 +35,7 @@ from lumi_pipeline.vlm.base import (
 )
 from lumi_pipeline.vlm.fake_backend import FakeSceneDescriber
 from lumi_pipeline.vlm.gemini_backend import GeminiSceneDescriber
+from lumi_pipeline.vlm.openai_backend import OpenAISceneDescriber
 from server.hazard_subtitles.detector import REVISION
 from server.hazard_subtitles.gemini import SYSTEM_PROMPT as CAPTION_PROMPT, CaptionError
 from shared.schemas import MediaMetadata, SceneInterval
@@ -399,14 +400,23 @@ async def test_gemini_quota_hook_runs_before_every_request():
 
 def test_create_describer():
     config = load_config().vlm
+    assert config.backend == "openai" and config.openai_model == "gpt-4.1-mini"   # V2.5 M7 기본값
     fake = create_describer(config.model_copy(update={"backend": "fake"}))
     assert isinstance(fake, FakeSceneDescriber) and isinstance(fake, SceneDescriber)
-    real = create_describer(config, api_key="not-a-real-key", model="gemini-2.5-flash-lite")
+    gemini_config = config.model_copy(update={"backend": "gemini"})               # 선택지로 남아 있다
+    real = create_describer(gemini_config, api_key="not-a-real-key", model="gemini-2.5-flash-lite")
     assert isinstance(real, GeminiSceneDescriber) and isinstance(real, SceneDescriber)
     with pytest.raises(VlmError):
-        create_describer(config, api_key="", model="gemini-2.5-flash-lite")
+        create_describer(gemini_config, api_key="", model="gemini-2.5-flash-lite")
     with pytest.raises(VlmError):
-        create_describer(config, api_key="not-a-real-key", model="unknown-model")
+        create_describer(gemini_config, api_key="not-a-real-key", model="unknown-model")
+    openai = create_describer(config, api_key="not-a-real-key")
+    assert isinstance(openai, OpenAISceneDescriber) and isinstance(openai, SceneDescriber)
+    assert (openai.backend, openai.model) == ("openai", "gpt-4.1-mini")
+    assert create_describer(config, api_key="not-a-real-key", model="gpt-4.1").model == "gpt-4.1"
+    for key, model in (("", ""), ("not a key", ""), ("not-a-real-key", "bad model name")):
+        with pytest.raises(VlmError):
+            create_describer(config, api_key=key, model=model)
     with pytest.raises(VlmError, match="qwen_llama"):
         create_describer(config.model_copy(update={"backend": "qwen_llama"}))
 

@@ -73,7 +73,7 @@
   "keyframe_quality": [{"ms": 43100, "luma_mean": 0.42, "saturated_ratio": 0.01, "sharpness": 812.5}],
   "measurement": {"area_pct": 41.3, "pairs": 12, "cpd": 3.2, "source": "vendor-vdcorefs"},
   "gradcam": [{"ms": 43100, "bbox": [0.10, 0.20, 0.55, 0.60], "concentration": 0.71}],
-  "scene": {"text": "...", "backend": "gemini", "model": "gemini-3.5-flash-lite", "low_info": false},
+  "scene": {"text": "...", "backend": "openai", "model": "gpt-4.1-mini", "low_info": false},
   "adjacent": {"prev": ["..."], "next": ["..."]},
   "transcript": null
 }
@@ -136,14 +136,14 @@ V2.5 기본 설정(`config/pipeline.yaml`)에서는 `VLM_LOW_INFO`와 `NEAR_CRIT
   "evidence": { "...SegmentEvidence" : "..." },
   "gate": { "...GateDecision" : "..." },
   "subtitle": { "...SkipSubtitle" : "..." },
-  "errors": {"scene": "Gemini 사용 한도에 도달했습니다. 자동 재시도하지 않습니다."},
+  "errors": {"adjacent": "오늘의 OpenAI 요청 한도(30회)에 도달했습니다. 자동 재시도하지 않습니다."},
   "agent": null,
   "pipeline_version": "gated-v1",
   "created_at": "2026-12-03T07:00:00Z"
 }
 ```
 
-- `errors`: 근거 수집·자막 생성에 실패한 단계(`keyframes`, `measurement`, `gradcam`, `scene`, `adjacent`, `transcript`, `subtitle`)와 사유. 실패한 항목은 `null`로 두고 대체 문구를 넣지 않는다.
+- `errors`: 근거 수집·자막 생성에 실패한 단계(`keyframes`, `measurement`, `gradcam`, `scene`, `adjacent`, `transcript`, `subtitle`)와 사유. 실패한 항목은 `null`로 두고 대체 문구를 넣지 않는다. 장면 설명(`scene`)이 모델 호출 실패(키 없음, 한도 초과, 시간 초과, 이상한 응답)로 비면 `subtitle`도 `null`이고 `errors.subtitle`에 이유가 남는다. 이때 화면은 위험 유형만 보여준다(M7, W05).
 
 - `agent`: 불확실 구간을 에이전트가 보강했을 때만 채운다(아래 AgentRun). 보강하지 않은 구간은 `null`.
 

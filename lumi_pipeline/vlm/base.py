@@ -73,6 +73,17 @@ class SceneDescriber(Protocol):
 def create_describer(config: VlmConfig, *, api_key: str = "", model: str = "",
                      before_request: Callable[[], None] | None = None, transport: Any = None) -> SceneDescriber:
     """vlm.backend 설정으로 백엔드를 만든다. 설정이 잘못되면 대체 백엔드로 바꾸지 않고 멈춘다."""
+    if config.backend == "openai":
+        from server.hazard_subtitles.openai_client import OpenAIError, OpenAIResponses
+
+        from .openai_backend import OpenAISceneDescriber
+
+        try:
+            client = OpenAIResponses(api_key, model or config.openai_model, timeout=config.timeout_seconds,
+                                     transport=transport)
+        except OpenAIError as exc:
+            raise VlmError(str(exc)) from None
+        return OpenAISceneDescriber(client, before_request=before_request, image_detail=config.image_detail)
     if config.backend == "gemini":
         from .gemini_backend import GeminiSceneDescriber
 
@@ -81,4 +92,4 @@ def create_describer(config: VlmConfig, *, api_key: str = "", model: str = "",
         from .fake_backend import FakeSceneDescriber
 
         return FakeSceneDescriber()
-    raise VlmError("qwen_llama 백엔드는 아직 구현하지 않았습니다(선택 기능). vlm.backend를 gemini로 두세요.")
+    raise VlmError("qwen_llama 백엔드는 아직 구현하지 않았습니다(선택 기능). vlm.backend를 openai나 gemini로 두세요.")

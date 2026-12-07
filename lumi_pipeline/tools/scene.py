@@ -12,7 +12,7 @@ from typing import Any, Protocol, Sequence
 from ..config import VlmConfig
 from ..contracts import DetectedSegment, KeyframeQuality, PatternMeasurement, SceneDescription
 from ..vlm.base import SCENE_PROMPT_VERSION, SceneDescriber, VlmError
-from . import EvidenceError
+from . import DescriberError, EvidenceError
 from .frames import keyframe_jpeg
 
 SCENE_NOTES = [
@@ -65,6 +65,6 @@ async def analyze_scene(video_path: Path, segment: DetectedSegment, selection: K
     try:
         output = await describer.describe_scene(images, scene_context(segment, selection, used, measurement))
     except VlmError as exc:
-        raise EvidenceError(str(exc)) from exc
+        raise DescriberError(str(exc)) from exc
     return SceneDescription(text=output.text, backend=describer.backend, model=describer.model,
                             low_info=output.low_info)

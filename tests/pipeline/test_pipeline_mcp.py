@@ -22,7 +22,7 @@ from shared.config import PROJECT_ROOT
 PIPELINE_TOOLS = {
     "start_pipeline_analysis", "get_pipeline_status", "get_pipeline_result", "cancel_pipeline_analysis",
     "get_segment_evidence", "select_keyframes", "measure_pattern", "get_gradcam", "analyze_scene",
-    "get_adjacent_scenes", "reinforce_uncertain_segment",
+    "get_adjacent_scenes", "reinforce_uncertain_segment", "get_pipeline_capabilities",
 }
 
 
@@ -37,8 +37,8 @@ def pipeline_server(tmp_path_factory, detector_env, random_checkpoint, flash_vid
     folder = tmp_path_factory.mktemp("pipeline-server")
     config = folder / "pipeline_fake_vlm.yaml"
     text = DEFAULT_CONFIG_PATH.read_text(encoding="utf-8")
-    assert "backend: gemini" in text
-    config.write_text(text.replace("backend: gemini", "backend: fake", 1), encoding="utf-8")
+    assert "backend: openai" in text
+    config.write_text(text.replace("backend: openai", "backend: fake", 1), encoding="utf-8")
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -54,6 +54,7 @@ def pipeline_server(tmp_path_factory, detector_env, random_checkpoint, flash_vid
         "LUMI_CAPTION_BACKEND": "mock", "LUMI_MODEL_VERSION": "mock-v1",
         "LUMI_SCENE_DETECTION": "false",
         "LUMI_GEMINI_FREE_PROJECT_CONFIRMED": "false",
+        "OPENAI_API_KEY": "", "LUMI_OPENAI_ENV_FILE": "",   # 로컬 .env의 OpenAI 키를 읽지 않는다
     }
     with (folder / "server.log").open("w", encoding="utf-8") as log:
         process = subprocess.Popen(
@@ -98,6 +99,10 @@ async def test_pipeline_tools_over_streamable_http(pipeline_server, flash_video)
             assert tools[name].input_schema["type"] == "object" and tools[name].output_schema["type"] == "object"
         assert {"job_id", "segment_id"} <= set(tools["get_gradcam"].input_schema["properties"])
         assert {"pipeline_job_id", "segment_id"} <= set(tools["ask_hazard_question"].input_schema["properties"])
+        capabilities = await call(client, "get_pipeline_capabilities", {})
+        # 이 서버는 테스트용 fake 백엔드라 외부로 보내는 것이 없다(openai면 전송 안내 문구가 온다, M7).
+        assert capabilities["vlm_backend"] == "fake" and capabilities["privacy_notice"] is None
+        assert capabilities["ready"] is True and capabilities["daily_request_limit"] is None
 
         started = await call(client, "start_pipeline_analysis", {"video_path": str(flash_video)})
         job_id = started["job_id"]

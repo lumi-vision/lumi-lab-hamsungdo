@@ -25,7 +25,7 @@ from lumi_pipeline.contracts import (
 )
 from lumi_pipeline.orchestrator import PipelineOrchestrator, PipelineToolbox
 from lumi_pipeline.qa import answer_pipeline_question, needed_steps, observation_lines
-from lumi_pipeline.subtitles import WARNING_TEMPLATES
+from lumi_pipeline.subtitles import NO_SCENE_SUBTITLE, WARNING_TEMPLATES
 from lumi_pipeline.tools import EvidenceError
 from lumi_pipeline.tools.reinforce import (
     CORRECTED_NOTE, composite_times, correct_exposure, corrected_keyframes, read_composite,
@@ -506,7 +506,9 @@ async def test_question_reads_cache_and_computes_only_missing_evidence(tmp_path,
         assert "정적 패턴 측정 · 면적 45%, 명암 6쌍, 2.5 cpd" in text and "Grad-CAM · 키프레임" in text
         assert "장면 설명 · " + GOOD_SCENE.text in text and "점수가 판정 기준에 가까움" in text
         assert "확인하기 어려운 항목 · 앞뒤 장면: 가짜 VLM 실패" in text
-        assert answer["pipeline"]["missing"] == {"adjacent": "가짜 VLM 실패"} and answer["pipeline"]["uncertain"] is True
+        # 장면 설명 모델이 실패했던 구간이라 건너뛰기 자막은 만들지 않았다(M7: 위험 유형만). 그 사유도 그대로 남는다.
+        assert answer["pipeline"]["missing"] == {"adjacent": "가짜 VLM 실패", "subtitle": NO_SCENE_SUBTITLE}
+        assert answer["pipeline"]["uncertain"] is True
         assert answer["mode"] == "retrieved" and answer["sources"]           # 지식그래프·근거 카드 출처
         again = await answer_pipeline_question(pipeline, fake_service(), "이 구간은 왜 검출됐나요?",
                                                job_id, item.segment.segment_id)

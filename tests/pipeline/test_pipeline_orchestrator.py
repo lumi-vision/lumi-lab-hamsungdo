@@ -17,11 +17,12 @@ from lumi_pipeline.contracts import (
 )
 from lumi_pipeline.orchestrator import PipelineOrchestrator, gemini_configuration
 from lumi_pipeline.store import PipelineStore, cache_key
-from lumi_pipeline.subtitles import REASON_TEMPLATES, WARNING_TEMPLATES
+from lumi_pipeline.subtitles import NO_SCENE_SUBTITLE, REASON_TEMPLATES, WARNING_TEMPLATES
 from lumi_pipeline.tools import EvidenceError
 from lumi_pipeline.vlm.fake_backend import FakeSceneDescriber
 from server.hazard_subtitles.contracts import build_cues
 from server.hazard_subtitles.detector import REVISION, DetectorError
+from server.hazard_subtitles.openai_client import KEY_MISSING
 from shared.config import Settings
 
 # 이 파일의 흐름 테스트는 CNN 정적 패턴 구간(점수·Grad-CAM)까지 다루므로 CNN 확장 프로필을 덮어쓴 설정을 쓴다.
@@ -226,10 +227,12 @@ async def test_evidence_failures_are_recorded_not_replaced(tmp_path, pipeline_vi
         assert record.evidence.measurement is None and record.evidence.scene is None and record.evidence.adjacent is None
         assert record.errors["measurement"] == "정적 패턴 측정 실패: 워커 오류"
         assert record.errors["scene"] == "가짜 VLM 실패" and record.errors["adjacent"] == "가짜 VLM 실패"
-        # 장면 설명이 없으면 지어내지 않고 정보 부족 자막으로 안내하며, 게이트는 VLM_LOW_INFO를 붙인다.
-        assert record.subtitle.low_info is True
-        assert record.subtitle.warning_line == WARNING_TEMPLATES["정적 공간 패턴"]
+        # 장면 설명 모델 호출이 실패하면 정보 부족 자막으로 덮지 않고 건너뛰기 자막을 만들지 않는다(M7: 위험 유형만).
+        # 게이트는 장면 설명이 없으므로 VLM_LOW_INFO를 붙이고, 경고는 유형 템플릿 그대로 나간다.
+        assert record.subtitle is None and record.errors["subtitle"] == NO_SCENE_SUBTITLE
         assert "VLM_LOW_INFO" in record.gate.reasons
+        (event,) = PipelineResult.model_validate(pipeline.result(started["job_id"])).warning.events
+        assert event.description == WARNING_TEMPLATES["정적 공간 패턴"]
     finally:
         await pipeline.close()
 
@@ -267,12 +270,12 @@ async def test_detection_failure_fails_job(tmp_path, pipeline_video):
         await pipeline.close()
 
 
-async def test_unconfigured_vlm_fails_only_when_segments_exist(tmp_path, pipeline_video, monkeypatch):
-    monkeypatch.setenv("LUMI_GEMINI_FREE_PROJECT_CONFIRMED", "false")
+async def test_unconfigured_vlm_fails_only_when_segments_exist(tmp_path, pipeline_video):
+    # 기본 백엔드는 openai(M7). 테스트 환경에는 OPENAI_API_KEY가 없다(tests/conftest.py).
     settings = Settings(data_dir=tmp_path / "data", allowed_dirs=(pipeline_video.parent,))
     empty = PipelineOrchestrator(settings, CONFIG, detectors={"cnn": FakeDetector("cnn"), "vendor": FakeDetector("vendor")})
     try:
-        assert empty.describer is None and "무료 프로젝트" in empty.configuration_message
+        assert empty.describer is None and empty.configuration_message == KEY_MISSING
         assert empty.capabilities()["ready"] is False
         started = await empty.start(str(pipeline_video))
         assert (await finish(empty, started["job_id"]))["status"] == "completed"   # 구간이 없으면 VLM이 필요 없다
@@ -284,7 +287,7 @@ async def test_unconfigured_vlm_fails_only_when_segments_exist(tmp_path, pipelin
     try:
         started = await busy.start(str(pipeline_video))
         status = await finish(busy, started["job_id"])
-        assert status["status"] == "failed" and "무료 프로젝트" in status["error_message"]
+        assert status["status"] == "failed" and status["error_message"] == KEY_MISSING
     finally:
         await busy.close()
 

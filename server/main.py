@@ -30,7 +30,8 @@ def create_server(settings: Settings | None = None) -> MCPServer:
     settings = settings or Settings.from_env()
     manager = JobManager(settings)
     hazard_subtitles = LocalSubtitleService(settings)
-    # 게이트형 파이프라인은 기존 위험 자막 서비스와 같은 Gemini 일일 요청 한도를 함께 쓴다.
+    # 게이트형 파이프라인: vlm.backend가 gemini면 기존 위험 자막 서비스의 Gemini 일일 한도를 함께 쓰고,
+    # openai(기본)면 LUMI_HAZARD_CHAT_DAILY_REQUESTS 카운터를 장면 설명·자막 문장·질의응답이 함께 쓴다.
     pipeline = PipelineOrchestrator(settings, before_request=hazard_subtitles._consume_request)
 
     @asynccontextmanager
@@ -180,6 +181,11 @@ def create_server(settings: Settings | None = None) -> MCPServer:
             raise ToolError(str(exc)) from exc
 
     # --- 게이트형 파이프라인: 작업형 ---------------------------------------------------------------------
+
+    @mcp.tool()
+    async def get_pipeline_capabilities() -> dict[str, Any]:
+        """설명 파이프라인의 준비 상태, 장면 설명 백엔드·모델, 외부 전송 안내 문구(privacy_notice), 오늘의 OpenAI 요청 수와 한도를 조회합니다. AI를 호출하지 않습니다."""
+        return await asyncio.to_thread(pipeline.capabilities)
 
     @mcp.tool()
     async def start_pipeline_analysis(video_path: str, retry_failed: bool = False,

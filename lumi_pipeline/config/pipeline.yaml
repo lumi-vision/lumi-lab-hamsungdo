@@ -28,8 +28,11 @@ evidence:
   adjacent_scenes: 1         # 앞뒤 각각 몇 장면
   transcript: false
 
-vlm:
-  backend: gemini            # gemini | qwen_llama | fake
+vlm:                         # 장면 설명(VLM)과 건너뛰기 자막 문장·질의응답 답변(LLM)이 같은 백엔드·모델을 쓴다
+  backend: openai            # openai (기본, V2.5 M7) | gemini | qwen_llama | fake
+  openai_model: gpt-4.1-mini # .env의 LUMI_OPENAI_MODEL이 있으면 그 값을 쓴다. gemini 모델은 LUMI_GEMINI_MODEL
+  timeout_seconds: 60        # OpenAI 요청 하나의 응답 대기 한도. 넘으면 그 설명만 실패로 기록(재시도 없음)
+  image_detail: low          # OpenAI 이미지 입력 detail(low | high | auto). low가 이미지 토큰이 가장 적다
   max_keyframes: 3
   image_max_side: 448
 

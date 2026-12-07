@@ -279,7 +279,8 @@ def create_app(data_dir=None):
 
     @app.get("/api/config")
     async def config():
-        return {"inference_configured": bool(os.getenv("COLAB_API_URL") or b2_runtime.local_python()), "subtitles_configured": bool(os.getenv("SUBTITLE_HANDLER") or os.getenv("SUBTITLE_MCP_URL")), "subtitle_language": "und" if os.getenv("SUBTITLE_HANDLER") == "subtitle_mcp.lecture_stt:transcribe" and not os.getenv("SUBTITLE_MCP_URL") else "ko", "hazard_chat_configured": True, "lumi_analysis_modes": True, "lumi_hazard_types": B2_HAZARD_TYPES, "hazard_types": HAZARD_TYPES,"video_limit_mb": int(os.getenv("LUMI_VIDEO_LIMIT_MB", "300")), "model_limit_mb": int(os.getenv("LUMI_MODEL_LIMIT_MB", "1024"))}
+        # explanation_notice (V2.5 M7): what the explanation pipeline sends to an outside AI service, or None.
+        return {"explanation_notice": await pipelines.explanation_notice(), "inference_configured": bool(os.getenv("COLAB_API_URL") or b2_runtime.local_python()), "subtitles_configured": bool(os.getenv("SUBTITLE_HANDLER") or os.getenv("SUBTITLE_MCP_URL")), "subtitle_language": "und" if os.getenv("SUBTITLE_HANDLER") == "subtitle_mcp.lecture_stt:transcribe" and not os.getenv("SUBTITLE_MCP_URL") else "ko", "hazard_chat_configured": True, "lumi_analysis_modes": True, "lumi_hazard_types": B2_HAZARD_TYPES, "hazard_types": HAZARD_TYPES,"video_limit_mb": int(os.getenv("LUMI_VIDEO_LIMIT_MB", "300")), "model_limit_mb": int(os.getenv("LUMI_MODEL_LIMIT_MB", "1024"))}
 
     chat_slots = asyncio.Semaphore(2)
 

@@ -292,6 +292,54 @@ M3에서 `detections`로 옮길 때는 판정 열을 뺀다. 이런 열은 1.0�
 - 자막 작업·실험 모델은 `phases`가 `null`이다.
 - 화면(Node): `보정 70% · 장면 설명 40%`, `재생 가능 · 장면 설명 40%`, 설명이 없으면 `장면 설명 없음`, 원본만 검사하면 "보정"이라는 말이 없다. 설명이 진행 중인 완료 작업은 계속 새로 고친다. 실패·취소 작업과 `phases`가 없는 작업에는 진행 줄이 없다.
 
+### M7: LLM·VLM을 OpenAI로 교체, 개인정보 안내
+
+명세 07 §2 M7(05 §4.1, 06 §2.4, W05). 장면 설명(VLM), 건너뛰기 자막 문장, 질의응답 답변을 모두 OpenAI `gpt-4.1-mini`(Responses API)로 만든다. OpenAI는 루트 MCP 서버만 부르고, 웹은 그 결과와 안내 문구만 받는다.
+
+루트(설명 파이프라인)
+
+| 파일 | 변경 | 이유 |
+| --- | --- | --- |
+| `server/hazard_subtitles/openai_client.py` (새 파일) | `OpenAIResponses`(`POST /v1/responses`, 엄격한 JSON 스키마, `store: false`, 응답 크기 상한), 키·모델 읽기(`openai_key`, `openai_model`), 일일 한도 `DailyQuota`(SQLite `openai_usage.sqlite3`, `BEGIN IMMEDIATE`로 여러 연결이 한 카운터를 셈) | 한 곳에서만 호출 |
+| `lumi_pipeline/vlm/openai_backend.py` (새 파일) | `OpenAISceneDescriber`: `describe_scene`(키프레임 최대 3장), `caption`(전후 장면 1장), `write_lines`(글만) | `SceneDescriber` 프로토콜 그대로 |
+| `lumi_pipeline/vlm/base.py`, `contracts.py`, `config.py`, `config/pipeline.yaml` | `vlm.backend: openai` 기본, `openai_model`, `timeout_seconds`, `image_detail` 추가. `gemini`는 선택지로 남김 | |
+| `lumi_pipeline/tools/__init__.py`, `tools/scene.py`, `tools/adjacent.py` | 모델 호출 실패를 `DescriberError`로 구분 | 근거 부족과 호출 실패를 나눔 |
+| `lumi_pipeline/orchestrator.py`, `subtitles.py` | 키 없음이면 `KEY_MISSING`으로 설명만 실패. 장면 설명 호출이 실패한 구간은 자막을 만들지 않음(`NO_SCENE_SUBTITLE`). `privacy_notice`, `capabilities()`에 모델·안내·한도·사용량 | W05 |
+| `server/hazard_subtitles/rag_generator.py`, `lumi_pipeline/qa.py` | `OpenAIChatGenerator`(인용 검증은 Gemini와 같은 `chat_result`), 파이프라인 질의응답이 같은 모델·같은 카운터를 씀. 실패하면 근거 카드 답변 | 05 §4.1 |
+| `server/main.py` | MCP 도구 `get_pipeline_capabilities` 추가(27종) | 웹이 안내 문구를 받음 |
+| `.env.example` | `OPENAI_API_KEY`, `LUMI_OPENAI_ENV_FILE`, `LUMI_OPENAI_MODEL`, `LUMI_HAZARD_CHAT_DAILY_REQUESTS`(값 없음) | 웹과 같은 이름 |
+| `tests/conftest.py` | 모든 테스트에서 OpenAI 환경변수를 지우고, 가짜 응답을 넣지 않은 요청은 막는다(`BlockedOpenAI`) | 실제 OpenAI 호출 금지 |
+
+웹플레이어
+
+| 파일 | 변경 | 이유 |
+| --- | --- | --- |
+| `server/pipeline_adapter.py` | `PipelineLink.explanation_notice()`: `get_pipeline_capabilities`의 `privacy_notice`를 3초 안에 받아 5분 기억. 못 받으면 조심스러운 대체 문구(30초 뒤 다시 물음), 파이프라인 미연결이면 `None` | 06 §2.4 |
+| `server/main.py` | `GET /api/config`에 `explanation_notice` | 새 데이터는 서버 API에 |
+| `web/index.html`, `web/styles.css`, `web/app.js`, `LUMI-preview.html` | "분석 시작" 버튼 아래 안내 한 줄(`#ai-notice`), 값이 없으면 숨김 | 최소 연결 |
+| `.env.example` | OpenAI 항목을 빼고 "루트 `.env`에 넣으라"는 안내로 바꿈 | 키는 루트 `.env` 한 곳 |
+| `docs/frontend_integration.md` | `explanation_notice` 필드, 규칙 9(안내 문구를 화면에서 새로 쓰지 않음), W05 표시 | UI 개편 대비 |
+| 테스트 | `tests/test_explanation_openai.py`(새), `tests/test_pipeline_adapter.py`(가짜 MCP에 `get_pipeline_capabilities`, 실제 MCP 연결에서 `explanation_notice`가 `null`) | 아래 "확인한 것" |
+
+**정한 부분**
+1. **OpenAI는 루트 MCP 서버만 부른다.** 그래서 키는 루트 `.env` 한 곳에만 있고, 일일 한도(`LUMI_HAZARD_CHAT_DAILY_REQUESTS`, 기본 30)도 루트 데이터 폴더의 카운터 하나로 장면 설명·전후 장면·자막 문장·챗봇 답변을 함께 센다. 날짜는 UTC 기준이라 한국 시간 오전 9시에 초기화된다. 웹 챗봇이 루트 MCP를 거치게 되는 것은 M8이다. 그때까지 웹 챗봇은 옛 경로(`integrations.hazard_chat` → `hazard_mcp`, 이 저장소에 없음)라 동작하지 않는다.
+2. **장면 설명 호출이 실패하면 자막은 위험 유형만.** 키 없음은 파이프라인 전체가 `failed`(`KEY_MISSING`)가 된다. 한도 초과·시간 초과·이상한 응답은 그 구간의 `scene`만 실패로 기록하고 `subtitle`을 만들지 않는다. 정보 부족 자막(`low_info`)은 모델이 실제로 화면을 보고 "확인하기 어렵다"고 답했을 때만 쓴다. 게이트는 원래대로 `VLM_LOW_INFO`를 붙여 불확실로 둔다(안전 쪽).
+3. **판정과 `warning_line`은 OpenAI와 무관하다.** 판정·게이트 사유는 루미 엔진 결과에서만 나온다. `warning_line`은 유형 템플릿이고 프롬프트에 넣지 않는다. 응답에 판정 필드를 끼워 넣어도 스키마 검증에서 버린다.
+4. **키는 어디에도 찍지 않는다.** 오류 문구는 고정 문장이고 OpenAI 응답 본문도 옮기지 않는다. `repr`에는 모델 이름만 나온다. 잘못된 키·모델 값도 오류 문구에 다시 적지 않는다.
+5. **개인정보 안내는 루트 서버가 설정에서 만든다.** 보내는 것만 사실대로 적고("위험 구간과 그 앞뒤 장면의 일부 프레임(축소 이미지)", "질문과 검색한 근거 문장"), OpenAI의 보관·이용 방식은 "LUMI가 확인한 내용이 아닙니다"로 단정하지 않는다. 웹이 서버에 물어보지 못하면 "전송될 수 있어요"로 조심스럽게 쓴다.
+6. **`web_player/README.md` 177행**의 옛 안내("영상과 프레임은 전송하지 않습니다")는 README 정리 단계에서 고친다(마이그레이션 마지막 단계에서 README를 고치기로 함).
+
+**확인한 것** (모두 가짜 OpenAI 응답, 실제 호출 없음)
+- 요청 모양: 헤더에는 `Authorization`만, 키프레임 3장이 `detail: low` data URL, 엄격한 스키마, `store: false`. 자막 문장 요청에는 이미지·`warning_line`·템플릿이 없다.
+- W05 키 없음: 파이프라인은 `KEY_MISSING`으로 실패, 챗봇은 근거 카드 답변. 웹 작업은 완료·재생 가능, 보정 검증 모드도 완료, 설명은 `failed`(사유 포함), `skip-scene`은 위험 유형만.
+- 한도 초과(한도 2): 첫 구간은 자막이 있고 둘째 구간은 `scene` 오류 + 자막 없음, 실제로 나간 요청은 정확히 2개, 챗봇은 근거 카드로 돌아간다. 웹에서는 둘째 구간만 위험 유형으로 보인다.
+- 시간 초과: 장면 설명만 실패, 판정·경고는 기준과 같다(`VLM_LOW_INFO`만 추가).
+- 이상한 응답 11가지(빈 출력, 거절, JSON 아님, 필드 누락·추가, 잘못된 형식, 미완료 상태 등)는 모두 실패로 기록된다.
+- 판정을 바꾸려는 응답(금지 표현, 끼워 넣은 판정 필드)에도 판정·게이트 사유(`NEAR_CRITERIA` 포함)는 그대로다.
+- 키가 찍히지 않음: 실패 5종에서 로그(DEBUG), 상태, `capabilities`, 결과, 오류, 챗봇 답변, 저장 파일, `repr`에 키가 없다.
+- 모델 이름은 `LUMI_OPENAI_MODEL`이 설정 `vlm.openai_model`보다 먼저다. `LUMI_OPENAI_ENV_FILE`도 읽는다(파일이 없으면 경로를 적지 않고 실패).
+- 안내 문구: 서버 문구 그대로, 한 번만 묻고 기억, 미연결·외부 전송 없는 백엔드는 `null`, 꺼짐·무응답·이상한 값은 대체 문구, 실패 뒤 30초가 지나면 다시 묻는다.
+
 ## 테스트 실행
 
 웹플레이어 의존성(`mcp==1.30.0`, `fastapi` 등)이 루트(`mcp==2.3.0`)와 달라서 전용 가상환경을 쓴다. `.venv/`는 `web_player/.gitignore`에 들어 있다.

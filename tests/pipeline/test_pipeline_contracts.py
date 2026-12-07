@@ -212,7 +212,7 @@ def test_evidence_defaults_to_null_and_sorts_keyframes():
     {"gradcam": [{"ms": 46700, "bbox": [0.6, 0.2, 0.5, 0.6], "concentration": 0.7}]},
     {"gradcam": [{"ms": 46700, "bbox": [0.1, 0.2, 0.0, 0.6], "concentration": 0.7}]},
     {"measurement": {"area_pct": 140, "pairs": 12, "cpd": 3.2, "source": "vendor-vdcorefs"}},
-    {"scene": {"text": "장면", "backend": "openai", "model": "m", "low_info": False}},
+    {"scene": {"text": "장면", "backend": "claude", "model": "m", "low_info": False}},
 ])
 def test_rejects_invalid_evidence(changes):
     with pytest.raises(ValidationError):

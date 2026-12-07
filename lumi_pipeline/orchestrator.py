@@ -29,6 +29,9 @@ from pydantic import ValidationError
 from server.hazard_subtitles.contracts import to_srt
 from server.hazard_subtitles.detector import REVISION, DetectorError
 from server.hazard_subtitles.media import MediaError
+from server.hazard_subtitles.openai_client import (
+    KEY_MISSING, USAGE_FILE, DailyQuota, OpenAIError, daily_limit, openai_key, openai_model,
+)
 from server.hazard_subtitles.service import resolve_media
 from server.media import VideoProcessingError, probe_video
 from shared.config import Settings
@@ -47,8 +50,10 @@ from .detectors.vendor_adapter import DetectionsInput, VendorDetector
 from .export import to_danger_segments
 from .gate import UncertaintyGate, load_ood_reference, scene_low_info
 from .store import MAX_JOBS, PipelineStore, cache_key
-from .subtitles import STATIC_PATTERN, SubtitleError, build_warning_result, generate_subtitle
-from .tools import EvidenceError
+from .subtitles import (
+    NO_SCENE_SUBTITLE, STATIC_PATTERN, SubtitleError, build_warning_result, generate_subtitle,
+)
+from .tools import DescriberError, EvidenceError
 from .tools.adjacent import get_adjacent_scenes, scan_scenes
 from .tools.gradcam import get_gradcam
 from .tools.keyframes import select_keyframes
@@ -160,6 +165,23 @@ class PipelineToolbox:
         raise EvidenceError(f"알 수 없는 에이전트 도구입니다: {tool}")
 
 
+PROVIDER_NAMES = {"openai": "OpenAI", "gemini": "Google Gemini"}   # 외부로 보내는 백엔드만
+
+
+def privacy_notice(config: PipelineConfig) -> str | None:
+    """화면에 보여 줄 외부 전송 안내(04·06 §2.4). 외부로 보내지 않는 백엔드(fake 등)는 None.
+
+    보내는 것만 사실대로 적는다. 받는 쪽이 데이터를 어떻게 보관·이용하는지는 우리가 확인한 내용이 아니므로 단정하지 않는다.
+    """
+    provider = PROVIDER_NAMES.get(config.vlm.backend)
+    if provider is None:
+        return None
+    where = "위험 구간과 그 앞뒤 장면" if config.evidence.adjacent_scenes else "위험 구간"
+    return (f"장면 설명을 위해 {where}의 일부 프레임(축소 이미지)을 {provider}로 보냅니다. 영상 파일 전체는 보내지 않습니다. "
+            f"챗봇 답변을 만들 때는 질문과 검색한 근거 문장을 {provider}로 보냅니다. "
+            f"보낸 내용을 {provider}가 어떻게 보관·이용하는지는 {provider}의 정책을 따르며, LUMI가 확인한 내용이 아닙니다.")
+
+
 def gemini_configuration(settings: Settings) -> tuple[str, str | None]:
     """기존 LocalSubtitleService와 같은 규칙: 무료 프로젝트 확인과 로컬 .env의 API 키가 있어야 Gemini를 쓴다."""
     confirmed = os.getenv("LUMI_GEMINI_FREE_PROJECT_CONFIRMED", "false").lower() == "true"
@@ -175,7 +197,13 @@ class PipelineOrchestrator:
     def __init__(self, settings: Settings, config: PipelineConfig | None = None, *,
                  detectors: Mapping[str, Detector] | None = None, describer: SceneDescriber | None = None,
                  before_request: Callable[[], None] | None = None,
-                 ood_reference: Sequence[float] | None = None) -> None:
+                 ood_reference: Sequence[float] | None = None,
+                 openai_transport: Any = None) -> None:
+        """before_request는 gemini 백엔드의 일일 한도(기존 위험 자막 서비스 카운터)다.
+
+        openai 백엔드는 LUMI_HAZARD_CHAT_DAILY_REQUESTS 카운터(openai_quota)를 장면 설명·자막 문장·질의응답이 같이 쓴다.
+        openai_transport는 테스트용 가짜 OpenAI 응답이다.
+        """
         self.settings = settings
         self.config = config or load_config(os.getenv("LUMI_PIPELINE_CONFIG") or None)
         if detectors is None:
@@ -192,6 +220,8 @@ class PipelineOrchestrator:
                             if "OOD" in self.gate.enabled else None)
         self.describer = describer
         self.configuration_message: str | None = None
+        self.openai_quota: DailyQuota | None = None
+        self.openai_transport = openai_transport
         if describer is None:
             self.describer, self.configuration_message = self._make_describer(before_request)
         self.store = PipelineStore(settings.data_dir / "gated_pipeline")
@@ -202,14 +232,26 @@ class PipelineOrchestrator:
         self.closed = False
 
     def _make_describer(self, before_request) -> tuple[SceneDescriber | None, str | None]:
-        api_key, model = "", ""
+        api_key, model, transport = "", "", None
         if self.config.vlm.backend == "gemini":
             api_key, message = gemini_configuration(self.settings)
             if message:
                 return None, message
             model = self.settings.gemini_model
+        if self.config.vlm.backend == "openai":
+            # 키는 루트 .env(OPENAI_API_KEY) 또는 LUMI_OPENAI_ENV_FILE에서만 읽는다. 없으면 장면 설명만 쓰지 않는다.
+            try:
+                api_key = openai_key()
+                if not api_key:
+                    return None, KEY_MISSING
+                self.openai_quota = DailyQuota(self.settings.data_dir / USAGE_FILE, daily_limit())
+            except OpenAIError as exc:
+                return None, str(exc)
+            model = openai_model(self.config.vlm.openai_model)
+            before_request, transport = self.openai_quota.consume, self.openai_transport
         try:
-            return create_describer(self.config.vlm, api_key=api_key, model=model, before_request=before_request), None
+            return create_describer(self.config.vlm, api_key=api_key, model=model, before_request=before_request,
+                                    transport=transport), None
         except VlmError as exc:
             return None, str(exc)
 
@@ -252,7 +294,12 @@ class PipelineOrchestrator:
             "config_hash": self.config.config_hash, "ready": self.configuration_message is None,
             "configuration_message": self.configuration_message,
             "detector_sources": dict(self.config.detector_sources),
-            "vlm_backend": self.config.vlm.backend, "gate_triggers": list(self.gate.enabled),
+            "vlm_backend": self.config.vlm.backend,
+            "vlm_model": self.describer.model if self.describer else None,
+            "privacy_notice": privacy_notice(self.config),
+            "daily_request_limit": self.openai_quota.limit if self.openai_quota else None,
+            "daily_requests_used": self.openai_quota.used() if self.openai_quota else None,
+            "gate_triggers": list(self.gate.enabled),
             "agent_auto": self.config.agent.enabled, "agent_max_tool_calls": self.config.agent.max_tool_calls,
             "input": "allowed_local_video_path", "uploads_required": False,
             "detections_engines": dict(ENGINE_NAMES),   # detections 입력으로 받는 엔진(model_id → 이름)
@@ -385,6 +432,8 @@ class PipelineOrchestrator:
         for job_id, _ in tasks:
             self.store.update(job_id, only_active=True, status="cancelled", stage="cancelled")
         self.store.close()
+        if self.openai_quota is not None:
+            self.openai_quota.close()
 
     # --- 고정 순서 실행 ----------------------------------------------------------------------------------------
 
@@ -420,13 +469,18 @@ class PipelineOrchestrator:
         records = []
         for index, segment in enumerate(segments):
             progress("evidence", 40 + int(50 * index / len(segments)))
-            evidence, errors = await self.collect_evidence(video, segment, scenes, scene_error)
+            evidence, errors, model_failed = await self.collect_evidence(video, segment, scenes, scene_error)
             decision = self.gate.evaluate(segment, evidence)
             subtitle = None
-            try:
-                subtitle = await generate_subtitle(segment, evidence, self.describer, self.config, gate=decision)
-            except SubtitleError as exc:
-                errors["subtitle"] = str(exc)
+            if "scene" in model_failed:
+                # 장면 설명 모델 호출이 실패했으면(키·한도·시간 초과·형식) 정보 부족 자막으로 덮지 않는다.
+                # 자막이 없으면 웹 화면은 위험 유형만 보인다. 판정·게이트·경고는 그대로다.
+                errors["subtitle"] = NO_SCENE_SUBTITLE
+            else:
+                try:
+                    subtitle = await generate_subtitle(segment, evidence, self.describer, self.config, gate=decision)
+                except SubtitleError as exc:
+                    errors["subtitle"] = str(exc)
             records.append(SegmentRecord(
                 media_id=media_id, segment=segment, evidence=evidence, gate=decision, subtitle=subtitle,
                 errors=errors, pipeline_version=self.config.pipeline_version, created_at=datetime.now(timezone.utc),
@@ -446,9 +500,11 @@ class PipelineOrchestrator:
         return PipelineResult.assemble(warning, records)
 
     async def collect_evidence(self, video: Path, segment: DetectedSegment, scenes: list[SceneInterval] | None,
-                               scene_error: str | None = None) -> tuple[SegmentEvidence, dict[str, str]]:
+                               scene_error: str | None = None) -> tuple[SegmentEvidence, dict[str, str], set[str]]:
+        """(근거, 항목별 실패 사유, 장면 설명 모델 호출이 실패한 항목)."""
         errors: dict[str, str] = {}
         values: dict[str, Any] = {}
+        model_failed: set[str] = set()
         for step in EVIDENCE_FIELDS:
             if step == "adjacent" and scenes is None:
                 if self.config.evidence.adjacent_scenes:
@@ -458,11 +514,13 @@ class PipelineOrchestrator:
                 values.update(await self._evidence_step(step, video, segment, values, scenes))
             except EvidenceError as exc:
                 errors[step] = str(exc)
+                if isinstance(exc, DescriberError):
+                    model_failed.add(step)
         try:
             values["transcript"] = await get_transcript(video, segment, self.config.evidence.transcript)
         except EvidenceError as exc:
             errors["transcript"] = str(exc)
-        return SegmentEvidence(**values), errors
+        return SegmentEvidence(**values), errors, model_failed
 
     async def _evidence_step(self, step: str, video: Path, segment: DetectedSegment, values: Mapping[str, Any],
                              scenes: Sequence[SceneInterval] | None) -> dict[str, Any]:
@@ -484,7 +542,7 @@ class PipelineOrchestrator:
             return {"gradcam": await get_gradcam(video, segment, values["keyframes_ms"], self.config,
                                                  detector=cnn if isinstance(cnn, CnnDetector) else None)}
         if self.describer is None:
-            raise EvidenceError(self.configuration_message or "장면 설명 백엔드가 설정되지 않았습니다.")
+            raise DescriberError(self.configuration_message or "장면 설명 백엔드가 설정되지 않았습니다.")
         if step == "scene":
             if not values.get("keyframes_ms"):
                 raise EvidenceError("키프레임이 없어 장면 설명을 만들지 않았습니다.")

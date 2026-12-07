@@ -34,6 +34,7 @@ lumi_pipeline/
     keyframes.py, measure.py, gradcam.py, scene.py, adjacent.py, transcript.py, knowledge.py
   vlm/
     base.py            # SceneDescriber 프로토콜
+    openai_backend.py  # OpenAI Responses API (V2.5 M7 기본값)
     gemini_backend.py  # 기존 GeminiCaptioner 재사용
     qwen_llama_backend.py  # kim-gwanuk LocalSceneModel 참고, 선택
   gate.py              # 규칙 기반 불확실 판정
@@ -88,7 +89,7 @@ tests/pipeline/…
 | `select_keyframes` | 구간 프레임을 샘플링해 밝기 포화가 아니고 선명한 프레임 K장 선택 | 기준: 직전 1초 평균 밝기와의 차이가 작을수록, 라플라시안 분산이 클수록 우선. 섬광 구간에서 날아간 프레임을 피하는 핵심 |
 | `measure_pattern` | 정적 패턴 수치: 면적 비율, 줄무늬 쌍 수, cpd | vendor 엔진의 `frame_metrics_df` 값을 구간 단위로 요약. 판정에 쓰지 않음 |
 | `get_gradcam` | CNN 대상 클래스 Grad-CAM, 키프레임별 히트맵 요약(최대 영역 bbox, 집중도) | cnn_worker에서 계산. 원본 특징 맵은 외부로 내보내지 않음 |
-| `analyze_scene` | 키프레임 여러 장 + 측정 요약을 VLM에 전달해 장면 내용 설명 | 백엔드는 설정으로 선택(gemini 기본). 프롬프트에 "섬광·패턴이 장면 사건일 수 있음"과 측정 요약을 포함 |
+| `analyze_scene` | 키프레임 여러 장 + 측정 요약을 VLM에 전달해 장면 내용 설명 | 백엔드는 설정으로 선택(V2.5 M7부터 openai 기본, gemini는 선택지). 프롬프트에 "섬광·패턴이 장면 사건일 수 있음"과 측정 요약을 포함 |
 | `get_adjacent_scenes` | 위험 구간 직전·직후 n개 장면의 한 줄 캡션 | `server/scenes.py` 재사용, 장면당 1장만 |
 | `get_transcript` | 구간의 대사 | 선택 기능, 기본 꺼짐. faster-whisper 참고 코드 사용 |
 

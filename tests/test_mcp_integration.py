@@ -32,6 +32,8 @@ def http_server(tmp_path_factory):
         "LUMI_CAPTION_BACKEND": "mock", "LUMI_MODEL_VERSION": "mock-v1",
         "LUMI_SCENE_DETECTION": "false",
         "LUMI_GEMINI_FREE_PROJECT_CONFIRMED": "false",
+        # 서버가 로컬 .env의 OpenAI 키를 읽지 않게 빈 값으로 둔다(load_dotenv는 이미 있는 값을 덮지 않는다).
+        "OPENAI_API_KEY": "", "LUMI_OPENAI_ENV_FILE": "",
     }
     with (folder / "server.log").open("w", encoding="utf-8") as log:
         process = subprocess.Popen(
@@ -95,6 +97,7 @@ async def test_real_streamable_http_tools_schemas_result_cache_and_cancel(http_s
         "get_hazard_type_explanations",
         "generate_hazard_type_explanations", "get_hazard_rag_trace", "ask_hazard_question",
         # 게이트형 파이프라인 (기존 15개는 그대로 유지)
+        "get_pipeline_capabilities",   # M7: 백엔드·모델, 외부 전송 안내, 일일 한도
         "start_pipeline_analysis", "get_pipeline_status", "get_pipeline_result", "cancel_pipeline_analysis",
         "get_segment_evidence", "select_keyframes", "measure_pattern", "get_gradcam", "analyze_scene",
         "get_adjacent_scenes", "reinforce_uncertain_segment",
