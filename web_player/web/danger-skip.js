@@ -9,8 +9,8 @@ function mergeDangerSegments(segments) {
   ).sort((a, b) => a.start - b.start);
 
   const merged = [];
-  for (const {start, end, risk, scene, view} of valid) {
-    const entry = {start, end, risk: risk.trim(), scene: typeof scene === "string" ? scene.trim() : "", view};
+  for (const {start, end, risk, view} of valid) {
+    const entry = {start, end, risk: risk.trim(), view};
     const previous = merged.at(-1);
     if (previous && start <= previous.end) {
       previous.end = Math.max(previous.end, end);
@@ -22,14 +22,18 @@ function mergeDangerSegments(segments) {
   return merged;
 }
 
-function createDangerSkip(video, compare, caption, button, {riskLabel, timeLabel, isCompare}) {
+// describe(range) resolves to the saved explanation of a skipped range ({status, scene, reason}) or null.
+function createDangerSkip(video, compare, caption, button, {riskLabel, timeLabel, isCompare, describe}) {
   const offerBefore = 3;
+  const seekTolerance = 0.25;
   let segments = [];
   let selected;
   let offered;
   let source;
   let scope;
   let captionTimer;
+  let captionToken = 0;
+  let pendingSkip;
 
   function nextSegment(time) {
     let low = 0;
@@ -44,6 +48,7 @@ function createDangerSkip(video, compare, caption, button, {riskLabel, timeLabel
 
   function clearCaption() {
     clearTimeout(captionTimer);
+    captionToken++;
     caption.hidden = true;
     caption.textContent = "";
   }
@@ -53,15 +58,33 @@ function createDangerSkip(video, compare, caption, button, {riskLabel, timeLabel
     return risks.slice(0, 3).join(" · ") + (risks.length > 3 ? " 외" : "");
   }
 
-  function showCaption(range) {
-    const scenes = [...new Set(range.entries.map(entry => entry.scene).filter(Boolean))];
-    const scene = scenes.slice(0, 2).join(" / ") + (scenes.length > 2 ? " 외" : "");
-    const risk = riskText(range) + " 위험으로 건너뜀";
-    const notice = scene ? scene + "\n" + risk : risk;
+  function showText(notice) {
     clearTimeout(captionTimer);
     caption.hidden = false;
     caption.textContent = notice;
     captionTimer = setTimeout(clearCaption, Math.min(8000, Math.max(3500, notice.length * 85)));
+  }
+
+  // Spec 04 §2.1: scene_line, then reason_line. Without a saved explanation only the hazard types are shown,
+  // and a pipeline that is still running says so. Nothing here describes the scene itself.
+  function skipCaption(range, description) {
+    const skipped = riskText(range) + " 위험으로 건너뜀";
+    if (description?.status === "preparing") return "설명을 준비하고 있어요\n" + skipped;
+    const scene = description?.status === "ready" && typeof description.scene === "string"
+      ? description.scene.trim() : "";
+    const reason = scene && typeof description.reason === "string" ? description.reason.trim() : "";
+    return scene ? scene + "\n" + (reason || skipped) : skipped;
+  }
+
+  // Called only once the video has reached the end of the range, so "건너뜀" is never shown for a skip that
+  // did not happen. The hazard types show at once; a saved explanation replaces them when it arrives.
+  function showSkipped(range) {
+    const token = ++captionToken;
+    showText(skipCaption(range));
+    if (!describe) return;
+    Promise.resolve().then(() => describe(range)).then(description => {
+      if (token === captionToken && description) showText(skipCaption(range, description));
+    }, () => {});
   }
 
   function updateOffer() {
@@ -93,7 +116,8 @@ function createDangerSkip(video, compare, caption, button, {riskLabel, timeLabel
     const target = Math.min(range.end, video.duration);
     if (target <= range.start) return;
     selected = null;
-    showCaption(range);
+    clearCaption();
+    pendingSkip = {range, target};
     if (target === video.duration) video.pause();
     video.currentTime = target;
     if (isCompare() && compare.readyState >= 1 && Number.isFinite(compare.duration)) {
@@ -102,6 +126,14 @@ function createDangerSkip(video, compare, caption, button, {riskLabel, timeLabel
     updateOffer();
   });
 
+  video.addEventListener("seeked", () => {
+    const skip = pendingSkip;
+    pendingSkip = null;
+    if (skip && Math.abs(video.currentTime - skip.target) <= seekTolerance) showSkipped(skip.range);
+  });
+  video.addEventListener("emptied", () => {
+    pendingSkip = null;
+  });
   for (const event of ["timeupdate", "durationchange", "seeked", "emptied", "ended"]) {
     video.addEventListener(event, updateOffer);
   }
@@ -116,6 +148,7 @@ function createDangerSkip(video, compare, caption, button, {riskLabel, timeLabel
     source = value;
     segments = mergeDangerSegments(value);
     selected = null;
+    pendingSkip = null;
     clearCaption();
     updateOffer();
   }
@@ -125,6 +158,7 @@ function createDangerSkip(video, compare, caption, button, {riskLabel, timeLabel
     source = undefined;
     segments = [];
     selected = null;
+    pendingSkip = null;
     clearCaption();
     updateOffer();
   }

@@ -1,6 +1,6 @@
 from typing import Annotated, Literal, get_args
 
-from pydantic import BaseModel, Field, StringConstraints, model_validator
+from pydantic import BaseModel, Field, StrictBool, StringConstraints, model_validator
 
 
 B2_ID = "lumi-partial-b2"
@@ -16,6 +16,9 @@ HazardType = Literal[
 HAZARD_TYPES = get_args(HazardType)
 B2_HAZARD_TYPES = {B2_ID: HAZARD_TYPES[:-1], LUMI11_ID: HAZARD_TYPES}
 HazardSelection = Annotated[list[HazardType], Field(min_length=1, max_length=len(HAZARD_TYPES))]
+B2_ENGINE_NAMES = {model_id: f"lumi-{version}" for model_id, version in B2_VERSIONS.items()}  # pipeline names
+SEGMENT_ID_PATTERN = r"^[0-9a-f]{12}-s[0-9]{3,}$"  # pipeline segment ids: media id prefix + index
+PIPELINE_FIELDS = frozenset({"reason", "low_info", "segment_id"})  # never part of a LUMI engine result
 ROI_ID = "lumi-spectral-roi-1-2"
 ROI_MODEL = {"id": ROI_ID, "name": "루미 부분 감광 · ROI 1.2", "format": "roi", "input_range": "0_1", "builtin": True}
 
@@ -36,17 +39,32 @@ class Region(BaseModel):
         return self
 
 
+SCENE_MAX_CHARS = 240
+REASON_MAX_CHARS = 60
+
+
 class DangerSegment(BaseModel):
     start: float = Field(ge=0, allow_inf_nan=False)
     end: float = Field(gt=0, allow_inf_nan=False)
     risk: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
-    scene: Annotated[str, StringConstraints(strip_whitespace=True, max_length=240)] = ""
+    # V2.5 M4 (spec 04 §2.1): set only from the explanation pipeline's saved subtitle of this segment.
+    scene: Annotated[str, StringConstraints(strip_whitespace=True, max_length=SCENE_MAX_CHARS)] = ""  # scene_line
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, max_length=REASON_MAX_CHARS)] = ""  # reason_line
+    low_info: bool = False
+    segment_id: Annotated[str, StringConstraints(pattern=SEGMENT_ID_PATTERN)] | None = None
 
     @model_validator(mode="after")
     def validate_time_range(self):
         if self.end <= self.start:
             raise ValueError("위험 구간의 종료 시각은 시작 시각보다 커야 합니다.")
         return self
+
+
+class SavedSubtitle(BaseModel):
+    """A pipeline `SkipSubtitle` as the web keeps it: `scene_line` → `scene`, `reason_line` → `reason`."""
+    scene: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=SCENE_MAX_CHARS)]
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=REASON_MAX_CHARS)]
+    low_info: StrictBool
 
 
 class VerifiedStrength(BaseModel):

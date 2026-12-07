@@ -8,7 +8,7 @@ from pathlib import Path
 import signal
 import subprocess
 
-from server.contracts import B2_ID, B2_VERSIONS, Prediction
+from server.contracts import B2_ID, B2_VERSIONS, PIPELINE_FIELDS, Prediction
 
 RUNNER = Path(__file__).resolve().parents[1] / "colab" / "b2_video.py"
 logger = logging.getLogger(__name__)
@@ -61,10 +61,6 @@ async def run_prediction(python, source, destination, model_id, *, analysis_mode
                          on_progress=None):
     env = dict(os.environ, PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1")
     env["LUMI_ANALYSIS_PROGRESS"] = "1" if on_progress is not None else "0"
-    env["LUMI_SCENE_PREPASS"] = "1" if all(
-        Path(env.get(name, "")).expanduser().is_file()
-        for name in ("LUMI_SCENE_SERVER", "LUMI_SCENE_MODEL", "LUMI_SCENE_PROJECTOR")
-    ) else "0"
     if deps := env.get("LUMI_B2_DEPS"):
         env["PYTHONPATH"] = deps + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
     if bin_dir := env.get("LUMI_B2_FFMPEG_DIR"):
@@ -116,7 +112,8 @@ async def infer(source, destination, model_id=B2_ID, *, analysis_mode="verify", 
         if candidate != expected.resolve() or not candidate.is_file():
             raise RuntimeError("검증된 감광 후보 파일을 찾을 수 없습니다.")
         strengths.append(choice.metadata(candidate.name))
-    data = {"kind": result.kind, "danger_segments": [segment.model_dump() for segment in result.danger_segments or []],
+    segments = [segment.model_dump(exclude=set(PIPELINE_FIELDS)) for segment in result.danger_segments or []]
+    data = {"kind": result.kind, "danger_segments": segments,
             "verified_strengths": strengths}
     if result.kind == "video":
         data["filename"] = destination.name

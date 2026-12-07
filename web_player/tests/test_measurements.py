@@ -90,7 +90,6 @@ def install_engine(monkeypatch, version, result):
         return result
 
     monkeypatch.delenv("LUMI_B2_DEVICE", raising=False)
-    monkeypatch.delenv("LUMI_SCENE_PREPASS", raising=False)
     monkeypatch.setattr(b2_video, "probe", lambda source: (result.total_frames, result.fps))
     if version == "1.1":
         monkeypatch.syspath_prepend(str(COLAB))
@@ -119,9 +118,11 @@ def read(path):
 @pytest.mark.parametrize("version", ["1.0", "1.1"])
 def test_original_check_saves_measurements_for_each_engine(monkeypatch, tmp_path, version):
     calls = install_engine(monkeypatch, version, fake_result())
+    monkeypatch.setenv("LUMI_SCENE_PREPASS", "1")  # an old setting: the scene prepass was removed in M4
     payload = b2_video.process_b2(tmp_path / "input.mp4", tmp_path / "processed.mp4", version, "detect")
 
     # The analysis call and its result are unchanged; the measurements are one more file.
+    assert not (tmp_path / "original-intervals.json").exists()
     assert [(call["collect_physical_stats"], call["collect_masks"]) for call in calls] == [(False, False)]
     assert payload == {"kind": "detection", "verified_strengths": [],
                        "danger_segments": [{"start": 1 / 30, "end": 4 / 30, "risk": "휘도 플래시"}]}

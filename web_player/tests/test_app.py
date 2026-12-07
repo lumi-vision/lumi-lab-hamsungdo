@@ -12,7 +12,7 @@ from server.subtitles import normalize
 
 @pytest.fixture()
 def client(tmp_path, monkeypatch):
-    for name in ("LUMI_PASSWORD", "LUMI_PUBLIC", "LUMI_B2_PYTHON", "LUMI_B2_REMOTE", "COLAB_API_URL", "COLAB_CUSTOM_READY", "SUBTITLE_HANDLER", "SUBTITLE_MCP_URL"):
+    for name in ("LUMI_PASSWORD", "LUMI_PUBLIC", "LUMI_B2_PYTHON", "LUMI_B2_REMOTE", "COLAB_API_URL", "COLAB_CUSTOM_READY", "SUBTITLE_HANDLER", "SUBTITLE_MCP_URL", "LUMI_PIPELINE_MCP_URL"):
         monkeypatch.delenv(name, raising=False)
     with TestClient(create_app(tmp_path)) as test:
         yield test
@@ -202,7 +202,6 @@ def test_lumi_original_only_runs_one_detection_pass(monkeypatch, tmp_path):
 
 def test_lumi_original_only_job_reports_risk_segments(client, monkeypatch):
     from server import b2_runtime
-    from server.skip_captions import LocalSceneModel
 
     async def infer(source, destination, model_id, *, analysis_mode, hazard_types, on_progress):
         assert analysis_mode == "detect" and model_id == "lumi-partial-1-1"
@@ -210,11 +209,10 @@ def test_lumi_original_only_job_reports_risk_segments(client, monkeypatch):
         return {"kind": "detection", "verified_strengths": [],
                 "danger_segments": [{"start": 1, "end": 2, "risk": "휘도 플래시"}]}
 
-    monkeypatch.setattr(LocalSceneModel, "paths", lambda self: None)
     monkeypatch.setattr(b2_runtime, "local_python", lambda: "test-python")
     monkeypatch.setattr(b2_runtime, "infer", infer)
     item = video(client)
-    body = {"kind": "analysis", "video_id": item["id"], "model_id": "lumi-partial-1-1",
+    body ={"kind": "analysis", "video_id": item["id"], "model_id": "lumi-partial-1-1",
             "analysis_mode": "detect", "hazard_types": ["휘도 플래시", "휘도 플래시"]}
     response = client.post("/api/jobs", json=body)
     assert response.status_code == 202
@@ -238,7 +236,6 @@ def test_lumi_jobs_publish_live_progress(client, monkeypatch, cancel):
     from threading import Event
 
     from server import b2_runtime, main
-    from server.skip_captions import LocalSceneModel
 
     reported = Event()
     finish = Event()
@@ -254,11 +251,10 @@ def test_lumi_jobs_publish_live_progress(client, monkeypatch, cancel):
             raise RuntimeError("Test did not release analysis")
         return {"kind": "detection", "danger_segments": [], "verified_strengths": []}
 
-    monkeypatch.setattr(LocalSceneModel, "paths", lambda self: None)
     monkeypatch.setattr(b2_runtime, "local_python", lambda: "test-python")
     monkeypatch.setattr(b2_runtime, "infer", infer)
     item = video(client)
-    response = client.post("/api/jobs", json={
+    response =client.post("/api/jobs", json={
         "kind": "analysis", "video_id": item["id"], "model_id": "lumi-partial-1-1",
     })
     assert response.status_code == 202
@@ -460,74 +456,24 @@ def test_hazard_chat_uses_current_model_and_view_with_real_mcp(client, monkeypat
     assert wrong_job["mode"] == "no_event"
 
 
-def test_skip_scene_validates_saved_range_and_caches_selected_media(client, monkeypatch, tmp_path):
-    from server.skip_captions import LocalSceneModel
-
+def test_skip_scene_validates_saved_range_and_never_describes_frames(client):
     item = video(client)
-    folder = tmp_path / "results" / "scene-analysis"
-    folder.mkdir()
+    # A result saved before V2.5 M4, with a scene the removed local model wrote and no explanation pipeline.
     client.app.state.store.put("jobs", {
         "id": "scene-analysis", "kind": "analysis", "status": "completed", "video_id": item["id"],
+        "model_id": "lumi-partial-1-1",
         "result": {"kind": "video",
-                   "danger_segments": [{"start": 1, "end": 3, "risk": "휘도 플래시"},
+                   "danger_segments": [{"start": 1, "end": 3, "risk": "휘도 플래시", "scene": "상자가 놓인 장면"},
                                        {"start": 2, "end": 4, "risk": "적색 플래시"}],
                    "processed_danger_segments": [{"start": 2, "end": 3, "risk": "적색 플래시"}]},
     })
-    calls = []
-
-    async def describe(self, source, start, end):
-        calls.append((source, start, end))
-        return "상자가 놓인 장면"
-
-    monkeypatch.setattr(LocalSceneModel, "describe", describe)
     url = "/api/jobs/scene-analysis/skip-scene"
     original = {"start": 1, "end": 4, "view": "original"}
-    assert client.post(url, json=original).json() == {"scene": "상자가 놓인 장면"}
-    assert client.post(url, json=original).json() == {"scene": "상자가 놓인 장면"}
+    types_only = {"status": "unavailable", "scene": "", "reason": "", "low_info": False}
+    assert client.post(url, json=original).json() == types_only
+    assert client.post(url, json={**original, "view": "compare"}).json() == types_only
     assert client.post(url, json={**original, "view": "result"}).status_code == 404
-    assert client.post(url, json={"start": 2, "end": 3, "view": "result"}).status_code == 200
-    assert calls == [
-        (tmp_path / "videos" / (item["id"] + ".mp4"), 1, 4),
-        (folder / "processed.mp4", 2, 3),
-    ]
-
-
-def test_skip_scene_is_prepared_while_local_analysis_is_still_running(client, monkeypatch):
-    import json
-    from server import b2_runtime
-    from server.skip_captions import LocalSceneModel
-
-    item = video(client)
-    ranges = [
-        {"start": 1, "end": 3, "risk": "휘도 플래시", "scene": ""},
-        {"start": 2, "end": 4, "risk": "적색 플래시", "scene": ""},
-    ]
-    described = asyncio.Event()
-    calls = []
-
-    async def infer(source, destination, model_id, *, analysis_mode, hazard_types, on_progress):
-        assert analysis_mode == "verify" and hazard_types is None
-        preview = destination.parent / "original-intervals.json"
-        preview.write_text(json.dumps(ranges), encoding="utf-8")
-        # The analysis cannot finish until the parallel caption operation starts.
-        await asyncio.wait_for(described.wait(), timeout=2)
-        return {"kind": "detection", "danger_segments": ranges, "verified_strengths": []}
-
-    async def describe(self, source, start, end):
-        calls.append((source.name, start, end))
-        described.set()
-        return "빛나는 화면 앞에 인물이 있는 장면"
-
-    monkeypatch.setattr(b2_runtime, "local_python", lambda: "test-python")
-    monkeypatch.setattr(b2_runtime, "infer", infer)
-    monkeypatch.setattr(LocalSceneModel, "paths", lambda self: True)
-    monkeypatch.setattr(LocalSceneModel, "describe", describe)
-    response = client.post("/api/jobs", json={
-        "video_id": item["id"], "model_id": "lumi-partial-1-1", "kind": "analysis",
-    })
-    assert response.status_code == 202
-    job = wait_for(client, response.json()["id"])
-    assert job["status"] == "completed", job
-    segments = job["result"]["danger_segments"]
-    assert [segment["scene"] for segment in segments] == ["빛나는 화면 앞에 인물이 있는 장면"] * 2
-    assert calls == [(item["id"] + ".mp4", 1, 4)]
+    assert client.post(url, json={"start": 2, "end": 3, "view": "result"}).json() == types_only
+    assert client.post(url, json={"start": 1, "end": 3, "view": "original"}).status_code == 404
+    assert client.post("/api/jobs/missing/skip-scene", json=original).status_code == 404
+    assert "scene_captions_configured" not in client.get("/api/config").json()

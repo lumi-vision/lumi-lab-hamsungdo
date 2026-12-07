@@ -7,6 +7,7 @@ const dangerSkip = createDangerSkip(
   video, compare, $("skip-caption"), $("skip-action"), {
     riskLabel: $("skip-warning-risk"), timeLabel: $("skip-warning-time"),
     isCompare: () => state.view === "compare",
+    describe: describeSkip,
   },
 );
 const riskTimeline = createRiskTimeline(video, $("seek-wrap"), $("seek"), $("risk-timeline"),
@@ -141,6 +142,20 @@ function dangerInfoForView(result, view, model) {
     return {segments, label: Array.isArray(processed) ? "비교 보기" : "비교 보기 · 원본"};
   }
   return {segments: original, label: Array.isArray(original) ? originalLabel : ""};
+}
+// The explanation pipeline's saved caption of a range that was skipped (spec 04 §2.1). Any failure keeps the
+// hazard types the caption already shows.
+async function describeSkip(range) {
+  const job = chosenJob();
+  if (!job || window.LUMI_LOCAL) return null;
+  try {
+    return await api("/api/jobs/" + encodeURIComponent(job.id) + "/skip-scene", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({view: state.view, start: range.start, end: range.end}),
+    });
+  } catch {
+    return null;
+  }
 }
 function updateDangerControls(result, model) {
   const {segments, label} = dangerInfoForView(result, state.view, model);

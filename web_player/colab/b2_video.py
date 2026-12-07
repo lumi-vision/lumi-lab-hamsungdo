@@ -468,11 +468,6 @@ def process_b2(source, destination, version="1.0", analysis_mode="verify", hazar
         raise ValueError("B2 원본 분석의 시간축을 확인할 수 없습니다.")
 
     original_segments = intervals(original)
-    if os.getenv("LUMI_SCENE_PREPASS") == "1":
-        preview = destination.parent / "original-intervals.json"
-        temporary = preview.with_suffix(".tmp")
-        temporary.write_text(json.dumps(original_segments, ensure_ascii=False), encoding="utf-8")
-        temporary.replace(preview)
     export_measurements(original, destination.parent / MEASUREMENTS_FILE, version, options,
                         engine_source, supported, hazard_labels)
     if not verify:

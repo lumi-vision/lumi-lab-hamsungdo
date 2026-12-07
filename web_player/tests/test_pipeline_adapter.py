@@ -8,24 +8,50 @@ import subprocess
 import threading
 import time
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
 from server import b2_runtime, pipeline_adapter
-from server.contracts import B2_HAZARD_TYPES
+from server.contracts import B2_ENGINE_NAMES, B2_HAZARD_TYPES
 from server.db import Store
 from server.main import create_app
-from server.skip_captions import LocalSceneModel
 
-LUMI11 = "lumi-partial-1-1"
-PIPELINE_JOB = "a" * 64
+LUMI10, LUMI11 = "lumi-partial-b2", "lumi-partial-1-1"
+PIPELINE_JOB = "a" * 64  # the pipeline job of a LUMI 1.1 analysis
+PIPELINE_JOBS = {"lumi-1.1": PIPELINE_JOB, "lumi-1.0": "b" * 64}
+MEDIA_ID = "0123456789ab" + "0" * 52
 SEGMENTS = [{"start": 1 / 30, "end": 0.1, "risk": "휘도 플래시"}]
+SCENE = "무대 위에서 가수가 노래하고 있어요."
+REASON = "화면이 밝아졌다 어두워지는 깜박임이 빠르게 반복돼 건너뛰었어요."
 CLEARED_ENV = ("LUMI_PASSWORD", "LUMI_PUBLIC", "LUMI_B2_REMOTE", "COLAB_API_URL", "COLAB_CUSTOM_READY",
                "SUBTITLE_HANDLER", "SUBTITLE_MCP_URL", "LUMI_PIPELINE_MCP_URL", "LUMI_PIPELINE_TIMEOUT")
 
 
+def segment_id(index=1):
+    return f"{MEDIA_ID[:12]}-s{index:03d}"
+
+
+def pipeline_record(start_ms=33, end_ms=100, hazard="휘도 플래시", *, index=1, engine="lumi-1.1", scene=SCENE,
+                    reason=REASON, low_info=False, subtitle=True, vlm_text="무대 위 가수"):
+    """One `SegmentRecord` as `get_pipeline_result`/`get_segment_evidence` return it (lumi_pipeline.contracts)."""
+    return {
+        "media_id": MEDIA_ID,
+        "segment": {"segment_id": segment_id(index), "start_ms": start_ms, "end_ms": end_ms, "hazard_type": hazard,
+                    "source": "vendor", "model": {"name": engine, "version": "34631c2836f5"},
+                    "score": None, "score_max": None, "threshold": None, "model_extra": {}},
+        "evidence": {"keyframes_ms": [start_ms], "scene": {"text": vlm_text, "backend": "fake", "model": "fake",
+                                                           "low_info": low_info}},
+        "gate": {"uncertain": low_info, "reasons": ["VLM_LOW_INFO"] if low_info else [], "config_hash": "0" * 12},
+        "subtitle": {"scene_line": scene, "reason_line": reason, "warning_line": "무대 장면", "source": "pipeline",
+                     "low_info": low_info} if subtitle else None,
+        "errors": {} if subtitle else {"subtitle": "가짜 LLM 실패"},
+        "pipeline_version": "test", "created_at": "2026-12-07T00:00:00Z",
+    }
+
+
 def measurement_record(model_id=LUMI11, status="completed", segments=SEGMENTS):
-    name = {"lumi-partial-b2": "lumi-1.0", LUMI11: "lumi-1.1"}[model_id]
+    name = B2_ENGINE_NAMES[model_id]
     if status != "completed":
         return {"format": "lumi-measurements/1", "status": status, "error": "ValueError: 프레임 측정 오류"}
     return {
@@ -48,12 +74,18 @@ def measurement_record(model_id=LUMI11, status="completed", segments=SEGMENTS):
 
 
 class FakeMcp:
-    """Scripted pipeline server: the statuses are returned in order, the last one repeats."""
+    """Scripted pipeline server: the statuses are returned in order, the last one repeats.
 
-    def __init__(self, statuses=("queued", "running", "completed"), *, start_status="queued", error_message=None):
+    `records` maps a pipeline job id to its segment records; each LUMI version gets its own pipeline job.
+    """
+
+    def __init__(self, statuses=("queued", "running", "completed"), *, start_status="queued", error_message=None,
+                 records=None):
         self.statuses = list(statuses)
         self.start_status = start_status
         self.error_message = error_message
+        self.records = records if records is not None else {PIPELINE_JOB: [pipeline_record()]}
+        self.down = False
         self.calls = []
         self.started = threading.Event()
 
@@ -62,15 +94,23 @@ class FakeMcp:
 
     async def call(self, name, arguments, timeout=30.0):
         self.calls.append((name, arguments))
+        if self.down:
+            raise httpx.ConnectError("MCP 서버가 꺼져 있음")
         if name == "start_pipeline_analysis":
             self.started.set()
-            return {"job_id": PIPELINE_JOB, "media_id": "m" * 64, "status": self.start_status, "cached": False}
+            job_id = PIPELINE_JOBS[arguments["detections"]["engine"]["name"]]
+            return {"job_id": job_id, "media_id": MEDIA_ID, "status": self.start_status, "cached": False}
         if name == "get_pipeline_status":
             state = self.statuses.pop(0) if len(self.statuses) > 1 else self.statuses[0]
             return {"job_id": arguments["job_id"], "status": state, "stage": "subtitles", "progress": 50,
                     "error_message": self.error_message if state == "failed" else None}
         if name == "get_pipeline_result":
-            return {"media_id": "m" * 64, "segments": [{"segment": {"segment_id": "mmmmmmmmmmmm-s001"}}]}
+            return {"media_id": MEDIA_ID, "segments": self.records.get(arguments["job_id"], [])}
+        if name == "get_segment_evidence":
+            for record in self.records.get(arguments["job_id"], []):
+                if record["segment"]["segment_id"] == arguments["segment_id"]:
+                    return record
+            raise pipeline_adapter.PipelineError("이 작업에서 해당 구간을 찾을 수 없습니다.")
         if name == "cancel_pipeline_analysis":
             return {"job_id": arguments["job_id"], "status": "cancelled", "cancelled": True}
         raise AssertionError(name)
@@ -81,7 +121,6 @@ def environment(monkeypatch):
     for name in CLEARED_ENV:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("LUMI_PIPELINE_POLL_SECONDS", "0.01")
-    monkeypatch.setattr(LocalSceneModel, "paths", lambda self: None)
     monkeypatch.setattr(b2_runtime, "local_python", lambda: "test-python")
     return monkeypatch
 
@@ -111,8 +150,8 @@ def upload(client):
     return response.json()
 
 
-def analyse(client, model_id=LUMI11):
-    video = upload(client)
+def analyse(client, model_id=LUMI11, video=None):
+    video = video or upload(client)
     response = client.post("/api/jobs", json={"kind": "analysis", "video_id": video["id"], "model_id": model_id,
                                               "analysis_mode": "detect"})
     assert response.status_code == 202
@@ -253,7 +292,10 @@ def test_pipeline_starts_right_after_the_original_check_and_saves_its_result(env
         video, job_id = analyse(client)
         done = wait(client, job_id, settled)
     assert release.is_set()
-    assert (done["status"], done["result"]["danger_segments"]) == ("completed", SEGMENTS)
+    # The LUMI segment is unchanged; the pipeline only adds its id and saved subtitle (M4).
+    assert done["status"] == "completed" and done["result"]["pipeline_job_id"] == PIPELINE_JOB
+    assert done["result"]["danger_segments"] == [{**SEGMENTS[0], "scene": SCENE, "reason": REASON,
+                                                  "low_info": False, "segment_id": segment_id()}]
     assert (done["pipeline_status"], done["pipeline_job_id"], done["pipeline_progress"]) == ("completed", PIPELINE_JOB, 100)
     assert done["pipeline_error"] is None
     name, arguments = fake.calls[0]
@@ -263,7 +305,7 @@ def test_pipeline_starts_right_after_the_original_check_and_saves_its_result(env
     assert arguments["detections"]["segments"][0]["start_ms"] == 33
     assert fake.names()[1:] == ["get_pipeline_status"] * 3 + ["get_pipeline_result"]
     saved = json.loads((tmp_path / "results" / job_id / pipeline_adapter.RESULT_FILE).read_text(encoding="utf-8"))
-    assert saved["segments"][0]["segment"]["segment_id"] == "mmmmmmmmmmmm-s001"
+    assert saved["segments"][0]["segment"]["segment_id"] == segment_id()
 
 
 def test_w02_unreachable_mcp_server_never_fails_the_analysis(environment, tmp_path):
@@ -487,6 +529,8 @@ def test_real_mcp_server_explains_the_lumi_segments(environment, tmp_path):
                 job_id = client.post("/api/jobs", json={"kind": "analysis", "video_id": video["id"], "model_id": LUMI11,
                                                         "analysis_mode": "detect"}).json()["id"]
                 done = wait(client, job_id, settled, seconds=300)
+                skip = {"view": "original", "start": 0.2, "end": 1.2}
+                skipped = client.post(f"/api/jobs/{job_id}/skip-scene", json=skip).json()
         finally:
             server.terminate()
             server.wait(timeout=10)
@@ -497,4 +541,14 @@ def test_real_mcp_server_explains_the_lumi_segments(environment, tmp_path):
     result = json.loads((web / "results" / job_id / pipeline_adapter.RESULT_FILE).read_text(encoding="utf-8"))
     assert [(item["segment"]["model"]["name"], item["segment"]["start_ms"], item["segment"]["end_ms"],
              item["segment"]["hazard_type"]) for item in result["segments"]] == [("lumi-1.1", 200, 1200, "휘도 플래시")]
-    assert result["segments"][0]["subtitle"]["scene_line"]
+    subtitle = result["segments"][0]["subtitle"]
+    assert subtitle["scene_line"]
+    # M4 (C05, W03): the skip caption is the saved subtitle read back with get_segment_evidence.
+    [segment] = done["result"]["danger_segments"]
+    assert segment["segment_id"] == result["segments"][0]["segment"]["segment_id"]
+    assert (segment["scene"], segment["reason"]) == (subtitle["scene_line"], subtitle["reason_line"])
+    assert skipped == {"status": "ready", "scene": subtitle["scene_line"], "reason": subtitle["reason_line"],
+                       "low_info": subtitle["low_info"]}
+    # The MCP server is off now: skipping still works and shows the hazard types only (W02).
+    with TestClient(create_app(web)) as client:
+        assert client.post(f"/api/jobs/{job_id}/skip-scene", json=skip).json()["status"] == "unavailable"

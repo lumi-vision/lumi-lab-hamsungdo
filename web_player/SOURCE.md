@@ -131,6 +131,60 @@ M3에서 `detections`로 옮길 때는 판정 열을 뺀다. 이런 열은 1.0�
 - 웹 작업: 원본 검사 직후 보정 중에 시작, 결과 저장, MCP 서버 꺼짐(W02), 파이프라인 실패(F02), 측정 저장 실패, 취소(공유 작업은 취소 안 함), 시간 초과, 실험 모델·미연결 시 필드 없음, 재시작 시 이어 받기, 영상 삭제, 서버 종료 시 취소 안 함
 - 실제 환경(조건부): 루트 MCP 서버를 별도 Python으로 띄워 웹 작업 → 파이프라인 완료 → 결과 저장까지, 실제 루미 1.0·1.1 측정 파일이 루트 `Detections` 계약을 통과하는지
 
+### M4 건너뛴 뒤 자막 교체
+
+| 파일 | 변경 | 이유 |
+| --- | --- | --- |
+| `server/contracts.py` | `DangerSegment`에 선택 필드 `reason`(60자), `low_info`, `segment_id`(`{media_id 앞 12자}-s{번호}` 형식만)를 추가했다. 기존 `scene`(240자)은 `scene_line`을 담는다. 저장된 자막 검증용 `SavedSubtitle`, 엔진 이름 `B2_ENGINE_NAMES`(`B2_VERSIONS`에서 만듦)를 추가했다. | 명세 04 §2.1 웹 계약. 기존 필드는 그대로라 이전 결과도 읽힌다. |
+| `server/pipeline_adapter.py` | `attach_pipeline`(파이프라인 결과의 `segment_id`·저장 자막을 원본 위험 구간에 붙임), `describe_skip`(건너뛴 구간의 저장 자막을 `get_segment_evidence`로 읽음), `engine_segment`·`saved_subtitle`(검증) 추가. 파이프라인 결과 저장(`_save`)과 웹 분석 완료(`explain_result`) 중 늦게 끝나는 쪽이 붙인다. | 명세 04 §2.1, 07 W03·C05 |
+| `server/main.py` | `skip-scene`이 `describe_skip`의 결과만 돌려준다. 즉석 장면 설명(`LocalSceneModel`, 대표 프레임 추출, `annotate`/`backfill`), 설정의 `scene_captions_configured`, `original-intervals.json` 정리 코드를 지웠다. | "새 설명을 즉석 생성하지 않는다"(04 §2.1) |
+| `server/skip_captions.py` | 요청 모델(`SkipSceneRequest`)과 구간 찾기(`matching_segments`, `interval_groups`)만 남겼다. | 위와 같음 |
+| `server/b2_runtime.py`, `colab/b2_video.py` | `LUMI_SCENE_PREPASS` 경로(미리 장면 설명용 `original-intervals.json` 쓰기)를 지웠다. 루미 결과에는 파이프라인 필드(`reason`·`low_info`·`segment_id`)를 넣지 않는다. | 07 §2 M4. 파이프라인 필드는 파이프라인 결과에서만 온다. |
+| `.env.example` | `LUMI_SCENE_SERVER`·`LUMI_SCENE_MODEL`·`LUMI_SCENE_PROJECTOR`·`LUMI_SCENE_DEVICE` 항목 삭제 | 쓰는 코드가 없다. |
+| `web/danger-skip.js` | 건너뛰기 버튼을 누른 뒤 영상이 실제로 목표 시각에 도착(`seeked`, 0.25초 이내)했을 때만 자막을 띄운다. 위험 유형을 먼저 보여주고, 저장된 설명이 오면 `scene_line` → `reason_line`으로 바꾼다. 그 사이 다른 결과를 열거나 다시 건너뛰면 늦게 온 응답은 버린다. | 04 §2.1 "실제로 건너뛰었을 때만", 버튼은 LLM을 기다리지 않음(04 §1) |
+| `web/app.js` | `describeSkip`: 현재 작업·화면으로 `skip-scene`을 부르고, 실패하면 `null`(위험 유형만) | 위와 같음 |
+| `LUMI-preview.html` | `tools/build_preview.py`로 다시 만듦 | 위 JS 변경 반영 |
+| `tests/test_skip_scene.py`, `tests/test_danger_skip.cjs` | 새 테스트 | 아래 "확인한 것" |
+| `tests/test_app.py`, `tests/test_pipeline_adapter.py`, `tests/test_measurements.py` | 지운 즉석 설명·미리 설명 테스트를 새 동작 테스트로 바꿈 | 위와 같음 |
+
+**`LocalSceneModel` 원본.** 지운 로컬 Qwen3-VL(llama.cpp) 장면 설명 코드는 커밋 `1959eba`(원본 `d7b1e87`을 가져온 커밋)의 `web_player/server/skip_captions.py`에 그대로 있다. M9에서 루트 파이프라인의 `qwen_llama` 장면 설명 백엔드로 옮길 때 이 원본을 쓴다(`git show 1959eba:web_player/server/skip_captions.py`).
+
+**`skip-scene` 응답:** `{status, scene, reason, low_info}`
+
+| `status` | 언제 | 플레이어 표시 |
+| --- | --- | --- |
+| `ready` | 파이프라인 완료, MCP 서버에서 이 작업의 저장 자막을 모두 읽음 | `scene` 다음 줄에 `reason`. `reason`이 비면 위험 유형 |
+| `preparing` | 파이프라인이 아직 `waiting`/`queued`/`running` | `설명을 준비하고 있어요` + 위험 유형 |
+| `unavailable` | 그 밖의 모든 경우(아래) | 위험 유형만 |
+
+`unavailable`이 되는 경우: 파이프라인 미연결·실패·취소, MCP 서버 꺼짐·응답 없음(5초), 결과의 `pipeline_job_id`가 작업 기록과 다름, 구간에 `segment_id`가 없음, 받은 기록의 엔진·유형·시간이 구간과 다름, 파이프라인이 자막을 만들지 못함(`subtitle` 없음), 자막이 웹 계약(글자 수 등)에 맞지 않음. 범위를 찾지 못하거나 작업이 없으면 기존처럼 404다. 어떤 경우에도 웹 서버는 장면을 새로 설명하지 않는다(VLM·LLM 호출 없음).
+
+**해석한 부분**
+
+1. **1.0·1.1 섞임 방지.** 같은 영상이라도 1.0·1.1 측정값은 다른 파이프라인 작업이 된다. 그런데 `segment_id`는 영상 내용과 순번으로만 정해져 두 작업에서 같을 수 있다. 그래서 세 가지를 함께 확인한다.
+   - `segment_id`는 그 웹 작업의 `pipeline_job_id`로만 조회한다.
+   - 붙일 때 결과에 `pipeline_job_id`를 함께 저장하고, 조회 전에 작업 기록과 같은지 본다.
+   - 받은 기록의 엔진 이름(`lumi-1.0`/`lumi-1.1`), 유형, 시간(ms)이 구간과 정확히 같은지 본다.
+2. **유형 목록은 기존 기준을 쓴다.** 엔진 이름과 버전별 유형은 `B2_VERSIONS`·`B2_HAZARD_TYPES`(웹 계약)에서 가져온다. 새로 적은 유형 목록은 없다.
+3. **MCP 서버가 꺼지면 저장본이 있어도 위험 유형만.** 붙일 때 `danger_segments`에 자막 사본이 들어가지만, 화면 표시는 항상 그 순간의 `get_segment_evidence`로 한다(명세 W03 "`get_segment_evidence`로 저장된 자막만 반환"). 사본은 결과 기록용이다. 서버가 꺼졌을 때 사본을 보여주려면 이 부분만 바꾸면 된다.
+4. **"준비 중"은 설명이 아니라 상태다.** 파이프라인이 돌고 있으면 MCP를 부르지 않고 바로 `preparing`을 돌려준다. 건너뛰기는 기다리지 않는다.
+5. **정보 부족(`low_info`).** 파이프라인이 만든 정보 부족 문장(`scene_line`)을 그대로 보여준다. 근거에 VLM 장면 문장이 있어도 쓰지 않는다. 자막이 없는 구간에서 근거 문장을 대신 쓰지도 않는다.
+6. **여러 구간이 겹친 범위.** 플레이어는 겹친 구간을 하나로 건너뛴다. 이때 구간마다 자막을 읽어서 하나라도 실패하면 전체를 `unavailable`로 둔다(일부만 설명하지 않음). 장면은 정보가 충분한 구간의 문장을 최대 2개(` / `로 연결) 쓰고, 모두 정보 부족이면 정보 부족 문장을 쓴다. 이유 문장은 서로 다른 것이 2개 이하일 때만 이어 쓰고, 더 많으면 비워서 위험 유형이 대신 나오게 했다.
+7. **"건너뛰었어요"는 실제로 건너뛴 뒤에만.** 파이프라인의 `reason_line`은 모두 "건너뛰었어요"로 끝난다. 그래서 버튼을 누른 것만으로는 띄우지 않고, 영상이 목표 시각에 도착했을 때만 띄운다. 그냥 재생해서 지나간 구간, 다른 곳으로 이동한 경우에는 자막이 없다.
+8. **README는 고치지 않았다.** `README.md`의 로컬 장면 모델 설명(`LUMI_SCENE_*`, 82~85행과 183행)은 이제 맞지 않는다. 사용자 요청대로 마이그레이션 마지막 단계에서 고친다.
+9. **결과 파일은 여전히 내려주지 않는다.** `pipeline-result.json`은 결과 API 허용 목록에 넣지 않았다. 웹에는 붙인 필드와 `skip-scene` 응답만 나간다.
+10. **모델이 직접 넣은 `scene`은 표시하지 않는다.** 실험 모델(V05)이나 이전 결과의 `danger_segments[].scene`은 저장은 되지만 건너뛴 뒤 자막에는 쓰지 않는다. 자막은 파이프라인이 만든 것만 쓴다(판정과 설명의 분리).
+
+**확인한 것(`tests/test_skip_scene.py`, `tests/test_danger_skip.cjs`)**
+
+- C05·W03: 저장된 `scene_line`·`reason_line` 반환, 장면 설명 도구 호출 없음, 파이프라인이 먼저 끝나도 한 번만 붙음
+- 실패 상황: 파이프라인 미완료(`preparing`, 2초 안에 응답, MCP 호출 없음), 실패·취소, MCP 서버 꺼짐(가짜 서버와 닫힌 포트의 실제 클라이언트), 미연결, 자막 없음, 계약에 맞지 않는 자막 → 모두 위험 유형만
+- `low_info`: 정보 부족 문장을 그대로 쓰고 VLM 문장은 쓰지 않음, 겹친 구간에서는 정보가 있는 장면을 우선
+- 1.0·1.1: 같은 영상의 두 작업이 각자의 파이프라인 작업만 조회, 다른 엔진 기록 거부, 결과의 `pipeline_job_id`가 바뀌면 조회하지 않음
+- 즉석 설명 제거: `LocalSceneModel`이 없고, `LUMI_SCENE_PREPASS=1`이어도 `original-intervals.json`을 쓰지 않음
+- 플레이어(Node): 목표 시각 도착 뒤에만 자막, 위험 유형 → 저장 자막 순서, 준비 중 문구, 실패·`null`·빈 장면이면 위험 유형만, 다른 곳으로 이동·그냥 재생하면 자막 없음, 늦게 온 응답 무시
+- 실제 환경(조건부): 루트 MCP 서버로 붙이기 → `ready`, 서버를 끈 뒤 → `unavailable`
+
 ## 테스트 실행
 
 웹플레이어 의존성(`mcp==1.30.0`, `fastapi` 등)이 루트(`mcp==2.3.0`)와 달라서 전용 가상환경을 쓴다. `.venv/`는 `web_player/.gitignore`에 들어 있다.
@@ -141,6 +195,7 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
 .\.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider
 node tests\test_local_preview.cjs
+node tests\test_danger_skip.cjs
 ```
 
 실제 루미 엔진 테스트(`tests/test_measurements.py`의 `test_real_engines_*`)는 `LUMI_B2_PYTHON`에 torch·OpenCV·pandas가 있는 Python을 지정했을 때만 돈다. 합성 영상으로 다음을 실행한다.

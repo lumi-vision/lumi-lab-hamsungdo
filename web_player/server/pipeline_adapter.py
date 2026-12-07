@@ -1,10 +1,11 @@
-"""MCP adapter between web analysis jobs and the LUMI explanation pipeline (spec 03 §0, V2.5 M3).
+"""MCP adapter between web analysis jobs and the LUMI explanation pipeline (spec 03 §0, V2.5 M3·M4).
 
 This is the only place that turns web values (seconds, `model_id`, web job id) into pipeline values
-(integer ms, `detections`, pipeline `job_id`). The pipeline starts as soon as the LUMI original check has
-written its measurement file, so it runs alongside the dimming candidates.
+(integer ms, `detections`, pipeline `job_id`, `segment_id`). The pipeline starts as soon as the LUMI original
+check has written its measurement file, so it runs alongside the dimming candidates.
 
-Isolation: nothing here changes a web job's status or result. When the MCP server, the pipeline or any
+Isolation: nothing here changes a web job's status or its LUMI verdict. A finished pipeline only adds its
+segment ids and saved subtitles to the original danger segments (M4). When the MCP server, the pipeline or any
 AI step fails, correction, skip buttons and the timeline keep working; only `pipeline_status` says
 `failed` and the captions keep showing the hazard types.
 """
@@ -21,8 +22,9 @@ import httpx
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.exceptions import McpError
+from pydantic import ValidationError
 
-from server.contracts import B2_MODELS
+from server.contracts import B2_ENGINE_NAMES, B2_HAZARD_TYPES, B2_MODELS, DangerSegment, SavedSubtitle
 
 MEASUREMENTS_FILE = "lumi-measurements.json"  # colab/b2_video.py writes it right after the original check
 MEASUREMENTS_FORMAT = "lumi-measurements/1"
@@ -33,6 +35,7 @@ CLEARED = {"pipeline_status": None, "pipeline_job_id": None, "pipeline_stage": N
            "pipeline_progress": None, "pipeline_error": None}
 UNREACHABLE = "장면 설명 서버에 연결하지 못했어요."
 NO_RESPONSE = "장면 설명 서버가 응답하지 않아요."
+SKIP_LOOKUP_SECONDS = 5  # the player already shows the hazard types; a late caption is simply not shown
 logger = logging.getLogger("lumi.pipeline")
 
 
@@ -43,6 +46,12 @@ class PipelineError(RuntimeError):
 def to_ms(seconds):
     """Web seconds → pipeline ms (spec 02 §4: round(초 × 1000))."""
     return round(seconds * 1000)
+
+
+def ms_span(start, end):
+    """A web segment's pipeline [start_ms, end_ms); at least 1 ms so rounding never empties it (W06)."""
+    start_ms = to_ms(start)
+    return start_ms, max(to_ms(end), start_ms + 1)
 
 
 def pipeline_url():
@@ -79,10 +88,8 @@ def detections_from_measurements(record, model_id):
             raise PipelineError("측정 파일의 루미 버전이 분석 작업과 달라 장면 설명을 시작하지 않았어요.")
         segments = []
         for item in record["segments"]:
-            start_ms = to_ms(item["start"])
-            # A segment is at least one frame long; rounding must never leave it empty (W06).
-            segment = {"start_ms": start_ms, "end_ms": max(to_ms(item["end"]), start_ms + 1),
-                       "hazard_type": item["hazard_type"]}
+            start_ms, end_ms = ms_span(item["start"], item["end"])
+            segment = {"start_ms": start_ms, "end_ms": end_ms, "hazard_type": item["hazard_type"]}
             if item.get("peak_risk"):
                 segment["peak_risk"] = item["peak_risk"]
             segments.append(segment)
@@ -94,6 +101,80 @@ def detections_from_measurements(record, model_id):
                 "segments": segments, "measurements": measurements, "criteria": record["criteria"]}
     except (KeyError, TypeError, AttributeError) as exc:
         raise PipelineError("루미 측정 파일 형식이 올바르지 않아 장면 설명을 시작하지 않았어요.") from exc
+
+
+def engine_segment(record, model_id):
+    """(segment_id, (start_ms, end_ms, hazard_type)) of a pipeline segment record, or None when the record is
+    not one of this LUMI engine's segments: 1.0 and 1.1 records never stand in for each other."""
+    try:
+        segment = record["segment"]
+        span = segment["start_ms"], segment["end_ms"]
+        if (segment["model"]["name"] != B2_ENGINE_NAMES[model_id]
+                or segment["hazard_type"] not in B2_HAZARD_TYPES[model_id]
+                or not isinstance(segment["segment_id"], str) or any(type(value) is not int for value in span)):
+            return None
+        return segment["segment_id"], (*span, segment["hazard_type"])
+    except (KeyError, TypeError):
+        return None
+
+
+def saved_subtitle(record):
+    """The pipeline's saved skip subtitle of a segment record, or None.
+
+    Only `record.subtitle` counts. When the pipeline made none, or it does not fit the web contract, there is no
+    caption: the evidence, such as the VLM scene text of a low-information segment, never stands in for it.
+    """
+    subtitle = record.get("subtitle")
+    if not isinstance(subtitle, dict):
+        return None
+    try:
+        return SavedSubtitle(scene=subtitle.get("scene_line"), reason=subtitle.get("reason_line"),
+                             low_info=subtitle.get("low_info")).model_dump()
+    except ValidationError:
+        return None
+
+
+def attach_pipeline(result, pipeline_result, model_id, pipeline_job_id):
+    """Copy the pipeline's segment ids and saved subtitles into the web result's original danger segments.
+
+    The result keeps the `pipeline_job_id` they came from, so a segment id is only ever looked up in that job.
+    """
+    if not isinstance(result.get("danger_segments"), list):
+        return result
+    records = {}
+    for record in pipeline_result.get("segments") or []:
+        found = engine_segment(record, model_id)
+        if found is not None:
+            records[found[1]] = found[0], record
+    segments = []
+    for value in result["danger_segments"]:
+        try:
+            segment = DangerSegment.model_validate(value)
+        except ValidationError:
+            segments.append(value)
+            continue
+        match = records.get((*ms_span(segment.start, segment.end), segment.risk))
+        if match is None:
+            segments.append(value)
+            continue
+        segment_id, record = match
+        subtitle = saved_subtitle(record) or {"scene": "", "reason": "", "low_info": False}
+        explained = {**value, **subtitle, "segment_id": segment_id}
+        try:
+            DangerSegment.model_validate(explained)
+        except ValidationError:  # e.g. an id of another format: leave the LUMI segment as it was
+            explained = value
+        segments.append(explained)
+    return {**result, "danger_segments": segments, "pipeline_job_id": pipeline_job_id}
+
+
+def skip_caption(status, scene="", reason="", low_info=False):
+    return {"status": status, "scene": scene, "reason": reason, "low_info": low_info}
+
+
+def join_lines(lines, limit, separator):
+    unique = list(dict.fromkeys(lines))
+    return separator.join(unique[:limit]) + (" 외" if len(unique) > limit else "")
 
 
 def leaves(error):
@@ -252,7 +333,7 @@ class PipelineLink:
             if state == "completed":
                 result = await self.client.call("get_pipeline_result", {"job_id": pipeline_job_id, "format": "json"},
                                                 timeout=120)
-                self._save(job_id, out, result, status)
+                self._save(job_id, out, result, status, pipeline_job_id)
                 return
             if state in ("failed", "cancelled"):
                 self.patch(job_id, pipeline_status=state, pipeline_stage=status.get("stage"),
@@ -266,16 +347,80 @@ class PipelineLink:
                 last = current
             await asyncio.sleep(self.poll_seconds)
 
-    def _save(self, job_id, out, result, status):
+    def _save(self, job_id, out, result, status, pipeline_job_id):
         if not isinstance(result.get("segments"), list):
             raise PipelineError("장면 설명 결과 형식이 올바르지 않아요.")
-        if not out.is_dir() or self.store.get("jobs", job_id) is None:
+        job = self.store.get("jobs", job_id)
+        if not out.is_dir() or job is None:
             return  # the web job was deleted meanwhile; never recreate its folder
+        if job.get("pipeline_job_id") != pipeline_job_id:
+            raise PipelineError("장면 설명 결과가 이 분석의 작업이 아니에요.")
         temporary = out / (RESULT_FILE + ".tmp")
         temporary.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
         temporary.replace(out / RESULT_FILE)
-        self.patch(job_id, pipeline_status="completed", pipeline_stage=status.get("stage"), pipeline_progress=100,
-                   pipeline_error=None)
+        values = {"pipeline_status": "completed", "pipeline_stage": status.get("stage"), "pipeline_progress": 100,
+                  "pipeline_error": None}
+        if job["status"] == "completed" and isinstance(job.get("result"), dict):
+            # The analysis finished first; otherwise `explain_result` attaches it when the analysis finishes.
+            values["result"] = attach_pipeline(job["result"], result, job["model_id"], pipeline_job_id)
+        self.patch(job_id, **values)
+
+    def explain_result(self, job_id, result, out):
+        """Call right before saving a finished analysis: attach a pipeline result that finished earlier."""
+        job = self.store.get("jobs", job_id)
+        if job is None or job.get("pipeline_status") != "completed" or not job.get("pipeline_job_id"):
+            return result
+        try:
+            saved = json.loads((out / RESULT_FILE).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            logger.warning("Saved pipeline result of job %s is unreadable", job_id)
+            return result
+        return attach_pipeline(result, saved, job["model_id"], job["pipeline_job_id"])
+
+    async def describe_skip(self, job, original, segments):
+        """The saved pipeline subtitle of a skipped range (spec 04 §2.1, W03). Never describes frames itself.
+
+        `segments` are the web danger segments of the range. Any doubt gives the hazard types only (`unavailable`):
+        not a LUMI pipeline job, pipeline failed or cancelled, MCP server off, a record of another job or engine,
+        or a segment without a saved subtitle. A pipeline still running gives `preparing`.
+        """
+        status = job.get("pipeline_status")
+        if not original or status is None:
+            return skip_caption("unavailable")
+        if status in ACTIVE:
+            return skip_caption("preparing")
+        pipeline_job_id = job.get("pipeline_job_id")
+        if (status != "completed" or self.client is None or not pipeline_job_id
+                or (job.get("result") or {}).get("pipeline_job_id") != pipeline_job_id
+                or not segments or any(segment.segment_id is None for segment in segments)):
+            return skip_caption("unavailable")
+        try:
+            async with asyncio.timeout(SKIP_LOOKUP_SECONDS):
+                replies = await asyncio.gather(*(
+                    self.client.call("get_segment_evidence",
+                                     {"job_id": pipeline_job_id, "segment_id": segment.segment_id},
+                                     timeout=SKIP_LOOKUP_SECONDS)
+                    for segment in segments), return_exceptions=True)
+        except TimeoutError:
+            replies = [TimeoutError()]
+        explained = []
+        for segment, reply in zip(segments, replies):
+            if isinstance(reply, BaseException):
+                logger.info("Skip caption of job %s unavailable (%s)", job["id"], type(reply).__name__)
+                return skip_caption("unavailable")
+            expected = (segment.segment_id, (*ms_span(segment.start, segment.end), segment.risk))
+            if not isinstance(reply, dict) or engine_segment(reply, job["model_id"]) != expected:
+                return skip_caption("unavailable")
+            saved = saved_subtitle(reply)
+            if saved is None:
+                return skip_caption("unavailable")
+            explained.append(saved)
+        # Like the pipeline's own warning line: describe the scene from a segment with enough information; only
+        # when every segment lacks it, show the pipeline's low-information line (spec 04, 08 §1).
+        informed = [item for item in explained if not item["low_info"]]
+        scene = join_lines([item["scene"] for item in informed], 2, " / ") if informed else explained[0]["scene"]
+        reasons = list(dict.fromkeys(item["reason"] for item in explained))
+        return skip_caption("ready", scene, " ".join(reasons) if len(reasons) <= 2 else "", not informed)
 
     def shared(self, job_id, pipeline_job_id):
         """Pipeline jobs are cached by content, so two web jobs can follow the same one."""

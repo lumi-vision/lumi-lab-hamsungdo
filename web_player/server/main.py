@@ -2,7 +2,6 @@ import asyncio
 import base64
 import hashlib
 import hmac
-import json
 import logging
 import mimetypes
 import os
@@ -17,7 +16,6 @@ from tempfile import mkdtemp
 from time import monotonic
 from urllib.parse import urlparse
 
-import httpx
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
@@ -52,8 +50,6 @@ def create_app(data_dir=None):
     pipelines = PipelineLink(store)  # V2.5 M3: explanation pipeline over MCP, never fails a web job
     queue = asyncio.Queue()
     active = {}
-    scene_model = skip_captions.LocalSceneModel()
-    scene_slot = asyncio.Semaphore(1)
 
     def signature(collection, item_id, expires):
         return hmac.new(signing_key, f"{collection}:{item_id}:{expires}".encode(), hashlib.sha256).hexdigest()
@@ -63,86 +59,6 @@ def create_app(data_dir=None):
         base = os.getenv("LUMI_PUBLIC_URL", f"http://127.0.0.1:{port}").rstrip("/")
         expires = int(time.time()) + int(os.getenv("LUMI_JOB_TIMEOUT", "1800")) + 600
         return f"{base}/worker-media/{collection}/{item_id}?expires={expires}&sig={signature(collection, item_id, expires)}"
-
-    async def describe_scene(directory, source, view, start, end, *, sample=None):
-        key = hashlib.sha256(f"{skip_captions.SCENE_FORMAT_VERSION}:{source.name}:{view}:{start!r}:{end!r}".encode()).hexdigest()
-        cache = directory / f"skip-scene-{key}.txt"
-        try:
-            async with scene_slot:
-                if cache.is_file():
-                    return cache.read_text(encoding="utf-8")
-                async with asyncio.timeout(25):
-                    scene = await scene_model.describe(source, *(sample or (start, end)))
-                if scene and directory.is_dir():
-                    cache.write_text(scene, encoding="utf-8")
-                return scene
-        except (TimeoutError, OSError, RuntimeError, ValueError, KeyError, TypeError, IndexError,
-                ImportError, httpx.HTTPError) as exc:
-            logger.info("Skip scene caption unavailable (%s)", type(exc).__name__)
-            return ""
-
-    async def prepare_original(analysis, directory, source):
-        preview = directory / "original-intervals.json"
-        while not analysis.done():
-            try:
-                segments = json.loads(preview.read_text(encoding="utf-8"))
-                if isinstance(segments, list):
-                    break
-            except (OSError, ValueError):
-                pass
-            await asyncio.wait({analysis}, timeout=.25)
-        else:
-            segments = (await asyncio.shield(analysis)).get("danger_segments")
-        if segments is None:
-            return None
-        return await skip_captions.annotate_segments(
-            segments, lambda start, end: describe_scene(directory, source, "original", start, end),
-        )
-
-    async def prepare_result(result, directory, source, prepared_original=None):
-        result = dict(result)
-        original = result.get("danger_segments")
-        processed = result.get("processed_danger_segments")
-        if isinstance(original, list):
-            if prepared_original is None:
-                result["danger_segments"] = await skip_captions.annotate_segments(
-                    original, lambda start, end: describe_scene(directory, source, "original", start, end),
-                )
-            else:
-                scenes = {
-                    (segment["start"], segment["end"], segment["risk"]): segment["scene"]
-                    for segment in prepared_original if segment.get("scene")
-                }
-                result["danger_segments"] = [
-                    {**segment, "scene": segment.get("scene") or scenes.get(
-                        (segment["start"], segment["end"], segment["risk"]), "",
-                    )}
-                    for segment in original
-                ]
-        if isinstance(processed, list):
-            target = directory / "processed.mp4" if result["kind"] == "video" else source
-            result["processed_danger_segments"] = await skip_captions.annotate_segments(
-                processed, lambda start, end: describe_scene(directory, target, "result", start, end),
-            )
-        result["scene_captions_version"] = skip_captions.SCENE_FORMAT_VERSION
-        return result
-
-    async def backfill_scenes():
-        if not scene_model.paths():
-            return
-        for job in store.all("jobs"):
-            result = job.get("result") or {}
-            if (job["kind"] != "analysis" or job["status"] != "completed"
-                    or result.get("scene_captions_version") == skip_captions.SCENE_FORMAT_VERSION
-                    or not (result.get("danger_segments") or result.get("processed_danger_segments"))):
-                continue
-            video = store.get("videos", job["video_id"])
-            directory = data / "results" / job["id"]
-            if not video or not directory.is_dir():
-                continue
-            prepared = await prepare_result(result, directory, asset_path("videos", video))
-            if store.get("jobs", job["id"]):
-                store.patch("jobs", job["id"], preserve_order=True, result=prepared)
 
     async def execute(job):
         job_id = job["id"]
@@ -179,13 +95,11 @@ def create_app(data_dir=None):
 
         out = data / "results" / job_id
         out.mkdir(exist_ok=True)
-        caption_task = None
         try:
             async with asyncio.timeout(float(os.getenv("LUMI_JOB_TIMEOUT", "1800"))):
                 if job["kind"] == "analysis":
                     model = analysis_model(job["model_id"])
                     source = asset_path("videos", get_item("videos", job["video_id"]))
-                    captions_enabled = bool(scene_model.paths())
                     if local_lumi:
                         analysis = asyncio.create_task(
                             b2_runtime.infer(
@@ -193,9 +107,8 @@ def create_app(data_dir=None):
                                 analysis_mode=analysis_mode, hazard_types=hazard_types, on_progress=update_progress,
                             )
                         )
+                        # Skip captions come from the explanation pipeline (M4); nothing describes frames here.
                         pipelines.begin(job, analysis, out, source)
-                        if captions_enabled:
-                            caption_task = asyncio.create_task(prepare_original(analysis, out, source))
                         result = await analysis
                     else:
                         payload = {"source_url": source_url("videos", job["video_id"]), "weights_url": None if model.get("builtin") else source_url("models", model["id"]), "model_id": model["id"], "format": model["format"], "input_range": model["input_range"], "job_id": job_id}
@@ -213,14 +126,6 @@ def create_app(data_dir=None):
                     vtt = await integrations.subtitles({"source_url": source_url("videos", job["video_id"]), "language": job["language"]})
                     (out / "subtitles.vtt").write_text(vtt, encoding="utf-8", newline="\n")
                     result = {"kind": "subtitles", "url": f"/api/results/{job_id}/subtitles.vtt"}
-            if job["kind"] == "analysis" and captions_enabled:
-                if (caption_task and not caption_task.done()) or (
-                    not caption_task and result.get("danger_segments")
-                ) or result.get("processed_danger_segments"):
-                    store.patch("jobs", job_id, preserve_order=True, progress=98,
-                                estimated_finish_at=None, stage="위험 구간 자막 저장 중")
-                original = await caption_task if caption_task else None
-                result = await prepare_result(result, out, source, original)
             stage = "완료"
             if analysis_mode == "detect":
                 stage = f'원본 검사 완료 · 위험 구간 {len(result.get("danger_segments", []))}개'
@@ -229,6 +134,8 @@ def create_app(data_dir=None):
                 stage = f'완료 · 미검출 후보 {len(choices)}개' if choices else "완료 · 미검출 후보 없음"
             if hazard_types:
                 stage += f" · 선택 {len(hazard_types)}유형"
+            # No await between these two: a pipeline that finished first is attached exactly once.
+            result = pipelines.explain_result(job_id, result, out)
             store.patch("jobs", job_id, status="completed", progress=100, stage=stage, result=result,
                         estimated_finish_at=None, updated_at=now())
         except asyncio.CancelledError:
@@ -246,12 +153,6 @@ def create_app(data_dir=None):
                 error = "처리 서버에 연결할 수 없거나 결과 형식이 올바르지 않습니다."
             store.patch("jobs", job_id, status="failed", stage="처리 실패", error=error,
                         estimated_finish_at=None, updated_at=now())
-        finally:
-            if caption_task:
-                if not caption_task.done():
-                    caption_task.cancel()
-                await asyncio.gather(caption_task, return_exceptions=True)
-            (out / "original-intervals.json").unlink(missing_ok=True)
 
     async def worker():
         while True:
@@ -283,13 +184,10 @@ def create_app(data_dir=None):
                             estimated_finish_at=None, updated_at=now())
         pipelines.recover(data / "results")
         task = asyncio.create_task(worker())
-        backfill = asyncio.create_task(backfill_scenes())
         yield
         await pipelines.close()
         task.cancel()
-        backfill.cancel()
-        await asyncio.gather(task, backfill, *active.values(), return_exceptions=True)
-        await scene_model.close()
+        await asyncio.gather(task, *active.values(), return_exceptions=True)
         store.close()
 
     app = FastAPI(title="LUMI", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -367,7 +265,7 @@ def create_app(data_dir=None):
 
     @app.get("/api/config")
     async def config():
-        return {"inference_configured": bool(os.getenv("COLAB_API_URL") or b2_runtime.local_python()), "subtitles_configured": bool(os.getenv("SUBTITLE_HANDLER") or os.getenv("SUBTITLE_MCP_URL")), "subtitle_language": "und" if os.getenv("SUBTITLE_HANDLER") == "subtitle_mcp.lecture_stt:transcribe" and not os.getenv("SUBTITLE_MCP_URL") else "ko", "scene_captions_configured": scene_model.paths() is not None, "hazard_chat_configured": True, "lumi_analysis_modes": True, "lumi_hazard_types": B2_HAZARD_TYPES, "video_limit_mb": int(os.getenv("LUMI_VIDEO_LIMIT_MB", "300")), "model_limit_mb": int(os.getenv("LUMI_MODEL_LIMIT_MB", "1024"))}
+        return {"inference_configured": bool(os.getenv("COLAB_API_URL") or b2_runtime.local_python()), "subtitles_configured": bool(os.getenv("SUBTITLE_HANDLER") or os.getenv("SUBTITLE_MCP_URL")), "subtitle_language": "und" if os.getenv("SUBTITLE_HANDLER") == "subtitle_mcp.lecture_stt:transcribe" and not os.getenv("SUBTITLE_MCP_URL") else "ko", "hazard_chat_configured": True, "lumi_analysis_modes": True, "lumi_hazard_types": B2_HAZARD_TYPES, "video_limit_mb": int(os.getenv("LUMI_VIDEO_LIMIT_MB", "300")), "model_limit_mb": int(os.getenv("LUMI_MODEL_LIMIT_MB", "1024"))}
 
     chat_slots = asyncio.Semaphore(2)
 
@@ -563,27 +461,8 @@ def create_app(data_dir=None):
         if match is None:
             raise HTTPException(404, "선택한 재생 화면의 위험 구간을 찾을 수 없습니다.")
         original, segments = match
-        saved = list(dict.fromkeys(segment.scene for segment in segments if segment.scene))
-        fallback = " / ".join(saved[:2])
-        if all(segment.scene for segment in segments):
-            return {"scene": fallback}
-
-        directory = data / "results" / job_id
-        if original or result["kind"] == "regions":
-            source = asset_path("videos", get_item("videos", job["video_id"]))
-        else:
-            choices = result.get("verified_strengths") or []
-            name = "processed.mp4"
-            if choices:
-                if selection.strength >= len(choices):
-                    raise HTTPException(404, "선택한 보정본을 찾을 수 없습니다.")
-                name = choices[selection.strength]["url"].rsplit("/", 1)[-1]
-            source = directory / name
-        scene = await describe_scene(
-            directory, source, selection.view, selection.start, selection.end,
-            sample=(min(segment.start for segment in segments), max(segment.end for segment in segments)),
-        )
-        return {"scene": scene or fallback}
+        # Only the pipeline's saved subtitle (MCP get_segment_evidence); no description is made here (W03).
+        return await pipelines.describe_skip(job, original, segments)
 
     @app.get("/api/results/{job_id}/{filename}")
     async def result_file(job_id: str, filename: str):
