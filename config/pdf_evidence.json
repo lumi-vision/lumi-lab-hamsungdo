@@ -177,6 +177,64 @@
           "In the UK"
         ]
       ]
+    },
+    {
+      "id": "FLA",
+      "title": "Binnie et al. (2002) · Characterising the flashing television images that precipitate seizures",
+      "filename": "Binnie-2002.pdf",
+      "url": "https://doi.org/10.5594/J15330",
+      "sha256": "4d6202d3fc482cb2993e0861d5e860d2695b0189adaf9711595761529f8d5602",
+      "passages": [
+        [
+          6,
+          "표기 없음",
+          "Statistics of broadcast images",
+          [
+            "FLA-2"
+          ],
+          "Various sequences of broadcast programme material",
+          "levels. Similar"
+        ],
+        [
+          7,
+          "표기 없음",
+          "Statistics of broadcast images · Table 2",
+          [
+            "FLA-2"
+          ],
+          "The analysis technique employed is not foolproof",
+          "SELECTION OF PARAMETERS FOR GUIDANCE NOTE"
+        ]
+      ]
+    },
+    {
+      "id": "HAR",
+      "title": "Harding & Harding (2010) · Photosensitive epilepsy and image safety",
+      "filename": "Harding-2010.pdf",
+      "url": "https://doi.org/10.1016/j.apergo.2008.08.005",
+      "sha256": "a0cc6a5d317f088b6a4cde3a485b3a28a2438a2c99a8a1b72da03df6a40448c2",
+      "passages": [
+        [
+          2,
+          "505",
+          "§4.2 Pattern stimuli",
+          [
+            "HAR-2"
+          ],
+          "With square wave patterns consisting of light and dark bars",
+          "5. Relation of stimuli"
+        ],
+        [
+          4,
+          "507",
+          "Fig. 3",
+          [
+            "HAR-2"
+          ],
+          "Fig. 3. It can be seen that peak sensitivity",
+          "G.F.A. Harding, P.F. Harding / Applied Ergonomics 41 (2010) 504–508 507"
+        ]
+      ]
     }
   ],
   "passage_metadata": {
