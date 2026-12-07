@@ -25,6 +25,7 @@ from server import b2_runtime, integrations, skip_captions
 from server.contracts import B2_HAZARD_TYPES, B2_MODELS, HAZARD_TYPES, JobRequest, ROI_ID, ROI_MODEL
 from server.db import Store, now
 from server.hazard_chat import HazardQuestion, playback_event
+from server.job_progress import job_phases
 from server.pipeline_adapter import PipelineLink, correction_record
 from server.subtitles import normalize
 
@@ -230,6 +231,11 @@ def create_app(data_dir=None):
             response.headers["Cache-Control"] = "no-store"
         return response
 
+    def public_job(job):
+        """A job as the API sends it: the stored record plus its progress tracks (M6, `job_progress`)."""
+        expected = pipelines.applies(job) and bool(b2_runtime.local_python())
+        return {**job, "phases": job_phases(job, expected)}
+
     def get_item(collection, item_id):
         item = store.get(collection, item_id)
         if not item:
@@ -402,11 +408,11 @@ def create_app(data_dir=None):
         out = data / "results" / job_id
         out.mkdir()
         (out / "subtitles.vtt").write_text(vtt, encoding="utf-8", newline="\n")
-        return store.put("jobs", {"id": job_id, "video_id": video_id, "model_id": None, "kind": "subtitles", "status": "completed", "stage": "완료", "created_at": now(), "result": {"kind": "subtitles", "url": f"/api/results/{job_id}/subtitles.vtt"}})
+        return public_job(store.put("jobs", {"id": job_id, "video_id": video_id, "model_id": None, "kind": "subtitles", "status": "completed", "stage": "완료", "created_at": now(), "result": {"kind": "subtitles", "url": f"/api/results/{job_id}/subtitles.vtt"}}))
 
     @app.get("/api/jobs")
     async def jobs(video_id: str | None = None):
-        return [job for job in store.all("jobs") if video_id is None or job["video_id"] == video_id]
+        return [public_job(job) for job in store.all("jobs") if video_id is None or job["video_id"] == video_id]
 
     @app.post("/api/jobs", status_code=202)
     async def create_job(body: JobRequest):
@@ -439,7 +445,7 @@ def create_app(data_dir=None):
                     and existing["model_id"] == body.model_id and existing["kind"] == body.kind
                     and existing.get("analysis_mode", "verify") == body.analysis_mode
                     and existing.get("hazard_types") == hazard_types):
-                return existing
+                return public_job(existing)
         if sum(j["status"] in ("queued", "running") for j in store.all("jobs")) >= 20:
             raise HTTPException(429, "처리 대기 중인 작업이 많습니다. 잠시 후 다시 시도해 주세요.")
         exclude = {"hazard_types"} if body.kind == "analysis" else {"analysis_mode", "hazard_types"}
@@ -448,7 +454,7 @@ def create_app(data_dir=None):
             fields["hazard_types"] = hazard_types
         job = store.put("jobs", {"id": uuid.uuid4().hex, **fields, "status": "queued", "progress": 0, "stage": "대기 중", "created_at": now()})
         await queue.put(job["id"])
-        return job
+        return public_job(job)
 
     @app.post("/api/jobs/{job_id}/cancel")
     async def cancel(job_id: str):
@@ -457,7 +463,7 @@ def create_app(data_dir=None):
             store.patch("jobs", job_id, status="cancelled", stage="취소됨", estimated_finish_at=None, updated_at=now())
             if job_id in active:
                 active[job_id].cancel()
-        return store.get("jobs", job_id)
+        return public_job(store.get("jobs", job_id))
 
     @app.post("/api/jobs/{job_id}/skip-scene")
     async def skip_scene(job_id: str, selection: skip_captions.SkipSceneRequest):

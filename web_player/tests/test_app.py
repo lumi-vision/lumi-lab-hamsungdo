@@ -407,10 +407,11 @@ def test_frontend_loads_without_embedded_fake_data(client):
     response = client.get("/")
     assert response.status_code == 200
     assert "model-dialog" in response.text
-    for script in ("danger-skip.js", "engine-label.js", "app.js"):
+    for script in ("danger-skip.js", "engine-label.js", "job-progress.js", "app.js"):
         assert f'<script defer src="/assets/{script}"></script>' in response.text
         assert client.get(f"/assets/{script}").status_code == 200
     assert response.text.index("engine-label.js") < response.text.index("app.js")
+    assert response.text.index("job-progress.js") < response.text.index("app.js")
     assert client.get("/assets/styles.css").status_code == 200
     models = client.get("/api/models").json()
     assert [(model["name"], model["runnable"]) for model in models] == [("루미 1.0", False), ("루미 1.1", False)]

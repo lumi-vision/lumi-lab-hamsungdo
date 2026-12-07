@@ -262,6 +262,36 @@ M3에서 `detections`로 옮길 때는 판정 열을 뺀다. 이런 열은 1.0�
 - `correction`: 원본만 검사 → `not_requested`, 진행 중 → `running`, 통과 후보 있음 → `completed`(파일 이름·보정 종류·구간 `verified`), 없음 → `no_verified_candidate`(구간 모두 `failed`), 실패·취소·재시작 → `failed`/`cancelled`. 파이프라인이 먼저 끝나든 나중에 끝나든 같은 기록이 된다. 보정본에 같은 유형이 겹치면 그 구간은 `failed`이고, 다른 유형이나 끝에 닿기만 한 구간은 영향이 없다. 맞지 않는 기록(다른 엔진 이름, 실행 중인데 통과 후보, V2.3 상태 값 등)은 계약이 거부한다.
 - 버전 분리: 같은 영상의 1.0·1.1 작업은 각자의 파이프라인 작업만 읽는다(M4 테스트 그대로 통과).
 
+### M6: 보정·장면 설명 진행률 따로 표시
+
+명세 07 §2 M6(04 §2.2, W04). 프론트엔드 개발자가 UI를 개편 중이라 진행률은 서버 API에 넣고 화면에는 최소한만 붙였다. 화면 연동 안내는 `docs/frontend_integration.md`(새 문서)에 있다.
+
+| 파일 | 변경 | 이유 |
+| --- | --- | --- |
+| `server/job_progress.py` (새 파일) | `job_phases`: 루미 실행(`lumi`)과 장면 설명(`explanation`)의 상태·진행률·단계, 그리고 `playable` | 두 진행률을 따로, 저장 없이 작업 기록에서 계산 |
+| `server/main.py` | 작업을 돌려주는 모든 API(`GET /api/jobs`, `POST /api/jobs`, 취소, 자막 가져오기)가 `phases`를 붙인 작업을 돌려준다(`public_job`) | |
+| `web/job-progress.js` (새 파일) | 진행 줄 문구(`jobProgressSummary`), 툴팁(`jobProgressTitle`), 새로 고침 조건(`jobIsActive`) | 화면 규칙을 DOM과 분리 |
+| `web/app.js` | 작업 목록에 진행 줄 하나 추가, 설명이 진행 중이면 계속 새로 고침 | 최소 연결 |
+| `web/index.html`, `tools/build_preview.py`, `LUMI-preview.html` | `job-progress.js` 추가, 미리보기 다시 생성 | |
+| `docs/frontend_integration.md` (새 문서) | 원본 대비 화면 코드 변경, 화면이 쓰는 API 필드(건너뛰기 자막, 엔진 표시, `pipeline_status`, 두 진행률, `correction`)와 문구 예 | UI 개편 대비 |
+| 테스트 | `tests/test_job_progress.py`(새), `tests/test_job_progress.cjs`(새), `tests/test_app.py`(스크립트) | 아래 "확인한 것" |
+
+**정한 부분**
+1. **`phases`는 저장하지 않고 응답할 때 계산한다.** 원래 값(`status`·`progress`·`stage`, `pipeline_*`)이 이미 작업 기록에 있으므로, 둘이 어긋날 일이 없게 했다.
+2. **`playable`은 루미 실행이 끝나 결과가 있을 때다.** 보정본이 나오는 시점이 곧 루미 작업 완료이기 때문이다. 통과 후보가 없거나 원본만 검사한 작업도 원본 + 건너뛰기로 재생할 수 있으므로 `true`다.
+3. **원본만 검사한 작업은 `lumi.mode: detect`로 구분한다.** 화면은 `원본 검사 30%`로 보이고 "보정"이라는 말을 쓰지 않는다. 진행률은 작업 자체의 진행률이라 지우지 않았다.
+4. **장면 설명이 없는 경우를 하나의 문구로 묶는다.** 실패, 취소, MCP 꺼짐(연결 실패), 파이프라인 미연결(`off`)은 모두 `장면 설명 없음`이다. 사유는 툴팁에만 넣는다(작업 실패가 아니므로).
+5. **대기 중인 작업의 설명은 실제로 시작될 때만 `waiting`이다.** 파이프라인이 연결돼 있고 로컬 루미 실행일 때만 그렇고, 아니면 처음부터 `off`다.
+6. **알 수 없는 단계 코드는 보이지 않는다.** 파이프라인 단계는 `queued`·`probe`·`detecting`·`scenes`·`evidence`·`agent`·`warning`만 그대로 넘기고, 화면이 한글로 바꾼다.
+
+**확인한 것**
+- W04 설명이 먼저 끝남: 보정은 `running 50%`이고 설명은 `completed`이며 `playable`은 `false`다. 루미가 끝나면 `true`가 된다.
+- W04 보정이 먼저 끝남: 설명이 `running 50%`여도 `playable`은 `true`이고, 보정본 파일이 제공되며, `skip-scene`은 `preparing`이다. 설명이 끝나면 `ready`가 된다.
+- 설명 실패, 시작부터 MCP 꺼짐, 진행 중 MCP 꺼짐: 설명은 `failed`(사유 포함)가 되지만 보정은 계속 자기 진행률(`50%`, 단계)을 보고한다. 작업은 완료되고, 재생 가능하며, 보정본이 제공되고, `correction`은 `completed`, 원본 구간은 그대로, `skip-scene`은 위험 유형만 보인다.
+- 원본만 검사 + 파이프라인 미연결: `mode: detect`, 설명 `off`, `correction`은 `not_requested`. 취소 응답에도 `phases`가 있다.
+- 자막 작업·실험 모델은 `phases`가 `null`이다.
+- 화면(Node): `보정 70% · 장면 설명 40%`, `재생 가능 · 장면 설명 40%`, 설명이 없으면 `장면 설명 없음`, 원본만 검사하면 "보정"이라는 말이 없다. 설명이 진행 중인 완료 작업은 계속 새로 고친다. 실패·취소 작업과 `phases`가 없는 작업에는 진행 줄이 없다.
+
 ## 테스트 실행
 
 웹플레이어 의존성(`mcp==1.30.0`, `fastapi` 등)이 루트(`mcp==2.3.0`)와 달라서 전용 가상환경을 쓴다. `.venv/`는 `web_player/.gitignore`에 들어 있다.
@@ -274,6 +304,7 @@ python -m venv .venv
 node tests\test_local_preview.cjs
 node tests\test_danger_skip.cjs
 node tests\test_engine_label.cjs
+node tests\test_job_progress.cjs
 ```
 
 실제 루미 엔진 테스트(`tests/test_measurements.py`의 `test_real_engines_*`)는 `LUMI_B2_PYTHON`에 torch·OpenCV·pandas가 있는 Python을 지정했을 때만 돈다. 합성 영상으로 다음을 실행한다.

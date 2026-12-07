@@ -474,6 +474,12 @@ function renderJobs() {
     const title = jobTitle(job, state.models.find(item => item.id === job.model_id));
     const info = el("div", "job-info");
     info.append(el("strong", "", title), el("small", "", job.stage));
+    const phases = jobProgressSummary(job);  // job-progress.js: "보정 70% · 장면 설명 40%"
+    if (phases) {
+      const line = el("small", "job-phases", phases);
+      line.title = jobProgressTitle(job);
+      info.append(line);
+    }
     const gauge = jobProgress(job, title, renderedAt);
     if (gauge) info.append(gauge);
     row.append(symbol, info);
@@ -525,7 +531,7 @@ async function refreshJobs(openingModel = null){if(!state.current)return;const i
       renderModels();
     }
   }
-  renderJobs();updateControls();if(state.view!=="original")switchView(canShowResult(chosenResult())?state.view:"original");if(jobs.some(j=>["queued","running"].includes(j.status))&&!state.polling){state.polling=true;setTimeout(async()=>{state.polling=false;await refreshJobs();},1500);}}catch(e){toast(e.message,true);}}
+  renderJobs();updateControls();if(state.view!=="original")switchView(canShowResult(chosenResult())?state.view:"original");if(jobs.some(jobIsActive)&&!state.polling){state.polling=true;setTimeout(async()=>{state.polling=false;await refreshJobs();},1500);}}catch(e){toast(e.message,true);}}
 async function startAnalysis() {
   if (!state.current || $("analyze").disabled) return;
   const body = {video_id: state.current.id, model_id: state.modelId, kind: "analysis", analysis_mode: analysisMode()};

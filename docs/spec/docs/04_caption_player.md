@@ -36,7 +36,7 @@
 
 `#skip-caption` 표시 순서: `scene_line` → `reason_line`. `reason_line`이 없으면 현행처럼 위험 유형을 쓴다. 실제로 건너뛰기 버튼을 눌렀을 때만 "건너뛰었어요"가 들어간 문장을 보여준다(보정본을 그대로 재생한 경우 제외).
 
-### 2.2 진행 단계 [미구현]
+### 2.2 진행 단계 [현행, M6]
 
 웹 작업 목록에 파이프라인 단계를 이어서 표시한다.
 
@@ -46,6 +46,14 @@
 | 장면 설명 준비 (근거 수집·자막) | `get_pipeline_status(job_id)`의 `stage`·`progress` |
 
 보정과 설명이 병렬이므로 두 진행률을 따로 보여준다(예: `보정 70% · 장면 설명 40%`). 설명이 끝나지 않아도 보정본이 준비되면 작업을 "재생 가능"으로 표시한다.
+
+구현(M6):
+
+- 서버: 작업 API 응답(`GET /api/jobs`, `POST /api/jobs`, 취소)에 `phases{playable, lumi{mode, state, percent, stage}, explanation{state, percent, stage, error}}`를 붙인다(`web_player/server/job_progress.py`, 저장하지 않고 매번 계산). 루미 1.0·1.1 분석 작업에만 있고 자막 작업·실험 모델은 `null`이다.
+  - `lumi`: 루미 실행(원본 검사 + 감광 후보 재검사). 값은 현행 `job.progress`·`job.stage` 그대로. `mode: detect`(원본만 검사)는 보정 진행률이 아니다.
+  - `explanation`: M3 어댑터가 따라가는 `get_pipeline_status`의 `stage`·`progress`. 실패·취소·미연결(`off`)이어도 `lumi`와 `playable`은 바뀌지 않는다.
+  - `playable`: 루미 실행이 끝나 결과가 있으면 `true`(설명 상태와 무관).
+- 화면: `web/job-progress.js`가 문구를 만든다. 진행 중 `보정 70% · 장면 설명 40%`, 끝나면 `재생 가능 · 장면 설명 40%`, 설명이 없으면 `장면 설명 없음`. 원본만 검사한 작업은 `원본 검사 30%`로 보이고 "보정"이 나오지 않는다. 설명이 진행 중이면 작업이 완료돼도 목록을 계속 새로 고친다. 화면 연동은 `web_player/docs/frontend_integration.md`.
 
 ### 2.3 엔진 버전 표시 [현행, M5]
 
