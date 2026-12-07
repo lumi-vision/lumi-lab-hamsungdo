@@ -1,7 +1,7 @@
 """Gemini 장면 설명 백엔드.
 
 기존 GeminiCaptioner를 재사용한다: 키·모델 검증과 앞뒤 장면의 한 줄(30자) 캡션.
-여러 키프레임을 한 번에 보내는 장면 설명과 자막 문장(scene_line·warning_line) 요청만
+여러 키프레임을 한 번에 보내는 장면 설명과 자막 문장(scene_line) 요청만
 같은 REST 계약·오류 처리 방식으로 따로 만든다.
 - 외부로는 선택된 JPEG와 맥락 텍스트만 보낸다. 자동 재시도·유료 대체·모델 전환을 하지 않는다.
 - before_request(예: 기존 서비스의 일일 요청 한도 차감)를 요청마다 먼저 호출한다.
@@ -24,9 +24,7 @@ from .base import SCENE_SYSTEM_PROMPT, SUBTITLE_SYSTEM_PROMPT, SceneOutput, Subt
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 RESPONSE_SCHEMA = {"type": "OBJECT", "properties": {"text": {"type": "STRING"}, "low_info": {"type": "BOOLEAN"}},
                    "required": ["text", "low_info"]}
-SUBTITLE_SCHEMA = {"type": "OBJECT",
-                   "properties": {"scene_line": {"type": "STRING"}, "warning_line": {"type": "STRING"}},
-                   "required": ["scene_line", "warning_line"]}
+SUBTITLE_SCHEMA = {"type": "OBJECT", "properties": {"scene_line": {"type": "STRING"}}, "required": ["scene_line"]}
 
 
 class GeminiSceneDescriber:

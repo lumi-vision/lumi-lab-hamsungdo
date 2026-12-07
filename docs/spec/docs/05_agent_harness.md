@@ -40,6 +40,7 @@
 - `NEAR_CRITERIA`는 판정 쪽 경계라서 "해결" 개념이 없다. 부족한 근거만 채우고, 자막은 기준에 가깝다는 사실을 밝힌다.
 - 정보가 부족한 채로 예산을 다 쓰면(`exhausted: true`) 정보 부족 자막으로 마무리한다.
 - 성공한 도구가 하나도 없으면 자막을 다시 쓰지 않는다(`subtitle.source`가 `pipeline`으로 남음). 자막 생성이 실패해도 파이프라인 자막을 그대로 둔다.
+- 에이전트가 다시 쓰는 것은 건너뛰기 자막(`scene_line`, 정보 부족 여부)뿐이다. 경고 자막 `warning_line`은 위험 유형 템플릿이라([04 §3](04_caption_player.md)) 보강 전후가 같고, 보강으로 얻은 장면 설명도 경고에는 들어가지 않는다.
 - 에이전트는 파이프라인 근거를 덮어쓰지 않는다. 비어 있던 `measurement`·`gradcam`만 채우고, 보강 장면 설명·맥락·대사는 `AgentRun`에 따로 둔다.
 
 기록(`AgentRun`): `actions[]`(사유, 도구, `ok/failed/skipped`, 요약), `tool_calls`, `budget`, `exhausted`, `resolved`, `scene`, `adjacent`, `transcript`, `pipeline_subtitle`(보강 전 자막), `error`.

@@ -9,7 +9,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest
 from PySide6.QtWidgets import QApplication
 
-from lumi_pipeline.subtitles import MISSING_WARNING
+from lumi_pipeline.subtitles import MISSING_SCENE_LINE
 from player.mcp_client import MCPClient, MCPToolError
 from player.skip_subtitles import MISSING_LINE, SkipTimeline, parse_pipeline_result
 from player.ui import NetworkWorker, PlayerWindow
@@ -60,7 +60,7 @@ def window(app):
 
 
 def test_missing_line_matches_pipeline_wording():
-    assert MISSING_LINE == MISSING_WARNING
+    assert MISSING_LINE == MISSING_SCENE_LINE
 
 
 def test_timeline_shows_server_lines_in_half_open_intervals():

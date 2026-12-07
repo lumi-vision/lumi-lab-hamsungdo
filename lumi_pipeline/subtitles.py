@@ -1,9 +1,11 @@
 """자막 생성: 기존 경고 자막 + 새 건너뛰기 자막.
 
-- 경고 자막: 기존 contracts.build_cues 그대로(위험 3초 전 예고, 설명 30자 이하). 설명은 구간 자막의 warning_line.
+- 경고 자막: 기존 contracts.build_cues 그대로(위험 3초 전 예고, 설명 30자 이하). 설명은 warning_line.
+  - warning_line은 위험 유형만으로 만드는 템플릿(WARNING_TEMPLATES)이다. 위험보다 먼저 나오므로
+    장면 내용(VLM 설명·LLM 문장·앞뒤 장면)을 넣지 않는다. 넣으면 건너뛸 장면을 미리 알려 주게 된다.
 - 건너뛰기 자막 = scene_line(무슨 일이 있었는지) + reason_line(왜 건너뛰었는지 한 줄).
   - reason_line은 템플릿. 정적 패턴 측정값이 있으면 면적을 쉬운 말(subtitles.area_phrases)로 바꾼다.
-  - scene_line·warning_line은 LLM 1회(장면 설명·앞뒤 장면 캡션·있으면 대사, 이미지 없음).
+  - scene_line은 LLM 1회(장면 설명·앞뒤 장면 캡션·있으면 대사, 이미지 없음).
   - 근거가 부족하거나 VLM이 정보 부족이면(게이트의 VLM_LOW_INFO 조건) LLM을 부르지 않고
     "내용을 확인하기 어려운 구간"이라고 안내한다. 지어내지 않는다.
 - 길이 제한과 금지 표현은 pipeline.yaml에서 읽는다. LLM 문장이 규칙을 어기면 고치거나 바꿔 넣지 않고 실패로 올린다.
@@ -17,11 +19,13 @@ from collections import defaultdict
 from collections.abc import Sequence
 from typing import Any
 
-from server.hazard_subtitles.contracts import DescribedHazard, SubtitleResult, build_cues, clean_description
+from server.hazard_subtitles.contracts import (
+    HAZARD_LABELS, DescribedHazard, SubtitleResult, build_cues, clean_description,
+)
 from shared.schemas import MediaMetadata
 
 from .config import PipelineConfig, SubtitlesConfig
-from .contracts import HAZARD_TYPES, DetectedSegment, SegmentEvidence, SegmentRecord, SkipSubtitle, SubtitleSource
+from .contracts import DetectedSegment, SegmentEvidence, SegmentRecord, SkipSubtitle, SubtitleSource
 from .detectors.merge import to_hazards
 from .gate import is_low_info, is_saturated
 from .vlm.base import SUBTITLE_PROMPT_VERSION, SceneDescriber, VlmError
@@ -42,9 +46,23 @@ PATTERN_AREA_TEMPLATE = "{area} 반복 무늬가 있어 건너뛰었어요."
 CORRECTED_NOTE = "보정된 버전이 있어요."
 LOW_INFO_SCENE = "장면 내용을 확인하기 어려운 구간이에요."
 LOW_INFO_SATURATED_SCENE = "화면 전체가 섬광으로 덮여 내용을 확인하기 어려운 구간이에요."
-LOW_INFO_WARNING = "내용을 확인하기 어려운 장면"
-# 구간 자막 생성에 실패해 경고 설명이 없을 때. 경고 자체는 유지하고(안전 쪽 기본값), 실패를 숨기지 않고 그대로 알린다.
-MISSING_WARNING = "장면 설명을 만들지 못했어요"
+# 구간 자막 생성에 실패해 건너뛰기 자막(scene_line)이 없을 때. 실패를 숨기지 않고 그대로 알린다.
+MISSING_SCENE_LINE = "장면 설명을 만들지 못했어요"
+# 경고 자막 설명(warning_line). 위험 유형만으로 만들고 장면 내용은 넣지 않는다(미리 알려 주지 않기).
+# 예고("3초 뒤")와 진행 중("현재") 모두에 붙으므로 시점 표현("곧" 등)을 쓰지 않는다.
+WARNING_TEMPLATES = {
+    "휘도 플래시": "섬광이 빠르게 반복돼요",
+    "교집합": "섬광과 빠른 화면 변화가 겹쳐요",
+    "빠른 장면 전환": "화면이 짧은 간격으로 계속 바뀌어요",
+    "적색 플래시": "붉은 섬광이 빠르게 반복돼요",
+    "휘도 연장": "밝기 깜박임이 한동안 이어져요",
+    "적색 연장": "붉은빛 깜박임이 한동안 이어져요",
+    STATIC_PATTERN: "규칙적인 반복 무늬가 나와요",
+    "동적 공간 패턴": "움직이는 반복 무늬가 나와요",
+}
+# 유형 목록은 기준 목록(HAZARD_LABELS) 하나만 쓴다. 유형이 바뀌었는데 문구가 빠지면 조용히 넘어가지 않고 멈춘다.
+if set(WARNING_TEMPLATES) != set(HAZARD_LABELS) or set(REASON_TEMPLATES) != set(HAZARD_LABELS):
+    raise RuntimeError("경고·이유 자막 템플릿의 위험 유형이 HAZARD_LABELS와 다릅니다.")
 
 
 class SubtitleError(ValueError):
@@ -97,6 +115,14 @@ def reason_line(segment: DetectedSegment, evidence: SegmentEvidence, settings: S
     return check_line(text, settings.reason_line_max_chars, settings.banned_phrases, "reason_line")
 
 
+# --- warning_line (템플릿) ----------------------------------------------------------------------------------
+
+def warning_line(hazard_type: str, settings: SubtitlesConfig) -> str:
+    """경고 자막 설명. 위험 유형만 입력으로 받는다: 장면 설명·정보 부족 여부·LLM 문장과 무관하게 같다."""
+    return check_line(WARNING_TEMPLATES[hazard_type], settings.warning_max_chars, settings.banned_phrases,
+                      "warning_line")
+
+
 # --- 정보 부족 경로 -------------------------------------------------------------------------------------------
 
 def _caption(text: str) -> str:
@@ -138,8 +164,7 @@ def subtitle_context(evidence: SegmentEvidence, settings: SubtitlesConfig) -> di
         "previous_scenes": list(adjacent.prev) if adjacent else [],
         "next_scenes": list(adjacent.next) if adjacent else [],
         "transcript": evidence.transcript,
-        "limits": {"scene_line_max_chars": settings.scene_line_max_chars,
-                   "warning_line_max_chars": settings.warning_max_chars},
+        "limits": {"scene_line_max_chars": settings.scene_line_max_chars},
         "banned_phrases": list(settings.banned_phrases),
     }
 
@@ -150,25 +175,19 @@ async def generate_subtitle(segment: DetectedSegment, evidence: SegmentEvidence,
     """low_info=None이면 is_low_info 규칙으로 정한다. 에이전트는 보강 프레임으로 받은 설명이 충분할 때만 False를 준다."""
     settings = config.subtitles
     reason = reason_line(segment, evidence, settings, corrected_available=corrected_available)
+    warning = warning_line(segment.hazard_type, settings)
     if low_info is None:
         low_info = is_low_info(evidence, config.uncertainty_gate.VLM_LOW_INFO)
     if low_info:
-        return SkipSubtitle(
-            scene_line=low_info_scene_line(evidence, config), reason_line=reason,
-            warning_line=check_line(LOW_INFO_WARNING, settings.warning_max_chars, settings.banned_phrases,
-                                    "warning_line"),
-            source=source, low_info=True,
-        )
+        return SkipSubtitle(scene_line=low_info_scene_line(evidence, config), reason_line=reason,
+                            warning_line=warning, source=source, low_info=True)
     try:
         lines = await writer.write_lines(subtitle_context(evidence, settings))
     except VlmError as exc:
         raise SubtitleError(str(exc)) from exc
     return SkipSubtitle(
         scene_line=check_line(lines.scene_line, settings.scene_line_max_chars, settings.banned_phrases, "scene_line"),
-        reason_line=reason,
-        warning_line=check_line(lines.warning_line, settings.warning_max_chars, settings.banned_phrases,
-                                "warning_line"),
-        source=source, low_info=False,
+        reason_line=reason, warning_line=warning, source=source, low_info=False,
     )
 
 
@@ -184,11 +203,15 @@ def _measurements(record: SegmentRecord) -> list[dict]:
 
 def build_warning_result(media_id: str, metadata: MediaMetadata, model: str,
                          records: Sequence[SegmentRecord]) -> SubtitleResult:
-    """탐지된 모든 구간으로 기존 경고 자막을 만든다. 같은 시간대 구간은 기존처럼 한 경고로 묶는다."""
+    """탐지된 모든 구간으로 기존 경고 자막을 만든다. 같은 시간대 구간은 기존처럼 한 경고로 묶는다.
+
+    설명은 묶음의 첫 유형(HAZARD_LABELS 순서)의 경고 템플릿이다. 구간 자막이 없거나(생성 실패) 정보 부족이어도
+    같은 문구가 나간다: 경고는 장면 설명에 기대지 않는다. 자막 실패는 구간 기록의 errors에 남는다.
+    """
     if any(record.media_id != media_id for record in records):
         raise SubtitleError("다른 영상의 구간이 섞여 있습니다.")
     groups: dict[tuple[int, int], list[SegmentRecord]] = defaultdict(list)
-    for record in sorted(records, key=lambda r: HAZARD_TYPES.index(r.segment.hazard_type)):
+    for record in sorted(records, key=lambda r: HAZARD_LABELS.index(r.segment.hazard_type)):
         groups[(record.segment.start_ms, record.segment.end_ms)].append(record)
     events = []
     for index, hazard in enumerate(to_hazards([record.segment for record in records]), 1):
@@ -196,7 +219,7 @@ def build_warning_result(media_id: str, metadata: MediaMetadata, model: str,
         described = [record for record in group if record.subtitle is not None]
         chosen = next((record for record in described if not record.subtitle.low_info), None) or \
             next(iter(described), None)
-        description = chosen.subtitle.warning_line if chosen else MISSING_WARNING
+        description = WARNING_TEMPLATES[group[0].segment.hazard_type]
         keyframes = (chosen or group[0]).evidence.keyframes_ms
         events.append(DescribedHazard(
             **hazard.model_dump(),

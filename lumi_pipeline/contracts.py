@@ -181,7 +181,10 @@ class GateDecision(Contract):
 class SkipSubtitle(Contract):
     """구간 자막 한 벌. 길이 제한·금지 표현은 pipeline.yaml의 subtitles 설정으로 자막 생성 단계에서 검사한다.
 
-    scene_line·reason_line은 건너뛰기 자막, warning_line은 기존 경고 자막(위험 3초 전 예고)의 장면 설명이다.
+    - scene_line·reason_line: 건너뛰기 자막(건너뛴 뒤에 보여 줌). scene_line만 LLM이 쓰고, reason_line은 템플릿.
+    - warning_line: 기존 경고 자막(위험 3초 전 예고)의 설명. 위험 유형만으로 만드는 템플릿
+      (subtitles.WARNING_TEMPLATES)이며 장면 내용을 담지 않는다. 위험보다 먼저 나오므로 장면을 미리 알려 주면 안 된다.
+      정보 부족(low_info)이나 보강 에이전트(source=agent)여도 같은 유형이면 같은 문구다.
     """
 
     scene_line: Text

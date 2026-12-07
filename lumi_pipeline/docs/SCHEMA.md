@@ -101,14 +101,14 @@ V2.5 기본 설정(`config/pipeline.yaml`)에는 `VLM_LOW_INFO`만 있고 켜져
 {
   "scene_line": "직전 장면에서 대화하던 여자가 회전하는 원판을 바라보며 쓰러짐",
   "reason_line": "화면 절반 가까이를 덮는 촘촘한 무늬가 있어 건너뛰었어요.",
-  "warning_line": "회전하는 원판을 바라보는 여자",
+  "warning_line": "규칙적인 반복 무늬가 나와요",
   "source": "pipeline",
   "low_info": false
 }
 ```
 
-- `scene_line`·`reason_line`: 건너뛰기 자막(무슨 일이 있었는지 + 왜 건너뛰었는지).
-- `warning_line`: 기존 경고 자막(위험 3초 전 예고, `warning_max_chars` 이내)에 들어갈 장면 설명. 같은 시간대 구간들을 `Hazard`로 묶을 때 이 값을 `DescribedHazard.description`으로 쓴다.
+- `scene_line`·`reason_line`: 건너뛰기 자막(무슨 일이 있었는지 + 왜 건너뛰었는지). LLM은 `scene_line`만 쓴다(프롬프트 `gated-subtitle-ko-v2`).
+- `warning_line`: 기존 경고 자막(위험 3초 전 예고, `warning_max_chars` 이내)의 설명. **위험 유형만으로 만드는 템플릿**(`subtitles.WARNING_TEMPLATES`, 기준 목록 `HAZARD_LABELS` 8종)이고 장면 내용을 담지 않는다. 위험보다 먼저 나오므로 장면을 미리 알려 주지 않기 위해서다. 정보 부족·보강 에이전트 자막이어도 같은 유형이면 같은 문구다. 같은 시간대 구간들을 `Hazard`로 묶을 때는 묶음의 첫 유형(`HAZARD_LABELS` 순서)의 템플릿을 `DescribedHazard.description`으로 쓴다. 구간 자막 생성에 실패해도 경고 문구는 그대로 나간다.
 - `source`: `"pipeline"` 또는 `"agent"` (비교 실험 집계용). 에이전트가 새 근거를 하나 이상 얻어 자막을 다시 썼을 때만 `"agent"`.
 
 ## SegmentRecord (구간 캐시 1행)

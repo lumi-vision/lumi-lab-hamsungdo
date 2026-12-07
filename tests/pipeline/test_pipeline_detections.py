@@ -225,7 +225,7 @@ def video(make_video):
 def orchestrator(tmp_path, video, vendor):
     settings = Settings(data_dir=tmp_path / "data", allowed_dirs=(video.parent,))
     describer = FakeSceneDescriber("무대 위에서 가수가 노래한다.", captions=["앞 장면", "뒤 장면"] * 4,
-                                   lines=("앞 장면의 가수가 무대에서 노래함", "노래하는 가수"))
+                                   scene_line="앞 장면의 가수가 무대에서 노래함")
     return PipelineOrchestrator(settings, load_config(), detectors={"vendor": vendor}, describer=describer)
 
 

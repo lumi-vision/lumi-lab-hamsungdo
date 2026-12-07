@@ -25,7 +25,7 @@ from lumi_pipeline.contracts import (
 )
 from lumi_pipeline.orchestrator import PipelineOrchestrator, PipelineToolbox
 from lumi_pipeline.qa import answer_pipeline_question, needed_steps
-from lumi_pipeline.subtitles import LOW_INFO_WARNING
+from lumi_pipeline.subtitles import WARNING_TEMPLATES
 from lumi_pipeline.tools import EvidenceError
 from lumi_pipeline.tools.reinforce import (
     CORRECTED_NOTE, composite_times, correct_exposure, corrected_keyframes, read_composite,
@@ -40,7 +40,7 @@ CONFIG = load_cnn_config()
 MEDIA = "ab" * 32
 LOW_SCENE = SceneDescription(text="화면이 어두워 내용을 알 수 없음", backend="fake", model="fake-vlm", low_info=True)
 GOOD_SCENE = SceneDescription(text="무대 위에서 가수가 노래한다.", backend="fake", model="fake-vlm", low_info=False)
-LINES = ("무대에서 노래하는 가수", "노래하는 가수")
+SCENE_LINE = "무대에서 노래하는 가수"
 
 
 def agent_config(tmp_path, **agent):
@@ -62,7 +62,8 @@ def detected(hazard="정적 공간 패턴", source="cnn"):
 
 
 PIPELINE_SUBTITLE = SkipSubtitle(scene_line="장면 내용을 확인하기 어려운 구간이에요.", reason_line="밝기가 빠르게 바뀌어 건너뛰었어요.",
-                                 warning_line=LOW_INFO_WARNING, source="pipeline", low_info=True)
+                                 warning_line=WARNING_TEMPLATES["휘도 플래시"], source="pipeline",
+                                 low_info=True)
 
 
 def record(reasons, *, hazard="휘도 플래시", source="vendor", evidence=None, errors=None):
@@ -109,7 +110,7 @@ async def test_agent_follows_priorities_and_stops_at_budget(tmp_path):
                                                                               source="vendor")))
     toolbox = FakeToolbox(skips={"measure_pattern": "정적 패턴 측정이 이미 있음"},
                           results={"corrected_frames": set_scene(LOW_SCENE), "median_composite": set_scene(GOOD_SCENE)})
-    writer = FakeSceneDescriber(lines=LINES)
+    writer = FakeSceneDescriber(scene_line=SCENE_LINE)
     updated = await SegmentAgent(config, toolbox, writer).reinforce(original)
     run = updated.agent
     # 사유 순서(SCORE_MARGIN → VLM_LOW_INFO)대로, 건너뛴 도구는 예산을 쓰지 않는다. 세 번째 시도 전에 예산 2회 소진.
@@ -118,7 +119,7 @@ async def test_agent_follows_priorities_and_stops_at_budget(tmp_path):
     assert run.tool_calls == 2 and run.budget == 2 and run.exhausted is True and run.resolved == []
     # 정보 부족이 풀리지 않았으니 정보 부족 자막으로 마무리(LLM 호출 없음). 판정·게이트·파이프라인 근거는 그대로.
     assert updated.subtitle.low_info is True and updated.subtitle.source == "agent"
-    assert updated.subtitle.warning_line == LOW_INFO_WARNING and writer.calls == []
+    assert updated.subtitle.warning_line == WARNING_TEMPLATES["정적 공간 패턴"] and writer.calls == []
     assert run.pipeline_subtitle == PIPELINE_SUBTITLE and run.scene == LOW_SCENE
     assert updated.segment == original.segment and updated.gate == original.gate
     assert updated.evidence == original.evidence
@@ -126,13 +127,14 @@ async def test_agent_follows_priorities_and_stops_at_budget(tmp_path):
 
 async def test_agent_stops_when_low_info_is_resolved():
     toolbox = FakeToolbox(results={"corrected_frames": set_scene(LOW_SCENE), "median_composite": set_scene(GOOD_SCENE)})
-    writer = FakeSceneDescriber(lines=LINES)
+    writer = FakeSceneDescriber(scene_line=SCENE_LINE)
     updated = await SegmentAgent(CONFIG, toolbox, writer).reinforce(record(["VLM_LOW_INFO"]))
     run = updated.agent
     assert toolbox.runs == ["corrected_frames", "median_composite"]       # 앞뒤 장면·대사는 시도하지 않음
     assert run.resolved == ["VLM_LOW_INFO"] and run.exhausted is False and run.tool_calls == 2
     assert updated.subtitle.source == "agent" and updated.subtitle.low_info is False
-    assert updated.subtitle.scene_line == LINES[0] and updated.subtitle.warning_line == LINES[1]
+    assert updated.subtitle.scene_line == SCENE_LINE
+    assert updated.subtitle.warning_line == WARNING_TEMPLATES["휘도 플래시"]   # 보강해도 경고 문구는 유형 템플릿
     (name, context), = writer.calls
     assert name == "write_lines" and context["scene"] == GOOD_SCENE.text   # 보강으로 얻은 설명으로 자막을 쓴다
     assert updated.evidence.scene == LOW_SCENE                             # 파이프라인 근거는 덮어쓰지 않는다
@@ -143,7 +145,7 @@ async def test_failed_tools_use_budget_and_keep_pipeline_subtitle_without_new_ev
     toolbox = FakeToolbox(skips={"adjacent_scenes": "장면 경계 없음", "transcript": "대사 수집 꺼짐"},
                           results={"corrected_frames": EvidenceError("보정 실패"),
                                    "median_composite": EvidenceError("합성 실패")})
-    writer = FakeSceneDescriber(lines=LINES)
+    writer = FakeSceneDescriber(scene_line=SCENE_LINE)
     updated = await SegmentAgent(CONFIG, toolbox, writer).reinforce(record(["VLM_LOW_INFO"]))
     run = updated.agent
     assert steps(run) == [("corrected_frames", "failed"), ("median_composite", "failed"),
@@ -174,7 +176,7 @@ async def test_agent_fills_missing_measurement_and_clears_its_error():
                                                                       concentration=0.5)]),
                       errors={"measurement": "워커 오류"})
     toolbox = FakeToolbox(skips={"get_gradcam": "Grad-CAM이 이미 있음"}, results={"measure_pattern": measure})
-    updated = await SegmentAgent(CONFIG, toolbox, FakeSceneDescriber(lines=LINES)).reinforce(original)
+    updated = await SegmentAgent(CONFIG, toolbox, FakeSceneDescriber(scene_line=SCENE_LINE)).reinforce(original)
     assert updated.evidence.measurement == measured and "measurement" not in updated.errors
     assert updated.subtitle.source == "agent" and "반복 무늬" in updated.subtitle.reason_line
 
@@ -258,6 +260,7 @@ def pipeline_segment(media_id, *, hazard, start, end, index=1):
 
 STATIC = {"hazard": "정적 공간 패턴", "start": 500, "end": 1500}
 FLASH = {"hazard": "휘도 플래시", "start": 1700, "end": 2600, "index": 2}
+WARNINGS = [WARNING_TEMPLATES["정적 공간 패턴"], WARNING_TEMPLATES["휘도 플래시"]]   # 경고는 유형 템플릿뿐
 
 
 class LowThenClearDescriber(FakeSceneDescriber):
@@ -295,7 +298,7 @@ def calls(monkeypatch):
 def make(tmp_path, video, *, describer=None, config=None, cnn=(STATIC,), vendor=(FLASH,)):
     settings = Settings(data_dir=tmp_path / "data", allowed_dirs=(video.parent,))
     detectors = {"cnn": FakeDetector("cnn", cnn), "vendor": FakeDetector("vendor", vendor)}
-    describer = describer or FakeSceneDescriber(GOOD_SCENE.text, captions=["앞 장면", "뒤 장면"] * 8, lines=LINES)
+    describer = describer or FakeSceneDescriber(GOOD_SCENE.text, captions=["앞 장면", "뒤 장면"] * 8, scene_line=SCENE_LINE)
     return PipelineOrchestrator(settings, config or CONFIG, detectors=detectors, describer=describer)
 
 
@@ -309,7 +312,7 @@ async def run_job(pipeline, video):
 
 
 async def test_agent_runs_inside_job_when_enabled(tmp_path, pipeline_video, calls):
-    describer = LowThenClearDescriber(captions=["앞 장면", "뒤 장면"] * 8, lines=LINES)
+    describer = LowThenClearDescriber(captions=["앞 장면", "뒤 장면"] * 8, scene_line=SCENE_LINE)
     pipeline = make(tmp_path, pipeline_video, describer=describer, config=agent_config(tmp_path, enabled=True))
     try:
         _, result = await run_job(pipeline, pipeline_video)
@@ -321,26 +324,26 @@ async def test_agent_runs_inside_job_when_enabled(tmp_path, pipeline_video, call
             assert "VLM_LOW_INFO" in item.gate.reasons                 # 보강 후에도 게이트 사유는 그대로
             assert item.agent.resolved == ["VLM_LOW_INFO"] and item.agent.tool_calls == 1
             assert item.agent.scene.text == GOOD_SCENE.text and item.evidence.scene.low_info is True
-            assert item.subtitle.source == "agent" and item.subtitle.scene_line == LINES[0]
+            assert item.subtitle.source == "agent" and item.subtitle.scene_line == SCENE_LINE
             assert item.agent.pipeline_subtitle.source == "pipeline" and item.agent.pipeline_subtitle.low_info is True
         corrected = [call for name, call in describer.calls
                      if name == "describe_scene" and call["context"].get("image_source") == CORRECTED_NOTE]
         assert len(corrected) == 2
         assert all(image.startswith(b"\xff\xd8") for call in corrected for image in call["images"])
-        assert [event.description for event in result.warning.events] == [LINES[1], LINES[1]]
+        assert [event.description for event in result.warning.events] == WARNINGS
         assert pipeline.capabilities()["agent_auto"] is True
     finally:
         await pipeline.close()
 
 
 async def test_reinforce_on_demand_is_cached_and_updates_warning(tmp_path, pipeline_video, calls):
-    describer = LowThenClearDescriber(captions=["앞 장면", "뒤 장면"] * 8, lines=LINES)
+    describer = LowThenClearDescriber(captions=["앞 장면", "뒤 장면"] * 8, scene_line=SCENE_LINE)
     pipeline = make(tmp_path, pipeline_video, describer=describer)      # agent.enabled: false (기본값)
     try:
         job_id, before = await run_job(pipeline, pipeline_video)
         static, flash = before.segments
         assert static.agent is None and flash.agent is None
-        assert [event.description for event in before.warning.events] == [LOW_INFO_WARNING, LOW_INFO_WARNING]
+        assert [event.description for event in before.warning.events] == WARNINGS
         reply = await pipeline.reinforce(job_id, flash.segment.segment_id)
         assert reply["cached"] is False and reply["agent"]["resolved"] == ["VLM_LOW_INFO"]
         assert reply["subtitle"]["source"] == "agent" and reply["gate"] == flash.gate.model_dump(mode="json")
@@ -349,14 +352,14 @@ async def test_reinforce_on_demand_is_cached_and_updates_warning(tmp_path, pipel
         assert again["cached"] is True and again["agent"] == reply["agent"] and len(describer.calls) == count
         after = PipelineResult.model_validate(pipeline.result(job_id))
         assert after.segments[0] == static                                 # 다른 구간은 그대로
-        assert [event.description for event in after.warning.events] == [LOW_INFO_WARNING, LINES[1]]
+        assert [event.description for event in after.warning.events] == WARNINGS    # 보강 전후 같은 경고
 
         # 보강 결과는 질의응답 관찰 문장에도 들어간다.
         answer = await answer_pipeline_question(pipeline, fake_service(), "", job_id, flash.segment.segment_id)
         text = answer["text"]
         assert "보강 에이전트의 장면 설명 · " + GOOD_SCENE.text in text
         assert "보강 에이전트 · 도구 1회 사용(예산 6회): 밝기 보정 프레임 성공. 화면 정보 부족은 보강으로 해소됨." in text
-        assert "건너뛰기 자막(보강 에이전트) · " + LINES[0] in text and answer["pipeline"]["reinforced"] is True
+        assert "건너뛰기 자막(보강 에이전트) · " + SCENE_LINE in text and answer["pipeline"]["reinforced"] is True
         untouched = await answer_pipeline_question(pipeline, fake_service(), "", job_id, static.segment.segment_id)
         assert "보강 에이전트 · 아직 실행하지 않음" in untouched["text"]
     finally:

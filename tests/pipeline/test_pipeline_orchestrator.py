@@ -17,7 +17,7 @@ from lumi_pipeline.contracts import (
 )
 from lumi_pipeline.orchestrator import PipelineOrchestrator, gemini_configuration
 from lumi_pipeline.store import PipelineStore, cache_key
-from lumi_pipeline.subtitles import LOW_INFO_WARNING, MISSING_WARNING, REASON_TEMPLATES
+from lumi_pipeline.subtitles import REASON_TEMPLATES, WARNING_TEMPLATES
 from lumi_pipeline.tools import EvidenceError
 from lumi_pipeline.vlm.fake_backend import FakeSceneDescriber
 from server.hazard_subtitles.contracts import build_cues
@@ -88,7 +88,7 @@ def make(tmp_path, video, *, cnn=(STATIC,), vendor=(FLASH,), describer=None, det
     settings = Settings(data_dir=tmp_path / "data", allowed_dirs=(video.parent,))
     detectors = detectors or {"cnn": FakeDetector("cnn", cnn), "vendor": FakeDetector("vendor", vendor)}
     describer = describer or FakeSceneDescriber("무대 위에서 가수가 노래한다.", captions=["앞 장면", "뒤 장면"] * 4,
-                                                lines=("앞 장면의 가수가 무대에서 노래함", "노래하는 가수"))
+                                                scene_line="앞 장면의 가수가 무대에서 노래함")
     return PipelineOrchestrator(settings, config or CONFIG, detectors=detectors, describer=describer)
 
 
@@ -179,8 +179,12 @@ async def test_full_run_in_fixed_order(tmp_path, pipeline_video, calls):
         assert flash.subtitle.reason_line == REASON_TEMPLATES["휘도 플래시"]
         names = [name for name, _ in pipeline.describer.calls]
         assert names == ["describe_scene", "caption", "caption", "write_lines"] * 2   # 구간마다 같은 순서
-        assert [event.description for event in result.warning.events] == ["노래하는 가수", "노래하는 가수"]
+        # 경고(위험 3초 전)는 유형 템플릿뿐이다. VLM·LLM의 장면 문장("가수", "무대")은 들어가지 않는다.
+        assert [event.description for event in result.warning.events] == [WARNING_TEMPLATES["정적 공간 패턴"],
+                                                                          WARNING_TEMPLATES["휘도 플래시"]]
+        assert [r.subtitle.warning_line for r in (static, flash)] == [e.description for e in result.warning.events]
         assert result.warning.subtitles == build_cues(result.warning.events)
+        assert not any(word in cue.text for cue in result.warning.subtitles for word in ("가수", "무대", "장면"))
     finally:
         await pipeline.close()
 
@@ -199,7 +203,7 @@ async def test_cached_job_and_result_formats(tmp_path, pipeline_video, calls):
             {"start": 1.7, "end": 2.6, "risk": "휘도 플래시", "scene": "앞 장면의 가수가 무대에서 노래함"},
         ]
         srt = pipeline.result(started["job_id"], "srt")["text"]
-        assert "[정적 공간 패턴 · 현재] 노래하는 가수" in srt
+        assert f"[정적 공간 패턴 · 현재] {WARNING_TEMPLATES['정적 공간 패턴']}" in srt and "가수" not in srt
         with pytest.raises(ValueError, match="format"):
             pipeline.result(started["job_id"], "xml")
     finally:
@@ -220,14 +224,15 @@ async def test_evidence_failures_are_recorded_not_replaced(tmp_path, pipeline_vi
         assert record.errors["measurement"] == "정적 패턴 측정 실패: 워커 오류"
         assert record.errors["scene"] == "가짜 VLM 실패" and record.errors["adjacent"] == "가짜 VLM 실패"
         # 장면 설명이 없으면 지어내지 않고 정보 부족 자막으로 안내하며, 게이트는 VLM_LOW_INFO를 붙인다.
-        assert record.subtitle.low_info is True and record.subtitle.warning_line == LOW_INFO_WARNING
+        assert record.subtitle.low_info is True
+        assert record.subtitle.warning_line == WARNING_TEMPLATES["정적 공간 패턴"]
         assert "VLM_LOW_INFO" in record.gate.reasons
     finally:
         await pipeline.close()
 
 
 async def test_subtitle_failure_keeps_warning(tmp_path, pipeline_video, calls):
-    describer = FakeSceneDescriber("무대 위 가수", lines=("이제 볼 수 있어요", "무대 위 가수"))
+    describer = FakeSceneDescriber("무대 위 가수", scene_line="이제 볼 수 있어요")
     pipeline = make(tmp_path, pipeline_video, cnn=(), describer=describer)
     try:
         started = await pipeline.start(str(pipeline_video))
@@ -236,7 +241,8 @@ async def test_subtitle_failure_keeps_warning(tmp_path, pipeline_video, calls):
         (record,) = result.segments
         assert record.subtitle is None and "금지 표현" in record.errors["subtitle"]
         (event,) = result.warning.events
-        assert event.description == MISSING_WARNING and event.risk_types == ["휘도 플래시"]
+        # 건너뛰기 자막이 실패해도 경고는 유형 템플릿으로 그대로 나간다(실패는 errors에 남음).
+        assert event.description == WARNING_TEMPLATES["휘도 플래시"] and event.risk_types == ["휘도 플래시"]
     finally:
         await pipeline.close()
 
@@ -346,7 +352,7 @@ async def test_model_version_names_every_judging_source_and_vlm(tmp_path, pipeli
     try:
         version = pipeline.model_version()
         assert version.startswith("cnn=fake00000001;vendor=fake00000001;vlm=fake:fake-vlm+")
-        assert "gated-scene-ko-v1" in version and "gated-subtitle-ko-v1" in version
+        assert "gated-scene-ko-v1" in version and "gated-subtitle-ko-v2" in version   # v2: warning_line 템플릿화
     finally:
         await pipeline.close()
 

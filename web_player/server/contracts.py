@@ -47,7 +47,9 @@ class DangerSegment(BaseModel):
     start: float = Field(ge=0, allow_inf_nan=False)
     end: float = Field(gt=0, allow_inf_nan=False)
     risk: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
-    # V2.5 M4 (spec 04 §2.1): set only from the explanation pipeline's saved subtitle of this segment.
+    # V2.5 M4 (spec 04 §2.1): set only from the explanation pipeline's saved subtitle of this segment. This copy is
+    # shown only while the MCP server is off or silent; otherwise the live record wins (pipeline_adapter).
+    # The pipeline's warning_line (hazard-type template for the 3-second warning) is not kept here.
     scene: Annotated[str, StringConstraints(strip_whitespace=True, max_length=SCENE_MAX_CHARS)] = ""  # scene_line
     reason: Annotated[str, StringConstraints(strip_whitespace=True, max_length=REASON_MAX_CHARS)] = ""  # reason_line
     low_info: bool = False

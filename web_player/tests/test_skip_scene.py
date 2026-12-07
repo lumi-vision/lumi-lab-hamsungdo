@@ -1,15 +1,20 @@
 """V2.5 M4: after a skip, the caption is the explanation pipeline's saved subtitle (spec 04 §2.1, C05, W03).
 
-Nothing describes frames any more. When the pipeline is unfinished, failed or unreachable, skipping keeps
-working and the caption shows the hazard types (plus "설명을 준비하고 있어요" while it runs).
+Nothing describes frames any more. The MCP server's record comes first; only when the server is off or silent
+does the copy saved in the same job's result stand in. When the pipeline is unfinished, failed, or neither
+record nor copy is usable, skipping keeps working and the caption shows the hazard types (plus
+"설명을 준비하고 있어요" while it runs).
 """
 import asyncio
 from contextlib import contextmanager
 import socket
 import time
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
+from mcp.shared.exceptions import McpError
+from mcp.types import CONNECTION_CLOSED, INVALID_PARAMS, ErrorData
 
 from server import b2_runtime, pipeline_adapter, skip_captions
 from server.main import create_app
@@ -104,12 +109,124 @@ def test_failed_pipeline_shows_hazard_types_only(environment, tmp_path, state):
     assert evidence_calls(fake) == []
 
 
-def test_mcp_server_off_after_the_pipeline_finished_shows_hazard_types_only(environment, tmp_path):
+# --- MCP server off or silent: the copy saved in this job's result -----------------------------------------
+
+READY = {"status": "ready", "scene": SCENE, "reason": REASON, "low_info": False}
+
+
+def test_mcp_answer_comes_first_because_the_agent_may_have_rewritten_it(environment, tmp_path):
+    fake = FakeMcp()
+    with analysed(environment, tmp_path, fake) as (client, done):
+        assert done["result"]["danger_segments"][0]["scene"] == SCENE           # the copy taken at completion
+        rewritten = "보강 에이전트가 다시 쓴 장면이에요."
+        fake.records[PIPELINE_JOB] = [pipeline_record(scene=rewritten)]
+        assert skip_scene(client, done["id"]) == {**READY, "scene": rewritten}
+
+
+def test_mcp_server_off_shows_the_saved_copy_of_this_job(environment, tmp_path):
     fake = FakeMcp()
     with analysed(environment, tmp_path, fake) as (client, done):
         fake.down = True
+        assert skip_scene(client, done["id"]) == READY
+    assert evidence_calls(fake) == [{"job_id": PIPELINE_JOB, "segment_id": segment_id()}]   # MCP was tried first
+
+
+def test_silent_mcp_server_shows_the_saved_copy_without_holding_the_skip(environment, tmp_path):
+    environment.setattr(pipeline_adapter, "SKIP_LOOKUP_SECONDS", 0.3)
+    fake = FakeMcp()
+    with analysed(environment, tmp_path, fake) as (client, done):
+        fake.silent = True
+        started = time.monotonic()
+        assert skip_scene(client, done["id"]) == READY
+        assert time.monotonic() - started < 2
+
+
+def test_a_low_info_copy_is_shown_as_saved(environment, tmp_path):
+    record = pipeline_record(scene=LOW_INFO_LINE, low_info=True, vlm_text="무대 위에서 춤추는 가수")
+    fake = FakeMcp(records={PIPELINE_JOB: [record]})
+    with analysed(environment, tmp_path, fake) as (client, done):
+        fake.down = True
+        caption = skip_scene(client, done["id"])
+    assert caption == {"status": "ready", "scene": LOW_INFO_LINE, "reason": REASON, "low_info": True}
+
+
+def test_mcp_server_off_without_a_copy_shows_hazard_types_only(environment, tmp_path):
+    fake = FakeMcp(records={PIPELINE_JOB: [pipeline_record(subtitle=False)]})   # the pipeline made no subtitle
+    with analysed(environment, tmp_path, fake) as (client, done):
+        fake.down = True
         assert skip_scene(client, done["id"]) == TYPES_ONLY
-    assert len(evidence_calls(fake)) == 1
+
+
+def test_an_answering_mcp_server_is_not_overruled_by_the_copy(environment, tmp_path):
+    fake = FakeMcp()
+    with analysed(environment, tmp_path, fake) as (client, done):
+        fake.records[PIPELINE_JOB] = []                                            # "no such segment" (tool error)
+        assert skip_scene(client, done["id"]) == TYPES_ONLY
+        fake.records[PIPELINE_JOB] = [pipeline_record(engine="lumi-1.0")]          # another engine's record
+        assert skip_scene(client, done["id"]) == TYPES_ONLY
+        fake.records[PIPELINE_JOB] = [pipeline_record(subtitle=False)]             # no subtitle now
+        assert skip_scene(client, done["id"]) == TYPES_ONLY
+
+
+def test_copy_follows_the_same_job_engine_type_and_time_checks(environment, tmp_path):
+    fake = FakeMcp()
+    with analysed(environment, tmp_path, fake) as (client, done):
+        fake.down = True
+        store = client.app.state.store
+        result = done["result"]
+        cases = [
+            {**result, "pipeline_job_id": PIPELINE_JOBS["lumi-1.0"]},             # another pipeline job
+            {**result, "pipeline_engine": "lumi-1.0"},                             # another engine's copy
+            {key: value for key, value in result.items() if key != "pipeline_engine"},
+            # a type this engine never checks (e.g. a 1.0 copy of 동적 공간 패턴) is never shown
+            {**result, "danger_segments": [{**result["danger_segments"][0], "risk": "기타 위험"}]},
+        ]
+        for case in cases:
+            store.patch("jobs", done["id"], preserve_order=True, result=case)
+            assert skip_scene(client, done["id"]) == TYPES_ONLY, case
+        # The copy sits on the segment whose span matched the pipeline record; another span is another range.
+        store.patch("jobs", done["id"], preserve_order=True, result=result)
+        moved = {**SKIP, "end": SKIP["end"] + 0.5}
+        assert client.post(f"/api/jobs/{done['id']}/skip-scene", json=moved).status_code == 404
+        assert skip_scene(client, done["id"]) == READY
+
+
+def test_lumi10_copy_of_a_type_it_does_not_check_is_refused():
+    segment = skip_captions.DangerSegment(start=0.2, end=0.3, risk="동적 공간 패턴", scene=SCENE, reason=REASON,
+                                          segment_id=segment_id())
+    result = {"pipeline_job_id": PIPELINE_JOBS["lumi-1.0"], "pipeline_engine": "lumi-1.0"}
+    assert pipeline_adapter.saved_copy(segment, result, LUMI10) is None
+    assert pipeline_adapter.saved_copy(segment, {**result, "pipeline_engine": "lumi-1.1"}, LUMI11) is not None
+
+
+def test_partly_reachable_range_uses_live_records_first_and_copies_for_the_rest(environment, tmp_path):
+    segments = [{"start": 1.0, "end": 2.0, "risk": "휘도 플래시"}, {"start": 1.5, "end": 2.5, "risk": "적색 플래시"}]
+    red = "강한 붉은빛 변화가 빠르게 반복돼 건너뛰었어요."
+    records = [pipeline_record(1000, 2000, scene="처음 저장된 장면이에요."),
+               pipeline_record(1500, 2500, "적색 플래시", index=2, scene="붉은 조명 아래의 무대예요.", reason=red)]
+    fake = FakeMcp(records={PIPELINE_JOB: records})
+    whole = {"view": "original", "start": 1.0, "end": 2.5}
+    with analysed(environment, tmp_path, fake, segments=segments) as (client, done):
+        fake.records[PIPELINE_JOB][0] = pipeline_record(1000, 2000, scene="에이전트가 다시 쓴 장면이에요.")
+        fake.lost = {segment_id(2)}
+        caption = skip_scene(client, done["id"], whole)
+    assert caption == {"status": "ready", "scene": "에이전트가 다시 쓴 장면이에요. / 붉은 조명 아래의 무대예요.",
+                       "reason": f"{REASON} {red}", "low_info": False}
+
+
+@pytest.mark.parametrize("error, expected", [
+    (httpx.ConnectError("refused"), True),
+    (ExceptionGroup("task group", [ExceptionGroup("inner", [httpx.ConnectError("refused")])]), True),
+    (httpx.ReadTimeout("slow"), True),
+    (ConnectionRefusedError(), True),
+    (pipeline_adapter.NoResponse(pipeline_adapter.NO_RESPONSE), True),
+    (McpError(ErrorData(code=CONNECTION_CLOSED, message="Connection closed")), True),
+    (pipeline_adapter.PipelineError("이 작업에서 해당 구간을 찾을 수 없습니다."), False),   # the server answered
+    (McpError(ErrorData(code=INVALID_PARAMS, message="bad arguments")), False),
+    (ValueError("broken reply"), False),
+])
+def test_only_an_unreachable_or_silent_server_counts_as_off(error, expected):
+    assert pipeline_adapter.unreachable(error) is expected
 
 
 def test_mcp_server_off_with_the_real_client(environment, tmp_path):
@@ -120,14 +237,18 @@ def test_mcp_server_off_with_the_real_client(environment, tmp_path):
     with TestClient(create_app(tmp_path)) as client:
         video = upload(client)
         segment = {**SEGMENTS[0], "scene": SCENE, "reason": REASON, "low_info": False, "segment_id": segment_id()}
-        client.app.state.store.put("jobs", {
-            "id": "finished", "video_id": video["id"], "kind": "analysis", "model_id": LUMI11,
-            "status": "completed", "pipeline_status": "completed", "pipeline_job_id": PIPELINE_JOB,
-            "result": {"kind": "detection", "danger_segments": [segment], "pipeline_job_id": PIPELINE_JOB},
-        })
+        result = {"kind": "detection", "danger_segments": [segment], "pipeline_job_id": PIPELINE_JOB,
+                  "pipeline_engine": "lumi-1.1"}
+        job = {"id": "finished", "video_id": video["id"], "kind": "analysis", "model_id": LUMI11,
+               "status": "completed", "pipeline_status": "completed", "pipeline_job_id": PIPELINE_JOB,
+               "result": result}
+        client.app.state.store.put("jobs", job)
         started = time.monotonic()
-        assert skip_scene(client, "finished") == TYPES_ONLY
+        assert skip_scene(client, "finished") == READY
         assert time.monotonic() - started < pipeline_adapter.SKIP_LOOKUP_SECONDS + 2
+        no_copy = {**segment, "scene": "", "reason": ""}
+        client.app.state.store.put("jobs", {**job, "id": "no-copy", "result": {**result, "danger_segments": [no_copy]}})
+        assert skip_scene(client, "no-copy") == TYPES_ONLY
 
 
 def test_unconnected_pipeline_and_older_results_show_hazard_types_only(environment, tmp_path):

@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 from .contracts import PipelineResult
-from .subtitles import MISSING_WARNING
+from .subtitles import MISSING_SCENE_LINE
 
 
 def to_danger_segments(result: PipelineResult) -> list[dict[str, Any]]:
@@ -17,5 +17,5 @@ def to_danger_segments(result: PipelineResult) -> list[dict[str, Any]]:
         "start": record.segment.start_ms / 1000,
         "end": record.segment.end_ms / 1000,
         "risk": record.segment.hazard_type,
-        "scene": record.subtitle.scene_line if record.subtitle is not None else MISSING_WARNING,
+        "scene": record.subtitle.scene_line if record.subtitle is not None else MISSING_SCENE_LINE,
     } for record in result.segments]

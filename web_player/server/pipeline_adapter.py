@@ -22,6 +22,7 @@ import httpx
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.exceptions import McpError
+from mcp.types import CONNECTION_CLOSED
 from pydantic import ValidationError
 
 from server.contracts import B2_ENGINE_NAMES, B2_HAZARD_TYPES, B2_MODELS, DangerSegment, SavedSubtitle
@@ -41,6 +42,20 @@ logger = logging.getLogger("lumi.pipeline")
 
 class PipelineError(RuntimeError):
     """A failure the user sees as "설명 준비 실패"; the web job is not affected."""
+
+
+class NoResponse(PipelineError):
+    """The MCP server did not answer a call in time (it may be off, busy or gone)."""
+
+
+def unreachable(error):
+    """True when the MCP server could not be reached or did not answer, not when it answered with an error.
+
+    Only then may a skip caption fall back to the subtitle copy saved in the web result (M4).
+    """
+    return any(isinstance(item, (NoResponse, TimeoutError, ConnectionError, httpx.TransportError))
+               or (isinstance(item, McpError) and item.error.code == CONNECTION_CLOSED)
+               for item in leaves(error))
 
 
 def to_ms(seconds):
@@ -134,10 +149,27 @@ def saved_subtitle(record):
         return None
 
 
+def saved_copy(segment, result, model_id):
+    """The subtitle copy `attach_pipeline` kept on a web danger segment, or None.
+
+    Used only while the MCP server is off or silent. The same checks as a live record apply: the copy must come
+    from this job's pipeline job and from this LUMI engine (name kept in the result), the hazard type must be one
+    the engine checks, and the copy sits on the very segment whose span and type matched the pipeline record.
+    """
+    if (result.get("pipeline_engine") != B2_ENGINE_NAMES.get(model_id) or segment.segment_id is None
+            or segment.risk not in B2_HAZARD_TYPES.get(model_id, ())):
+        return None
+    try:
+        return SavedSubtitle(scene=segment.scene, reason=segment.reason, low_info=segment.low_info).model_dump()
+    except ValidationError:  # no copy: the pipeline made no subtitle for this segment
+        return None
+
+
 def attach_pipeline(result, pipeline_result, model_id, pipeline_job_id):
     """Copy the pipeline's segment ids and saved subtitles into the web result's original danger segments.
 
-    The result keeps the `pipeline_job_id` they came from, so a segment id is only ever looked up in that job.
+    The result keeps the `pipeline_job_id` and engine name they came from, so a segment id is only ever looked up
+    in that job and a copy is only ever shown for that engine.
     """
     if not isinstance(result.get("danger_segments"), list):
         return result
@@ -165,7 +197,8 @@ def attach_pipeline(result, pipeline_result, model_id, pipeline_job_id):
         except ValidationError:  # e.g. an id of another format: leave the LUMI segment as it was
             explained = value
         segments.append(explained)
-    return {**result, "danger_segments": segments, "pipeline_job_id": pipeline_job_id}
+    return {**result, "danger_segments": segments, "pipeline_job_id": pipeline_job_id,
+            "pipeline_engine": B2_ENGINE_NAMES[model_id]}
 
 
 def skip_caption(status, scene="", reason="", low_info=False):
@@ -212,7 +245,7 @@ class McpPipeline:
             if any(isinstance(item, TimeoutError)
                    or (isinstance(item, McpError) and item.error.code == httpx.codes.REQUEST_TIMEOUT)
                    for item in leaves(exc)):
-                raise PipelineError(NO_RESPONSE) from exc
+                raise NoResponse(NO_RESPONSE) from exc
             raise
         if result.isError:
             raise PipelineError(tool_error(result))
@@ -380,9 +413,13 @@ class PipelineLink:
     async def describe_skip(self, job, original, segments):
         """The saved pipeline subtitle of a skipped range (spec 04 §2.1, W03). Never describes frames itself.
 
-        `segments` are the web danger segments of the range. Any doubt gives the hazard types only (`unavailable`):
-        not a LUMI pipeline job, pipeline failed or cancelled, MCP server off, a record of another job or engine,
-        or a segment without a saved subtitle. A pipeline still running gives `preparing`.
+        `segments` are the web danger segments of the range. The MCP server's record comes first, since the
+        reinforcement agent may have rewritten it after the analysis finished. Only when the server is off or does
+        not answer, the copy saved in the analysis result (`saved_copy`) stands in for it.
+
+        Any doubt gives the hazard types only (`unavailable`): not a LUMI pipeline job, pipeline failed or
+        cancelled, a record of another job or engine, the server answered with an error, or no saved subtitle
+        (neither live nor copy). A pipeline still running gives `preparing`.
         """
         status = job.get("pipeline_status")
         if not original or status is None:
@@ -390,8 +427,9 @@ class PipelineLink:
         if status in ACTIVE:
             return skip_caption("preparing")
         pipeline_job_id = job.get("pipeline_job_id")
+        result = job.get("result") or {}
         if (status != "completed" or self.client is None or not pipeline_job_id
-                or (job.get("result") or {}).get("pipeline_job_id") != pipeline_job_id
+                or result.get("pipeline_job_id") != pipeline_job_id
                 or not segments or any(segment.segment_id is None for segment in segments)):
             return skip_caption("unavailable")
         try:
@@ -402,21 +440,26 @@ class PipelineLink:
                                      timeout=SKIP_LOOKUP_SECONDS)
                     for segment in segments), return_exceptions=True)
         except TimeoutError:
-            replies = [TimeoutError()]
+            replies = [NoResponse(NO_RESPONSE)] * len(segments)
         explained = []
         for segment, reply in zip(segments, replies):
             if isinstance(reply, BaseException):
-                logger.info("Skip caption of job %s unavailable (%s)", job["id"], type(reply).__name__)
-                return skip_caption("unavailable")
-            expected = (segment.segment_id, (*ms_span(segment.start, segment.end), segment.risk))
-            if not isinstance(reply, dict) or engine_segment(reply, job["model_id"]) != expected:
-                return skip_caption("unavailable")
-            saved = saved_subtitle(reply)
+                if not unreachable(reply):  # the server answered: its "no" is not overruled by an old copy
+                    logger.info("Skip caption of job %s unavailable (%s)", job["id"], type(reply).__name__)
+                    return skip_caption("unavailable")
+                saved = saved_copy(segment, result, job["model_id"])
+                logger.info("Skip caption of job %s from the saved copy (%s): %s", job["id"],
+                            type(reply).__name__, "found" if saved else "none")
+            else:
+                expected = (segment.segment_id, (*ms_span(segment.start, segment.end), segment.risk))
+                if not isinstance(reply, dict) or engine_segment(reply, job["model_id"]) != expected:
+                    return skip_caption("unavailable")
+                saved = saved_subtitle(reply)
             if saved is None:
                 return skip_caption("unavailable")
             explained.append(saved)
-        # Like the pipeline's own warning line: describe the scene from a segment with enough information; only
-        # when every segment lacks it, show the pipeline's low-information line (spec 04, 08 §1).
+        # Describe the scene from a segment with enough information; only when every segment lacks it, show the
+        # pipeline's low-information line (spec 04, 08 §1).
         informed = [item for item in explained if not item["low_info"]]
         scene = join_lines([item["scene"] for item in informed], 2, " / ") if informed else explained[0]["scene"]
         reasons = list(dict.fromkeys(item["reason"] for item in explained))

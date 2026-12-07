@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from typing import Any
 
 MAX_SEGMENTS = 100
-MISSING_LINE = "장면 설명을 만들지 못했어요"   # lumi_pipeline.subtitles.MISSING_WARNING과 같은 문구
+MISSING_LINE = "장면 설명을 만들지 못했어요"   # lumi_pipeline.subtitles.MISSING_SCENE_LINE과 같은 문구
 
 
 @dataclass(frozen=True)

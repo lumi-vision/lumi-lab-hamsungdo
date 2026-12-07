@@ -43,8 +43,9 @@ def pipeline_record(start_ms=33, end_ms=100, hazard="휘도 플래시", *, index
         "evidence": {"keyframes_ms": [start_ms], "scene": {"text": vlm_text, "backend": "fake", "model": "fake",
                                                            "low_info": low_info}},
         "gate": {"uncertain": low_info, "reasons": ["VLM_LOW_INFO"] if low_info else [], "config_hash": "0" * 12},
-        "subtitle": {"scene_line": scene, "reason_line": reason, "warning_line": "무대 장면", "source": "pipeline",
-                     "low_info": low_info} if subtitle else None,
+        # warning_line is the pipeline's hazard-type template (no scene content); the web never shows it.
+        "subtitle": {"scene_line": scene, "reason_line": reason, "warning_line": "섬광이 빠르게 반복돼요",
+                     "source": "pipeline", "low_info": low_info} if subtitle else None,
         "errors": {} if subtitle else {"subtitle": "가짜 LLM 실패"},
         "pipeline_version": "test", "created_at": "2026-12-07T00:00:00Z",
     }
@@ -85,7 +86,9 @@ class FakeMcp:
         self.start_status = start_status
         self.error_message = error_message
         self.records = records if records is not None else {PIPELINE_JOB: [pipeline_record()]}
-        self.down = False
+        self.down = False          # every call: connection refused
+        self.silent = False        # every call: no answer (hangs)
+        self.lost = set()          # segment ids whose evidence call loses the connection
         self.calls = []
         self.started = threading.Event()
 
@@ -94,8 +97,10 @@ class FakeMcp:
 
     async def call(self, name, arguments, timeout=30.0):
         self.calls.append((name, arguments))
-        if self.down:
+        if self.down or arguments.get("segment_id") in self.lost:
             raise httpx.ConnectError("MCP 서버가 꺼져 있음")
+        if self.silent:
+            await asyncio.sleep(3600)
         if name == "start_pipeline_analysis":
             self.started.set()
             job_id = PIPELINE_JOBS[arguments["detections"]["engine"]["name"]]
@@ -294,6 +299,7 @@ def test_pipeline_starts_right_after_the_original_check_and_saves_its_result(env
     assert release.is_set()
     # The LUMI segment is unchanged; the pipeline only adds its id and saved subtitle (M4).
     assert done["status"] == "completed" and done["result"]["pipeline_job_id"] == PIPELINE_JOB
+    assert done["result"]["pipeline_engine"] == "lumi-1.1"
     assert done["result"]["danger_segments"] == [{**SEGMENTS[0], "scene": SCENE, "reason": REASON,
                                                   "low_info": False, "segment_id": segment_id()}]
     assert (done["pipeline_status"], done["pipeline_job_id"], done["pipeline_progress"]) == ("completed", PIPELINE_JOB, 100)
@@ -543,12 +549,18 @@ def test_real_mcp_server_explains_the_lumi_segments(environment, tmp_path):
              item["segment"]["hazard_type"]) for item in result["segments"]] == [("lumi-1.1", 200, 1200, "휘도 플래시")]
     subtitle = result["segments"][0]["subtitle"]
     assert subtitle["scene_line"]
+    # The 3-second warning is the hazard-type template only, never the (fake) VLM scene text.
+    scene_text = result["segments"][0]["evidence"]["scene"]["text"]
+    assert subtitle["warning_line"] == "섬광이 빠르게 반복돼요"
+    assert [event["description"] for event in result["warning"]["events"]] == ["섬광이 빠르게 반복돼요"]
+    assert scene_text not in json.dumps(result["warning"], ensure_ascii=False)
     # M4 (C05, W03): the skip caption is the saved subtitle read back with get_segment_evidence.
     [segment] = done["result"]["danger_segments"]
     assert segment["segment_id"] == result["segments"][0]["segment"]["segment_id"]
     assert (segment["scene"], segment["reason"]) == (subtitle["scene_line"], subtitle["reason_line"])
-    assert skipped == {"status": "ready", "scene": subtitle["scene_line"], "reason": subtitle["reason_line"],
-                       "low_info": subtitle["low_info"]}
-    # The MCP server is off now: skipping still works and shows the hazard types only (W02).
+    ready = {"status": "ready", "scene": subtitle["scene_line"], "reason": subtitle["reason_line"],
+             "low_info": subtitle["low_info"]}
+    assert skipped == ready
+    # The MCP server is off now: skipping still works and the copy saved in this job's result is shown.
     with TestClient(create_app(web)) as client:
-        assert client.post(f"/api/jobs/{job_id}/skip-scene", json=skip).json()["status"] == "unavailable"
+        assert client.post(f"/api/jobs/{job_id}/skip-scene", json=skip).json() == ready
