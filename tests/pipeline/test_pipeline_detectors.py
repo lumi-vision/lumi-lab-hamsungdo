@@ -139,8 +139,14 @@ def test_sample_fps_must_match_config():
         segments_from_probabilities(MEDIA, frames, load_cnn_config())
 
 
+def test_cnn_detector_needs_the_cnn_profile():
+    # V2.5 기본 설정에는 CNN 설정이 없으므로 CNN 탐지기를 만들 수 없다(워커·가중치에 닿기 전에 멈춘다).
+    with pytest.raises(DetectorError, match="pipeline.cnn.yaml"):
+        CnnDetector(load_config())
+
+
 def test_weights_path_comes_from_environment(monkeypatch, tmp_path):
-    detector = CnnDetector(load_config())
+    detector = CnnDetector(load_cnn_config())
     monkeypatch.delenv("LUMI_CNN_WEIGHTS", raising=False)
     with pytest.raises(DetectorError, match="LUMI_CNN_WEIGHTS"):
         detector.weights_path()
@@ -186,7 +192,7 @@ async def test_vendor_detector_wraps_existing_detect_hazards(tmp_path):
         return VENDOR_HAZARDS, VENDOR_INFO
 
     detector = VendorDetector(fake_detect)
-    assert isinstance(detector, Detector) and isinstance(CnnDetector(load_config()), Detector)
+    assert isinstance(detector, Detector) and isinstance(CnnDetector(load_cnn_config()), Detector)
     segments = await detector.detect(tmp_path / "v.mp4", MEDIA)
     assert calls == [tmp_path / "v.mp4"] and len(segments) == 3
 
@@ -268,7 +274,7 @@ async def test_worker_with_random_init_model(monkeypatch, synthetic_video, rando
 
 async def test_worker_reports_checkpoint_mismatch(monkeypatch, synthetic_video, random_checkpoint):
     monkeypatch.setenv("LUMI_CNN_WEIGHTS", str(random_checkpoint))
-    config = load_config()
+    config = load_cnn_config()
     config = config.model_copy(update={"cnn": config.cnn.model_copy(update={"image_size": 256})})
     with pytest.raises(DetectorError, match="전처리"):
         async with asyncio.timeout(300):

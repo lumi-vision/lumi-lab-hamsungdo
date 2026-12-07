@@ -20,6 +20,9 @@ from . import EvidenceError
 
 async def get_gradcam(video_path: Path, segment: DetectedSegment, keyframes_ms: Sequence[int],
                       config: PipelineConfig, *, detector: CnnDetector | None = None) -> list[GradcamRegion]:
+    if config.cnn is None or config.evidence.gradcam is None:
+        # V2.5 기본 설정에는 CNN이 없다. 예전 CNN 작업 기록을 조회하더라도 워커를 띄우지 않고 실패로 알린다.
+        raise EvidenceError("CNN 확장 프로필(pipeline.cnn.yaml)이 꺼져 있어 Grad-CAM을 계산할 수 없습니다.")
     keyframes = sorted(set(int(ms) for ms in keyframes_ms))
     if not keyframes:
         raise EvidenceError("Grad-CAM을 계산할 키프레임이 없습니다.")

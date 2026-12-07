@@ -145,6 +145,8 @@ class CnnDetector:
     source = "cnn"
 
     def __init__(self, config: PipelineConfig, *, timeout_s: float = WORKER_TIMEOUT_S) -> None:
+        if config.cnn is None or config.evidence.gradcam is None:
+            raise DetectorError("CNN 설정이 없습니다. CNN 확장 프로필(pipeline.cnn.yaml)을 함께 읽은 설정으로 만드세요.")
         self.config = config
         self.timeout_s = timeout_s
 

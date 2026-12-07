@@ -14,6 +14,7 @@ import httpx2 as httpx
 import numpy as np
 import pytest
 
+from cnn_profile import load_cnn_config
 from lumi_pipeline.config import load_config
 from lumi_pipeline.contracts import (
     AdjacentScenes, DetectedSegment, GradcamRegion, KeyframeQuality, PatternMeasurement, SceneDescription,
@@ -249,8 +250,16 @@ def cam_item(ms, bbox=(0.1, 0.2, 0.3, 0.4)):
     return {"ms": ms, "frame_ms": float(ms), "bbox": list(bbox), "concentration": 0.4, "target_prob": 0.6}
 
 
+async def test_get_gradcam_needs_the_cnn_profile():
+    # V2.5 기본 설정에는 CNN·Grad-CAM 설정이 없다. 탐지기를 부르기 전에 멈춘다.
+    stub = StubCam([cam_item(400)])
+    with pytest.raises(EvidenceError, match="pipeline.cnn.yaml"):
+        await get_gradcam("v.mp4", segment(0, 2000), [400], load_config(), detector=stub)
+    assert stub.calls == []
+
+
 async def test_get_gradcam_validates_requests_and_results():
-    config = load_config()
+    config = load_cnn_config()
     seg = segment(0, 2000)
     stub = StubCam([cam_item(1200), cam_item(400)])
     regions = await get_gradcam("v.mp4", seg, [1200, 400, 400], config, detector=stub)
@@ -274,7 +283,7 @@ async def test_get_gradcam_validates_requests_and_results():
 async def test_get_gradcam_with_random_init_model(monkeypatch, stripes_video, random_checkpoint):
     monkeypatch.setenv("LUMI_CNN_WEIGHTS", str(random_checkpoint))
     async with asyncio.timeout(300):
-        regions = await get_gradcam(stripes_video, segment(0, 2000), [1200, 400], load_config())
+        regions = await get_gradcam(stripes_video, segment(0, 2000), [1200, 400], load_cnn_config())
     assert [region.ms for region in regions] == [400, 1200]
     for region in regions:
         x, y, width, height = region.bbox

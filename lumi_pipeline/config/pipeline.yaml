@@ -1,9 +1,11 @@
-# 게이트형 파이프라인 설정. 값은 시작 가설이며 Phase 7 캘리브레이션으로 조정한다.
+# 게이트형 파이프라인 설정(V2.5 기본). 값은 시작 가설이며 Phase 7 캘리브레이션으로 조정한다.
 # 이 파일의 sha256이 캐시 키(config_hash)에 들어가므로, 값을 바꾸면 결과가 새로 계산된다.
+# CNN 관련 설정(cnn 탐지기, Grad-CAM, CNN 트리거 기준값, 그 보강 도구)은 여기에 없다.
+# CNN 확장(V3)은 pipeline.cnn.yaml 프로필을 이 파일 위에 덮어써서 켠다(lumi_pipeline/config.py load_config).
 
 pipeline_version: gated-v1
 
-detector_sources:            # 유형별 판정 소스: cnn | vendor
+detector_sources:            # 유형별 판정 소스: vendor (CNN 확장 프로필에서만 cnn)
   # V2.5(docs/spec 02 §3): 판정은 규칙 엔진만 한다. 8종 모두 vendor. 여기에 cnn이 없으면 CNN 워커는 실행되지 않는다.
   휘도 플래시: vendor
   교집합: vendor
@@ -14,20 +16,6 @@ detector_sources:            # 유형별 판정 소스: cnn | vendor
   정적 공간 패턴: vendor
   동적 공간 패턴: vendor
 
-cnn:                         # CNN 확장(V3)용. 코드는 지우지 않고 detector_sources에서 꺼 둔다(docs/spec 11).
-  model: resnet18_trunc6      # 어댑터에서 모델 정의를 고르는 키
-  weights_env: LUMI_CNN_WEIGHTS
-  image_size: 384
-  letterbox_pad: 128
-  class_names: [안전, 휘도 플래시, 교집합, 빠른 장면 전환, 적색 플래시, 휘도 연장, 적색 연장, 정적 공간 패턴]
-  sample_fps: 5
-  threshold: 0.5
-  min_duration_ms: 500       # vendor 엔진의 정적 패턴 0.5초 지속 조건과 맞춤
-  merge_gap_ms: 300
-  segment_score: median      # median | p75 | mean
-  gradcam_layer: layer1      # 384 입력에서 64x96x96
-  score_class: 정적 공간 패턴  # argmax가 아니라 이 클래스의 softmax 확률을 점수로 사용
-
 evidence:
   keyframes:
     count: 3
@@ -37,8 +25,6 @@ evidence:
     max_saturated_ratio: 0.6 # 이보다 많이 포화된 프레임은 후보에서 제외
   measurement:
     sample_fps: 8            # 정적 패턴 측정(vendor 엔진 공간 측정)에 넣을 구간 프레임 간격
-  gradcam:
-    region_threshold: 0.5    # 히트맵 최댓값 대비 이 비율 이상인, 최댓값을 포함한 연결 영역을 bbox로 요약
   adjacent_scenes: 1         # 앞뒤 각각 몇 장면
   transcript: false
 
@@ -48,20 +34,12 @@ vlm:
   image_max_side: 448
 
 uncertainty_gate:
-  # V2.5(docs/spec 08 §1): CNN 트리거(SCORE_MARGIN·TEMPORAL_FLIP·EXPLANATION_MISMATCH·OOD)는 꺼 둔다.
-  # 규칙 엔진 구간에는 점수가 없다. 설정과 코드는 CNN 확장 때를 위해 남긴다.
+  # V2.5(docs/spec 08 §1): 켜는 트리거는 VLM_LOW_INFO뿐이다. 규칙 엔진 구간에는 점수가 없어
+  # CNN 트리거(SCORE_MARGIN·TEMPORAL_FLIP·EXPLANATION_MISMATCH·OOD)는 쓰지 않는다. 그 기준값은 pipeline.cnn.yaml에 있다.
   enabled: [VLM_LOW_INFO]
-  SCORE_MARGIN:
-    margin: 0.1              # |score - threshold| <= margin
   VLM_LOW_INFO:
     luma_saturated_ratio: 0.9   # 선택된 키프레임 평균 포화 비율
     keywords: ["불분명", "확인하기 어려", "알 수 없", "unclear", "cannot determine"]
-  TEMPORAL_FLIP:
-    min_crossings: 2
-  EXPLANATION_MISMATCH:
-    min_bbox_overlap: 0.1
-  OOD:
-    percentile: 95
 
 subtitles:
   warning_max_chars: 30      # 기존 contracts.clean_description 규칙
@@ -82,7 +60,3 @@ agent:                       # Phase 8: 게이트가 불확실로 표시한 구�
   clahe_tiles: 8             # CLAHE 격자 수(가로·세로)
   priorities:                # 사유 코드별로 시도할 도구 순서. 이미 있는 근거·해당 없는 도구는 예산을 쓰지 않고 건너뛴다
     VLM_LOW_INFO: [corrected_frames, median_composite, adjacent_scenes, transcript]
-    SCORE_MARGIN: [measure_pattern, get_gradcam]
-    TEMPORAL_FLIP: [get_gradcam, median_composite]
-    EXPLANATION_MISMATCH: [measure_pattern, get_gradcam]
-    OOD: [median_composite, adjacent_scenes]

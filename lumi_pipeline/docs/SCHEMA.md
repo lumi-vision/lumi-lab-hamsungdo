@@ -52,7 +52,10 @@
 ```
 
 사유 코드: `SCORE_MARGIN`, `VLM_LOW_INFO`, `TEMPORAL_FLIP`, `EXPLANATION_MISMATCH`, `OOD`.
-V2.5 기본 설정에서는 `VLM_LOW_INFO`만 켜져 있다. 나머지는 CNN 구간 전용이라 꺼 둔다(`docs/spec/docs/08_confidence_gate_policy.md` §1).
+V2.5 기본 설정(`config/pipeline.yaml`)에는 `VLM_LOW_INFO`만 있고 켜져 있다(`docs/spec/docs/08_confidence_gate_policy.md` §1).
+나머지 넷은 CNN 구간 전용이라, 그 기준값·보강 도구 순서·`cnn`·`evidence.gradcam` 설정과 함께 CNN 확장 프로필
+`config/pipeline.cnn.yaml`(V3)에만 있다. 프로필은 기본 설정 위에 덮어써서 읽고(`load_config(profiles=[...])`,
+매핑은 키별로 합치고 목록·값은 바꿈), `config_hash`는 기본 설정과 프로필을 함께 해시한다.
 
 ## SkipSubtitle
 
@@ -185,6 +188,7 @@ V2.5 기본 설정에서는 `VLM_LOW_INFO`만 켜져 있다. 나머지는 CNN �
 학습에 쓰지 않은 영상만 라벨링한다(PLAN 부록 A 주의점 2).
 
 `python -m lumi_pipeline.calibration.suggest_thresholds <csv>`는 검토표만 출력하고 `pipeline.yaml`은 바꾸지 않는다.
+CNN 트리거(SCORE_MARGIN·TEMPORAL_FLIP·OOD) 표는 `--profile lumi_pipeline/config/pipeline.cnn.yaml`을 줄 때만 만든다.
 
 ## OOD 기준 분포 파일
 

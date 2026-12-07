@@ -3,11 +3,16 @@
 잘못된 값·오타 키·중복 키는 시작 시 ``ConfigError``로 멈춘다. 숫자를 코드에 두지 않고 이 설정에서 읽는다.
 ``config_hash``(파일 sha256 앞 12자)는 캐시 키에 들어간다. Windows 체크아웃(CRLF)과 다른 OS(LF)에서
 같은 값이 나오도록 줄바꿈을 LF로 맞춘 뒤 계산한다.
+
+V2.5 기본 설정(pipeline.yaml)에는 CNN 관련 값이 없다. CNN 확장(V3)은 프로필 파일 pipeline.cnn.yaml을
+기본 설정 위에 덮어써서 켠다: ``load_config(profiles=[CNN_PROFILE_PATH])``.
+덮어쓰기 규칙: 매핑은 키별로 합치고, 목록·값은 프로필의 것으로 바꾼다. 프로필을 쓰면 해시에도 들어간다.
 """
 
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -20,6 +25,8 @@ from server.hazard_subtitles.contracts import DescribedHazard
 from .contracts import HAZARD_TYPES, AgentTool, DetectorSource, HazardType, ReasonCode, Text, VlmBackend
 
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent / "config" / "pipeline.yaml"
+CNN_PROFILE_PATH = DEFAULT_CONFIG_PATH.with_name("pipeline.cnn.yaml")   # CNN 확장(V3) 프로필
+CNN_TRIGGERS = ("SCORE_MARGIN", "TEMPORAL_FLIP", "EXPLANATION_MISMATCH", "OOD")
 SAFE_CLASS = "안전"  # CNN의 안전 클래스는 구간을 만들지 않는다.
 WEBPLAYER_SCENE_MAX_CHARS = 240  # 웹플레이어 danger_segments의 scene 상한(SCHEMA.md)
 WARNING_MAX_CHARS = next(m.max_length for m in DescribedHazard.model_fields["description"].metadata
@@ -83,7 +90,7 @@ class GradcamConfig(Section):
 class EvidenceConfig(Section):
     keyframes: KeyframesConfig
     measurement: MeasurementConfig
-    gradcam: GradcamConfig
+    gradcam: GradcamConfig | None = None    # CNN 확장 프로필에만 있다
     adjacent_scenes: int = Field(ge=0)
     transcript: bool
 
@@ -116,14 +123,26 @@ class OodConfig(Section):
 
 
 class GateConfig(Section):
-    """트리거 이름은 사유 코드와 같다(``getattr(gate, code)``). 꺼진 트리거도 설정은 둔다."""
+    """트리거 이름은 사유 코드와 같다(``getattr(gate, code)``).
+
+    VLM_LOW_INFO는 항상 둔다. CNN 트리거(CNN_TRIGGERS)의 설정은 CNN 확장 프로필에만 있고,
+    enabled에 넣은 트리거는 설정이 있어야 한다.
+    """
 
     enabled: Annotated[list[ReasonCode], AfterValidator(_unique)]
-    SCORE_MARGIN: ScoreMarginConfig
     VLM_LOW_INFO: VlmLowInfoConfig
-    TEMPORAL_FLIP: TemporalFlipConfig
-    EXPLANATION_MISMATCH: ExplanationMismatchConfig
-    OOD: OodConfig
+    SCORE_MARGIN: ScoreMarginConfig | None = None
+    TEMPORAL_FLIP: TemporalFlipConfig | None = None
+    EXPLANATION_MISMATCH: ExplanationMismatchConfig | None = None
+    OOD: OodConfig | None = None
+
+    @model_validator(mode="after")
+    def validate_enabled(self) -> GateConfig:
+        missing = [code for code in self.enabled if getattr(self, code) is None]
+        if missing:
+            raise ValueError(f"enabled에 넣은 트리거의 설정이 없습니다: {missing}. "
+                             f"CNN 트리거는 CNN 확장 프로필({CNN_PROFILE_PATH.name})에 있습니다.")
+        return self
 
 
 class AreaPhrase(Section):
@@ -170,7 +189,7 @@ class AgentConfig(Section):
 class PipelineConfig(Section):
     pipeline_version: Text
     detector_sources: dict[HazardType, DetectorSource]
-    cnn: CnnConfig
+    cnn: CnnConfig | None = None            # CNN 확장 프로필에만 있다
     evidence: EvidenceConfig
     vlm: VlmConfig
     uncertainty_gate: GateConfig
@@ -187,6 +206,11 @@ class PipelineConfig(Section):
         missing = [name for name in HAZARD_TYPES if name not in self.detector_sources]
         if missing:
             raise ValueError(f"detector_sources에 판정 소스가 없는 유형이 있습니다: {missing}")
+        if not self.cnn_hazard_types():
+            return self
+        if self.cnn is None or self.evidence.gradcam is None:
+            raise ValueError(f"cnn으로 판정하는 유형이 있으면 cnn·evidence.gradcam 설정이 필요합니다: "
+                             f"{self.cnn_hazard_types()}. CNN 확장 프로필({CNN_PROFILE_PATH.name})을 함께 읽으세요.")
         # CNN 임계값·점수 설정은 score_class 하나에 대한 것이다. 다른 유형까지 CNN으로 판정하려면
         # 유형별 설정을 먼저 추가해야 하므로, 같은 임계값을 조용히 재사용하지 않고 멈춘다.
         unsupported = [name for name in self.cnn_hazard_types() if name != self.cnn.score_class]
@@ -211,26 +235,52 @@ class _UniqueKeyLoader(yaml.SafeLoader):
         return super().construct_mapping(node, deep)
 
 
-def config_hash_of(raw: bytes) -> str:
-    return hashlib.sha256(raw.replace(b"\r\n", b"\n")).hexdigest()[:12]
+def config_hash_of(raw: bytes, *profiles: bytes) -> str:
+    """기본 설정 하나면 그 파일의 해시. 프로필을 덮어쓰면 프로필 내용까지 해시에 넣는다."""
+    digest = hashlib.sha256(raw.replace(b"\r\n", b"\n"))
+    for profile in profiles:
+        digest.update(b"\n--- profile ---\n" + profile.replace(b"\r\n", b"\n"))
+    return digest.hexdigest()[:12]
 
 
-def load_config(path: str | Path | None = None) -> PipelineConfig:
-    path = Path(path) if path is not None else DEFAULT_CONFIG_PATH
+def apply_profile(base: Mapping, profile: Mapping) -> dict:
+    """프로필을 기본 설정 위에 덮어쓴다. 매핑은 키별로 합치고, 목록·값은 프로필의 것으로 바꾼다."""
+    merged = dict(base)
+    for key, value in profile.items():
+        if isinstance(value, Mapping) and isinstance(merged.get(key), Mapping):
+            merged[key] = apply_profile(merged[key], value)
+        else:
+            merged[key] = value
+    return merged
+
+
+def _read_mapping(path: Path, kind: str) -> tuple[bytes, dict]:
     try:
         raw = path.read_bytes()
         data = yaml.load(raw.decode("utf-8-sig"), Loader=_UniqueKeyLoader)
     except OSError as exc:
-        raise ConfigError(f"파이프라인 설정 파일을 읽을 수 없습니다: {path}") from exc
+        raise ConfigError(f"파이프라인 {kind} 파일을 읽을 수 없습니다: {path}") from exc
     except (UnicodeDecodeError, yaml.YAMLError) as exc:
-        raise ConfigError(f"파이프라인 설정 파일 형식이 올바르지 않습니다 ({path}): {exc}") from exc
+        raise ConfigError(f"파이프라인 {kind} 파일 형식이 올바르지 않습니다 ({path}): {exc}") from exc
     if not isinstance(data, dict):
-        raise ConfigError(f"파이프라인 설정의 최상위는 키-값 매핑이어야 합니다: {path}")
+        raise ConfigError(f"파이프라인 {kind}의 최상위는 키-값 매핑이어야 합니다: {path}")
+    return raw, data
+
+
+def load_config(path: str | Path | None = None, *, profiles: Sequence[str | Path] = ()) -> PipelineConfig:
+    path = Path(path) if path is not None else DEFAULT_CONFIG_PATH
+    raw, data = _read_mapping(path, "설정")
+    profile_raws = []
+    for profile in map(Path, profiles):
+        profile_raw, profile_data = _read_mapping(profile, "프로필")
+        data = apply_profile(data, profile_data)
+        profile_raws.append(profile_raw)
     try:
         config = PipelineConfig.model_validate(data)
     except ValidationError as exc:
         details = "\n".join(f"- {'.'.join(map(str, error['loc'])) or '(최상위)'}: {error['msg']}"
                             for error in exc.errors())
-        raise ConfigError(f"파이프라인 설정 값이 올바르지 않습니다 ({path}):\n{details}") from exc
-    config._config_hash = config_hash_of(raw)
+        names = " + ".join(str(p) for p in (path, *profiles))
+        raise ConfigError(f"파이프라인 설정 값이 올바르지 않습니다 ({names}):\n{details}") from exc
+    config._config_hash = config_hash_of(raw, *profile_raws)
     return config

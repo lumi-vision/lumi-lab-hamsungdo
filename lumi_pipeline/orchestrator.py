@@ -171,8 +171,12 @@ class PipelineOrchestrator:
                  ood_reference: Sequence[float] | None = None) -> None:
         self.settings = settings
         self.config = config or load_config(os.getenv("LUMI_PIPELINE_CONFIG") or None)
-        self.detectors = dict(detectors) if detectors is not None else {
-            "cnn": CnnDetector(self.config), "vendor": VendorDetector()}
+        if detectors is None:
+            # CNN 탐지기는 CNN 확장 프로필로 cnn 설정이 있을 때만 만든다(V2.5 기본 설정에는 없음).
+            detectors = {"vendor": VendorDetector()}
+            if self.config.cnn is not None:
+                detectors["cnn"] = CnnDetector(self.config)
+        self.detectors = dict(detectors)
         if ood_reference is None and "OOD" in self.config.uncertainty_gate.enabled and os.getenv("LUMI_OOD_REFERENCE"):
             ood_reference = load_ood_reference(os.environ["LUMI_OOD_REFERENCE"])
         self.gate = UncertaintyGate(self.config, ood_reference=ood_reference)

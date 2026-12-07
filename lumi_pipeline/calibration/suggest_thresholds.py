@@ -215,16 +215,31 @@ def ood_reference_values(rows: Sequence[SignalRow]) -> list[float]:
     return [row.ood_entropy for row in rows if row.label == CORRECT and row.ood_entropy is not None]
 
 
-def default_candidates(config: PipelineConfig) -> dict[str, list[float]]:
+def current_values(config: PipelineConfig) -> dict[str, float]:
+    """설정에 있는 트리거의 현재 값. CNN 트리거는 CNN 확장 프로필을 읽었을 때만 있다."""
     gate = config.uncertainty_gate
-    margin, saturation = gate.SCORE_MARGIN.margin, gate.VLM_LOW_INFO.luma_saturated_ratio
-    crossings, percentile = gate.TEMPORAL_FLIP.min_crossings, gate.OOD.percentile
-    return {
-        "SCORE_MARGIN": [round(margin * factor, ROUND) for factor in MARGIN_FACTORS],
-        "TEMPORAL_FLIP": [float(crossings + step) for step in CROSSING_STEPS if crossings + step >= 1],
-        "VLM_LOW_INFO": [round(saturation + step, ROUND) for step in SATURATION_STEPS if 0 < saturation + step <= 1],
-        "OOD": sorted({*PERCENTILES, float(percentile)}),
-    }
+    values = {"VLM_LOW_INFO": gate.VLM_LOW_INFO.luma_saturated_ratio}
+    if gate.SCORE_MARGIN is not None:
+        values["SCORE_MARGIN"] = gate.SCORE_MARGIN.margin
+    if gate.TEMPORAL_FLIP is not None:
+        values["TEMPORAL_FLIP"] = float(gate.TEMPORAL_FLIP.min_crossings)
+    if gate.OOD is not None:
+        values["OOD"] = float(gate.OOD.percentile)
+    return values
+
+
+def default_candidates(config: PipelineConfig) -> dict[str, list[float]]:
+    current = current_values(config)
+    candidates = {"VLM_LOW_INFO": [round(current["VLM_LOW_INFO"] + step, ROUND) for step in SATURATION_STEPS
+                                   if 0 < current["VLM_LOW_INFO"] + step <= 1]}
+    if "SCORE_MARGIN" in current:
+        candidates["SCORE_MARGIN"] = [round(current["SCORE_MARGIN"] * factor, ROUND) for factor in MARGIN_FACTORS]
+    if "TEMPORAL_FLIP" in current:
+        crossings = int(current["TEMPORAL_FLIP"])
+        candidates["TEMPORAL_FLIP"] = [float(crossings + step) for step in CROSSING_STEPS if crossings + step >= 1]
+    if "OOD" in current:
+        candidates["OOD"] = sorted({*PERCENTILES, current["OOD"]})
+    return candidates
 
 
 TRIGGER_SETTINGS = {
@@ -238,11 +253,14 @@ TRIGGER_SETTINGS = {
 def build_report(rows: Sequence[SignalRow], config: PipelineConfig, *, bins: int = DEFAULT_BINS,
                  candidates: dict[str, Sequence[float]] | None = None) -> dict[str, Any]:
     gate = config.uncertainty_gate
+    current = current_values(config)
+    unconfigured = sorted(set(candidates or {}) - set(current))
+    if unconfigured:
+        raise ValueError(f"설정에 없는 트리거의 후보를 받았습니다: {unconfigured}. "
+                         "CNN 트리거는 CNN 확장 프로필(pipeline.cnn.yaml)을 함께 읽어야 합니다(--profile).")
     values = {**default_candidates(config), **(candidates or {})}
     table, ece = reliability(rows, bins)
     reference = ood_reference_values(rows)
-    current = {"SCORE_MARGIN": gate.SCORE_MARGIN.margin, "TEMPORAL_FLIP": float(gate.TEMPORAL_FLIP.min_crossings),
-               "VLM_LOW_INFO": gate.VLM_LOW_INFO.luma_saturated_ratio, "OOD": float(gate.OOD.percentile)}
     rules: dict[str, Callable[[SignalRow, float], bool]] = {
         "SCORE_MARGIN": lambda row, value: row.score_distance is not None
         and row.score_distance <= value + FLOAT_TOLERANCE,
@@ -250,7 +268,8 @@ def build_report(rows: Sequence[SignalRow], config: PipelineConfig, *, bins: int
         "VLM_LOW_INFO": lambda row, value: row.vlm_low_info or (
             row.saturated_ratio is not None and row.saturated_ratio >= value - FLOAT_TOLERANCE),
     }
-    if reference:
+    rules = {trigger: rule for trigger, rule in rules.items() if trigger in current}
+    if reference and "OOD" in current:
         cutoffs = {value: float(np.percentile(reference, value)) for value in values["OOD"]}
         rules["OOD"] = lambda row, value: row.ood_entropy is not None and row.ood_entropy >= cutoffs[value] - FLOAT_TOLERANCE
     candidate_tables = {
@@ -262,13 +281,14 @@ def build_report(rows: Sequence[SignalRow], config: PipelineConfig, *, bins: int
     labels = {name: sum(row.label == name for row in rows) for name in (*LABELS, UNLABELED)}
     return {
         "rows": len(rows), "labels": labels, "config_hash": config.config_hash,
-        "threshold": config.cnn.threshold,
+        "threshold": config.cnn.threshold if config.cnn is not None else None,
         "current_uncertain_ratio": _ratio(sum(row.gate_uncertain for row in rows), len(rows)),
         "reliability": {"bins": [asdict(item) for item in table], "ece": ece,
                         "labeled": sum(item.correct + item.wrong for item in table)},
         "error_bins": error_bins(table),
         "overlap": overlap_split(rows),
         "candidates": candidate_tables,
+        "ood_configured": "OOD" in current,
         "ood_reference_count": len(reference),
     }
 
@@ -337,7 +357,10 @@ def render_report(report: dict[str, Any]) -> str:
                           _percent(row["wrong_caught"], row["wrong_total"]),
                           _percent(row["correct_flagged"], row["correct_total"])) for row in table["rows"]])
         lines.append("")
-    if "OOD" not in report["candidates"]:
+    if not report["ood_configured"]:
+        lines += ["CNN 트리거(SCORE_MARGIN·TEMPORAL_FLIP·OOD)는 이 설정에 없습니다. "
+                  "검토하려면 --profile lumi_pipeline/config/pipeline.cnn.yaml을 함께 주세요.", ""]
+    elif "OOD" not in report["candidates"]:
         lines += ["### OOD", "", "맞음으로 라벨된 CNN 구간이 없어 기준 분포를 만들 수 없습니다.", ""]
     else:
         lines += [f"OOD 기준 분포는 맞음 CNN 구간 {report['ood_reference_count']}개로 만들었습니다. "
@@ -369,6 +392,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="라벨된 신호 CSV로 임계값 검토표를 출력합니다(설정은 바꾸지 않음).")
     parser.add_argument("csv", type=Path, help="export_signals로 만들고 label을 채운 CSV")
     parser.add_argument("--config", type=Path, help="pipeline.yaml 경로 (기본: LUMI_PIPELINE_CONFIG 또는 기본 설정)")
+    parser.add_argument("--profile", type=Path, action="append", default=[],
+                        help="기본 설정 위에 덮어쓸 프로필 (CNN 트리거 검토: lumi_pipeline/config/pipeline.cnn.yaml)")
     parser.add_argument("--bins", type=int, default=DEFAULT_BINS, help="신뢰도 표의 점수 구간 수")
     parser.add_argument("--margins", type=_values, help="SCORE_MARGIN.margin 후보 (예: 0.05,0.1,0.2)")
     parser.add_argument("--crossings", type=_values, help="TEMPORAL_FLIP.min_crossings 후보")
@@ -381,7 +406,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         ("SCORE_MARGIN", args.margins), ("TEMPORAL_FLIP", args.crossings),
         ("VLM_LOW_INFO", args.saturation), ("OOD", args.percentiles)) if values}
     try:
-        config = load_config(args.config or os.getenv("LUMI_PIPELINE_CONFIG") or None)
+        config = load_config(args.config or os.getenv("LUMI_PIPELINE_CONFIG") or None, profiles=args.profile)
         rows = read_signals(args.csv)
         report = build_report(rows, config, bins=args.bins, candidates=overrides)
         print(render_report(report), end="")

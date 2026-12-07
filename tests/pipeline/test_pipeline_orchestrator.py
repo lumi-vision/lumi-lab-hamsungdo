@@ -24,8 +24,8 @@ from server.hazard_subtitles.contracts import build_cues
 from server.hazard_subtitles.detector import REVISION, DetectorError
 from shared.config import Settings
 
-# 이 파일의 흐름 테스트는 CNN 정적 패턴 구간(점수·Grad-CAM)까지 다루므로 CNN 설정을 쓴다.
-# V2.5 기본 설정(CNN 꺼짐)은 test_default_config_never_runs_cnn에서 따로 확인한다.
+# 이 파일의 흐름 테스트는 CNN 정적 패턴 구간(점수·Grad-CAM)까지 다루므로 CNN 확장 프로필을 덮어쓴 설정을 쓴다.
+# V2.5 기본 설정(CNN 설정 없음)은 test_default_config_never_runs_cnn에서 따로 확인한다.
 CONFIG = load_cnn_config()
 
 
@@ -139,6 +139,17 @@ async def test_default_config_never_runs_cnn(tmp_path, pipeline_video, calls):
         assert ["동적 공간 패턴"] in [event.risk_types for event in result.warning.events]
     finally:
         await pipeline.close()
+
+
+async def test_default_detectors_follow_the_config(tmp_path):
+    # 탐지기를 넘기지 않으면 기본 설정에서는 규칙 엔진만 만든다. CNN 탐지기는 CNN 확장 프로필에서만 생긴다.
+    for config, expected in ((load_config(), {"vendor"}), (load_cnn_config(), {"vendor", "cnn"})):
+        settings = Settings(data_dir=tmp_path / f"data-{len(expected)}")
+        pipeline = PipelineOrchestrator(settings, config, describer=FakeSceneDescriber())
+        try:
+            assert set(pipeline.detectors) == expected
+        finally:
+            await pipeline.close()
 
 
 # --- 고정 순서 실행 ------------------------------------------------------------------------------------------

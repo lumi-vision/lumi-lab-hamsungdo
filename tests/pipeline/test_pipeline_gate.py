@@ -27,9 +27,9 @@ KEYFRAMES = [1100, 1500, 1900]
 
 
 def gate_config(tmp_path, enabled=None, **overrides):
-    """CNN 설정(cnn_profile)을 고쳐 임시 파일로 읽는다(설정 해시도 실제 파일 기준으로 계산된다).
+    """CNN 설정(기본 + pipeline.cnn.yaml)을 고쳐 임시 파일로 읽는다(설정 해시도 실제 파일 기준으로 계산된다).
 
-    CNN 트리거는 V2.5 기본 설정에서 꺼져 있으므로, 트리거 경계 검사는 CNN 설정을 바탕으로 한다.
+    CNN 트리거 설정은 V2.5 기본 설정에 없고 CNN 확장 프로필에만 있으므로, 트리거 경계 검사는 그 설정을 바탕으로 한다.
     """
     data = cnn_profile_data()
     if enabled is not None:
@@ -237,8 +237,8 @@ def test_explanation_mismatch_boundary(tmp_path):
 
 # --- OOD -------------------------------------------------------------------------------------------------
 
-UNIFORM = {name: 0.125 for name in load_config().cnn.class_names}
-CONFIDENT = {name: (0.93 if name == "정적 공간 패턴" else 0.01) for name in load_config().cnn.class_names}
+UNIFORM = {name: 0.125 for name in load_cnn_config().cnn.class_names}
+CONFIDENT = {name: (0.93 if name == "정적 공간 패턴" else 0.01) for name in load_cnn_config().cnn.class_names}
 
 
 def test_ood_score_is_normalized_entropy():

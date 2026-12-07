@@ -12,7 +12,7 @@ from lumi_pipeline.calibration import export_signals, suggest_thresholds
 from lumi_pipeline.calibration.export_signals import SIGNAL_COLUMNS, result_rows, store_results, write_signals
 from lumi_pipeline.calibration.suggest_thresholds import build_report, read_signals, render_report
 from cnn_profile import cnn_profile_data, load_cnn_config
-from lumi_pipeline.config import DEFAULT_CONFIG_PATH, load_config
+from lumi_pipeline.config import CNN_PROFILE_PATH, DEFAULT_CONFIG_PATH, load_config
 from lumi_pipeline.contracts import (
     DetectedSegment, GateDecision, GradcamRegion, KeyframeQuality, PatternMeasurement, PipelineResult,
     SceneDescription, SegmentEvidence, SegmentRecord, SkipSubtitle,
@@ -257,18 +257,33 @@ def test_read_rejects_missing_columns(tmp_path):
 
 
 def test_cli_writes_json_and_ood_reference_without_touching_config(tmp_path, capsys):
-    before = DEFAULT_CONFIG_PATH.read_bytes()
+    before = DEFAULT_CONFIG_PATH.read_bytes(), CNN_PROFILE_PATH.read_bytes()
     signals = write_csv(tmp_path / "signals.csv")
     report_path, reference_path = tmp_path / "report.json", tmp_path / "ood_reference.json"
-    assert suggest_thresholds.main([str(signals), "--margins", "0.05,0.3", "--json", str(report_path),
-                                    "--ood-reference", str(reference_path)]) == 0
+    assert suggest_thresholds.main([str(signals), "--profile", str(CNN_PROFILE_PATH), "--margins", "0.05,0.3",
+                                    "--json", str(report_path), "--ood-reference", str(reference_path)]) == 0
     output = capsys.readouterr().out
     assert "# 임계값 검토표" in output and "LUMI_OOD_REFERENCE" in output
     report = json.loads(report_path.read_text(encoding="utf-8"))
     assert sorted(candidates(report, "SCORE_MARGIN")) == [0.05, 0.3]
+    assert report["config_hash"] == load_cnn_config().config_hash and report["threshold"] == 0.5
     assert load_ood_reference(reference_path) == [0.1, 0.2, 0.3]
-    assert DEFAULT_CONFIG_PATH.read_bytes() == before                 # 설정 파일은 바꾸지 않는다
+    assert (DEFAULT_CONFIG_PATH.read_bytes(), CNN_PROFILE_PATH.read_bytes()) == before   # 설정 파일은 바꾸지 않는다
     assert suggest_thresholds.main([str(tmp_path / "없는 파일.csv")]) == 1
+
+
+def test_cli_without_cnn_profile_reviews_only_v2_triggers(tmp_path, capsys):
+    # V2.5 기본 설정에는 CNN 트리거 설정이 없다. 표는 VLM_LOW_INFO만 만들고, CNN 후보를 주면 멈춘다.
+    signals = write_csv(tmp_path / "signals.csv")
+    report_path = tmp_path / "report.json"
+    assert suggest_thresholds.main([str(signals), "--json", str(report_path)]) == 0
+    output = capsys.readouterr().out
+    assert "--profile" in output and "CNN 임계값 -" in output
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert list(report["candidates"]) == ["VLM_LOW_INFO"] and report["threshold"] is None
+    assert report["ood_configured"] is False and report["config_hash"] == load_config().config_hash
+    assert suggest_thresholds.main([str(signals), "--margins", "0.05"]) == 1
+    assert "pipeline.cnn.yaml" in capsys.readouterr().err
 
 
 # --- OOD 기준 분포 연결 -----------------------------------------------------------------------------------------
