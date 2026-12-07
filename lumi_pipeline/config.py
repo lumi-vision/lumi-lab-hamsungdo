@@ -22,7 +22,9 @@ from pydantic import (
 )
 
 from server.hazard_subtitles.contracts import DescribedHazard
-from .contracts import HAZARD_TYPES, AgentTool, DetectorSource, HazardType, ReasonCode, Text, VlmBackend
+from .contracts import (
+    HAZARD_TYPES, NEAR_CRITERIA_MEASURES, AgentTool, DetectorSource, HazardType, ReasonCode, Text, VlmBackend,
+)
 
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent / "config" / "pipeline.yaml"
 CNN_PROFILE_PATH = DEFAULT_CONFIG_PATH.with_name("pipeline.cnn.yaml")   # CNN 확장(V3) 프로필
@@ -122,6 +124,22 @@ class OodConfig(Section):
     percentile: float = Field(gt=0, le=100)
 
 
+class NearCriteriaConfig(Section):
+    """NEAR_CRITERIA(08 §1.1). 기준값 자체는 엔진 PSEConfig(detections.criteria)이고, 여기는 "근처"의 폭만 정한다."""
+
+    relative_margin: float = Field(ge=0, le=1, allow_inf_nan=False)   # 기준값의 ±비율 (정수 측정은 기준값 + 1까지)
+    types: Annotated[list[HazardType], AfterValidator(_unique)] = Field(min_length=1)
+
+    @field_validator("types")
+    @classmethod
+    def validate_types(cls, types: list[str]) -> list[str]:
+        unknown = [name for name in types if name not in NEAR_CRITERIA_MEASURES]
+        if unknown:
+            raise ValueError(f"측정값·기준값 이름이 정해지지 않은 유형입니다: {unknown}. "
+                             f"지금은 {', '.join(NEAR_CRITERIA_MEASURES)}만 비교할 수 있습니다.")
+        return types
+
+
 class GateConfig(Section):
     """트리거 이름은 사유 코드와 같다(``getattr(gate, code)``).
 
@@ -131,6 +149,7 @@ class GateConfig(Section):
 
     enabled: Annotated[list[ReasonCode], AfterValidator(_unique)]
     VLM_LOW_INFO: VlmLowInfoConfig
+    NEAR_CRITERIA: NearCriteriaConfig | None = None
     SCORE_MARGIN: ScoreMarginConfig | None = None
     TEMPORAL_FLIP: TemporalFlipConfig | None = None
     EXPLANATION_MISMATCH: ExplanationMismatchConfig | None = None
@@ -140,8 +159,9 @@ class GateConfig(Section):
     def validate_enabled(self) -> GateConfig:
         missing = [code for code in self.enabled if getattr(self, code) is None]
         if missing:
-            raise ValueError(f"enabled에 넣은 트리거의 설정이 없습니다: {missing}. "
-                             f"CNN 트리거는 CNN 확장 프로필({CNN_PROFILE_PATH.name})에 있습니다.")
+            hint = (f" CNN 트리거는 CNN 확장 프로필({CNN_PROFILE_PATH.name})에 있습니다."
+                    if set(missing) & set(CNN_TRIGGERS) else "")
+            raise ValueError(f"enabled에 넣은 트리거의 설정이 없습니다: {missing}.{hint}")
         return self
 
 

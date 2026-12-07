@@ -25,7 +25,8 @@ from mcp.shared.exceptions import McpError
 from mcp.types import CONNECTION_CLOSED
 from pydantic import ValidationError
 
-from server.contracts import B2_ENGINE_NAMES, B2_HAZARD_TYPES, B2_MODELS, DangerSegment, SavedSubtitle
+from server.contracts import (B2_ENGINE_NAMES, B2_HAZARD_TYPES, B2_MODELS, CORRECTION_CHECKED, Correction,
+                              DangerSegment, SavedSubtitle)
 
 MEASUREMENTS_FILE = "lumi-measurements.json"  # colab/b2_video.py writes it right after the original check
 MEASUREMENTS_FORMAT = "lumi-measurements/1"
@@ -199,6 +200,52 @@ def attach_pipeline(result, pipeline_result, model_id, pipeline_job_id):
         segments.append(explained)
     return {**result, "danger_segments": segments, "pipeline_job_id": pipeline_job_id,
             "pipeline_engine": B2_ENGINE_NAMES[model_id]}
+
+
+def overlaps(segment, other):
+    return segment.risk == other.risk and segment.start < other.end and other.start < segment.end
+
+
+def correction_record(model_id, analysis_mode, job_status, result=None):
+    """`correction` (spec 02 §5) of a LUMI analysis job in the given web job state, or None for other models.
+
+    Only the web result is read; the engine is never run again. A segment is `verified` only when a candidate
+    passed the same engine's re-check and the processed video has no danger segment of its type over its span.
+    Segment ids come from the attached pipeline, so a result without them lists no segments.
+    """
+    if model_id not in B2_MODELS:
+        return None
+    result = result or {}
+    if analysis_mode == "detect":
+        status = "not_requested"
+    elif job_status in ("failed", "cancelled"):
+        status = job_status
+    elif job_status != "completed":
+        status = "running"
+    else:
+        status = "completed" if result.get("verified_strengths") else "no_verified_candidate"
+    strengths, segments = [], []
+    if status in CORRECTION_CHECKED:
+        for choice in result.get("verified_strengths") or []:
+            filename = choice.get("filename") or choice["url"].rsplit("/", 1)[-1]
+            strengths.append({"reduction_percent": choice["reduction_percent"], "filename": filename,
+                              "corrections": choice.get("corrections", [])})
+        # A processed segment that is not readable could hide a detection: then no segment counts as verified.
+        try:
+            processed = [DangerSegment.model_validate(item) for item in result.get("processed_danger_segments") or []]
+        except ValidationError:
+            processed = None
+        for value in result.get("danger_segments") or []:
+            try:
+                segment = DangerSegment.model_validate(value)
+            except ValidationError:
+                continue
+            if segment.segment_id is not None:
+                passed = (status == "completed" and processed is not None
+                          and not any(overlaps(segment, other) for other in processed))
+                segments.append({"segment_id": segment.segment_id, "status": "verified" if passed else "failed"})
+    return Correction(status=status, engine={"model_id": model_id, "name": B2_ENGINE_NAMES[model_id]},
+                      verified_strengths=strengths, segments=segments).model_dump()
 
 
 def skip_caption(status, scene="", reason="", low_info=False):
@@ -396,6 +443,9 @@ class PipelineLink:
         if job["status"] == "completed" and isinstance(job.get("result"), dict):
             # The analysis finished first; otherwise `explain_result` attaches it when the analysis finishes.
             values["result"] = attach_pipeline(job["result"], result, job["model_id"], pipeline_job_id)
+            # The correction record names segments by pipeline id: fill them in now (spec 02 §5).
+            values["correction"] = correction_record(job["model_id"], job.get("analysis_mode", "verify"),
+                                                     "completed", values["result"])
         self.patch(job_id, **values)
 
     def explain_result(self, job_id, result, out):

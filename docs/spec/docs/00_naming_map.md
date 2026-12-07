@@ -32,7 +32,7 @@
 | 위험 구간 | `DangerSegment{start, end, risk, scene}` (초, `[start, end)`) | `DetectedSegment{segment_id, start_ms, end_ms, hazard_type, source, …}` | ms = round(초 × 1000). 되돌릴 때 `export.to_danger_segments` |
 | 장면 설명 | `DangerSegment.scene` (240자) | `SkipSubtitle.scene_line` (+ `reason_line`, `low_info`) | `scene` ← `scene_line`. `reason_line`·`low_info`는 웹 계약에 필드를 추가(04 §2) |
 | 프레임 측정·기준값 | 엔진 `frame_metrics_df`, `PSEConfig` (현재 웹 래퍼는 저장 안 함) | `detections.measurements`, `detections.criteria` | 래퍼에서 저장 추가 후 그대로 전달 (02 §4) |
-| 보정 결과 | `verified_strengths[]{reduction_percent, output_path, corrections}`, `processed_danger_segments` | `PipelineResult.correction` (02 §5) | 어댑터가 웹 결과를 그대로 옮김 |
+| 보정 결과 | `verified_strengths[]{reduction_percent, output_path, corrections}`, `processed_danger_segments` | `PipelineResult.correction` (02 §5) | 웹 백엔드가 웹 결과에서 만들어 웹 작업 기록의 `correction`에 둔다(M5). 구간은 파이프라인 `segment_id`로 부른다 |
 | 검사 유형 선택 | `hazard_types` (버전이 지원하는 유형 중 선택, `B2_HAZARD_TYPES`) | `detections.hazard_types_checked` | 선택하지 않은 유형·버전이 지원하지 않는 유형은 "검사 안 함"으로 구분 |
 | 분석 모드 | `analysis_mode: detect / verify` | — | `detect`면 보정 없음(`correction.status: not_requested`) |
 | 챗봇 | `HazardQuestion{question, video_id, model_id, analysis_job_id, at_seconds, view}` | `ask_hazard_question(question, …, pipeline_job_id, segment_id)` | 어댑터가 `at_seconds`로 `segment_id`를 찾는다 |
@@ -83,8 +83,8 @@
 
 | V2.1 | 로컬 코드 | 비고 |
 |---|---|---|
-| `gate_status: sufficient / needs_more / limited` | `GateDecision{uncertain: bool, reasons: [ReasonCode], config_hash}` | `uncertain=false` ≈ sufficient, `uncertain=true` ≈ needs_more. limited는 자막 쪽 `SkipSubtitle.low_info=true`로 표현 |
-| `low_confidence` (CNN 경계) | `SCORE_MARGIN` | V2.4: 꺼 둠(규칙 엔진에는 점수가 없음). 규칙 엔진의 대응 사유는 `NEAR_CRITERIA` **[미구현]** |
+| `gate_status: sufficient / needs_more / limited` | `GateDecision{uncertain: bool, reasons: [ReasonCode], config_hash, criteria}` | `uncertain=false` ≈ sufficient, `uncertain=true` ≈ needs_more. limited는 자막 쪽 `SkipSubtitle.low_info=true`로 표현 |
+| `low_confidence` (CNN 경계) | `SCORE_MARGIN` | V2.4: 꺼 둠(규칙 엔진에는 점수가 없음). 규칙 엔진의 대응 사유는 `NEAR_CRITERIA` [현행, M5] |
 | `low_confidence` / `missing` (장면 서술) | `VLM_LOW_INFO` | 장면 설명 없음·정보 부족 표현·키프레임 포화를 모두 포함 |
 | `conflict` (CNN–측정) | `EXPLANATION_MISMATCH` | V2.4: 꺼 둠(판정과 측정이 같은 엔진). CNN 확장 시 사용 |
 | (없음) | `TEMPORAL_FLIP`, `OOD` | CNN 전용. V2.4에서 꺼 둠 |

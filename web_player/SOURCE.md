@@ -220,6 +220,48 @@ M3에서 `detections`로 옮길 때는 판정 열을 뺀다. 이런 열은 1.0�
 - `unreachable` 판별: 연결 실패·무응답·연결 끊김은 "꺼짐"이고, 도구 오류·잘못된 인자·형식 오류는 "꺼짐"이 아니다.
 - 실제 환경(조건부): 루트 서버에서 `warning_line`이 템플릿이고 경고에 장면 문장이 없다. 서버를 끈 뒤에는 사본으로 같은 자막이 나온다.
 
+### M5: 엔진 버전 표시, `correction` 기록, `NEAR_CRITERIA`
+
+명세 07 §2 M5(04 §2.3, 02 §5, 08 §1.1, V02~V05, G04·G05).
+
+| 파일 | 변경 | 이유 |
+| --- | --- | --- |
+| `web/engine-label.js` (새 파일) | 엔진 이름·실험 모델·"검사하지 않음"을 정하는 순수 함수(`jobTitle`, `resultStatus`, `dangerViewPrefix`, `skipCaptionTitle`, `uncheckedHazardTypes`). `index.html`과 `tools/build_preview.py`에 `app.js` 앞으로 넣었다 | 화면 규칙을 Node로 테스트하려고 DOM 코드와 나눔 |
+| `web/app.js` | 작업 목록 제목, 결과 상태(`#result-status`, 툴팁 포함), 위험 타임라인 접두어(이전 `B2 ` → `루미 1.0 `), 건너뛴 뒤 자막 툴팁을 위 함수로 만든다. `lumi-partial-1-1` 하드코딩 제거 | 04 §2.3 |
+| `web/danger-skip.js` | `engineTitle` 옵션. 건너뛴 순간의 엔진 이름을 `#skip-caption`의 `title`에 넣고, 자막을 지울 때 함께 지운다 | 늦게 온 설명도 건너뛴 작업의 이름을 단다 |
+| `server/main.py` | `/api/config`에 전체 유형 목록 `hazard_types`. 루미 작업의 `correction`을 시작(`running`/`not_requested`)·완료·실패·취소·재시작(진행 중이던 작업 → `failed`) 때 기록 | V02, 02 §5 |
+| `server/contracts.py` | `Correction`(·`CorrectionEngine`·`CorrectionStrength`·`CorrectionSegment`) 계약. 통과 후보는 `completed`에만, 구간 상태는 재검사가 끝난 상태에만, `no_verified_candidate`에는 `verified` 구간 없음, 엔진 이름은 모델과 맞아야 함 | 02 §5 |
+| `server/pipeline_adapter.py` | `correction_record`. 파이프라인이 분석보다 늦게 끝나 구간 id를 붙일 때 `correction.segments`를 다시 채운다 | 구간은 파이프라인 `segment_id`로 부름 |
+| `LUMI-preview.html` | 다시 생성 | |
+| 테스트 | `tests/test_engine_label.cjs`(새), `tests/test_correction.py`(새), `tests/test_danger_skip.cjs`(툴팁), `tests/test_app.py`(설정·스크립트) | 아래 "확인한 것" |
+
+**정한 부분**
+1. **`correction`은 작업 기록 최상위에 둔다.** 명세 이름은 `PipelineResult.correction`이지만, 분석 결과가 생기기 전(`running`)과 실패·취소 뒤에도 상태가 있어야 해서 결과(`result`) 안이 아니라 `pipeline_status`처럼 작업 기록에 둔다. 루미 1.0·1.1 작업에만 있다.
+2. **`segments`는 재검사가 끝났을 때만 채운다.** `completed`·`no_verified_candidate`에서 파이프라인 `segment_id`가 붙은 원본 구간마다 하나씩 둔다. `verified`는 통과 후보가 있고 보정본 위험 구간 중 같은 유형이 그 구간과 겹치지 않을 때만이다. 통과 후보가 없으면 모두 `failed`, 보정본 구간을 읽을 수 없으면 아무 구간도 `verified`가 아니다. 파이프라인이 없으면 비어 있다.
+3. **원본만 검사(`detect`)는 작업 상태와 상관없이 `not_requested`다.** 보정을 요청하지 않았으므로 실패·취소도 보정 실패가 아니다.
+4. **M5 이전 작업 기록에는 만들지 않는다.** 재시작 때 `correction`이 있던 진행 중 작업만 `failed`로 바꾼다.
+5. **루미 엔진 판별은 모델 형식 `b2`로 한다.** 내장 1.0·1.1만 이 형식이고 업로드 모델은 확장자가 형식이 된다. 그 밖의 모델은 모두 `실험 모델 결과`로 표시한다(서버는 M3부터 파이프라인 설명을 실행하지 않음).
+6. **"검사하지 않음"은 엔진이 지원하지 않는 유형만이다.** `/api/config`의 `hazard_types`에서 그 엔진의 `lumi_hazard_types`를 뺀다. 사용자가 고르지 않은 유형은 이전처럼 "선택 N유형"과 툴팁으로 나타낸다. 유형 목록이 없는 단독 미리보기에서는 엔진 이름만 보인다.
+7. **결과 상태에 엔진 이름이 늘 나온다.** 그래서 전체 유형을 보정 검증한 결과처럼 이전에 상태가 비어 있던 경우에도 `루미 1.1`이 보인다.
+
+**파이프라인 `NEAR_CRITERIA`(루트 `lumi_pipeline`, 같은 커밋).** 규칙 엔진 구간(정적·동적 공간 패턴)의 같은 버전 측정 중앙값이 같은 버전 기준값 근처면 사유 `NEAR_CRITERIA`를 붙이고, `GateDecision.criteria`에 비교 기록(`compared`/`no_measurement`/`no_criteria`/`not_comparable`)을 남긴다. 판정은 바꾸지 않는다. 자막 `reason_line`은 `화면의 약 41%로 기준에 가까운 반복 무늬가 있어 건너뛰었어요.`처럼 기준에 가깝다는 사실만 밝히고, `warning_line`은 그대로 유형 템플릿이다. 측정 `source`가 판정 엔진과 다르면 `not_comparable`이고 기준 비교·면적 표현에 쓰지 않는다(V04). 정한 부분:
+- 정수 측정(`pattern_pairs`)의 근처는 명세 예("6 → 6~7") 그대로 `기준값 ≤ 값 ≤ 기준값 + 1`이다. 실수 측정은 `±relative_margin`(10%)이다.
+- CNN 구간은 대상이 아니다(V3에서 다시 정함). PySide6 경로(A1 엔진 판정 + A1 측정)는 같은 엔진이지만 기준값이 없어 `no_criteria`다.
+- 기준 근접 문구가 면적 표현을 대신한다. CNN 프로필도 `NEAR_CRITERIA`를 켠다.
+- 보강 에이전트는 `NEAR_CRITERIA`를 해결하지 않고, 다시 쓴 자막에도 기준 근접 문구를 유지한다.
+자세한 규칙은 명세 08 §1.1과 `lumi_pipeline/docs/SCHEMA.md` `GateDecision`에 있다.
+
+**Neo4j 원칙(문서만, 구현은 K-5).** 사용자 결정에 따라 명세 13 §3.1·§3.3을 고쳤다. Neo4j는 AuraDB Free(`neo4j+s://`)이고 접속 정보는 `.env`의 `NEO4J_URI`·`NEO4J_USER`·`NEO4J_PASSWORD`다. 3일 동안 쓰지 않으면 정지되므로, 연결할 수 없으면 K-5 테스트(K02, K05)는 건너뛴다. Neo4j에는 PDF 본문을 올리지 않고 구절의 위치(쪽, 절, 짧은 시작·끝 문구)만 넣는다.
+
+**확인한 것**
+- 작업 목록: `루미 1.0 · 보정 검증`, `루미 1.1 · 원본 검사`, 실험 모델은 `{이름} · 실험 모델 결과`.
+- V02: 1.0 결과 상태가 `루미 1.0 · 원본 검사 완료 · 동적 공간 패턴 검사하지 않음`이고, 감광 0% 결과도 끝에 같은 문구가 붙는다. 어느 문구도 동적 공간 패턴을 "미검출·검출 안 됨·없음"으로 말하지 않는다. `/api/config`의 전체 유형에서 1.0 유형을 빼면 `동적 공간 패턴` 하나다.
+- V05: ROI 1.2·업로드 모델 결과는 `실험 모델 결과`이고 타임라인 접두어가 없다. 서버는 `correction`도 파이프라인 필드도 만들지 않는다.
+- 1.1 결과에는 "검사하지 않음"이 없고, 유형을 골랐으면 `선택 N유형`과 툴팁 목록이 나온다.
+- 툴팁: 건너뛴 순간의 엔진 이름이 붙고, 그 뒤 다른 결과를 골라도 늦게 온 설명은 처음 이름을 유지한다. 다른 결과를 열면 지워진다.
+- `correction`: 원본만 검사 → `not_requested`, 진행 중 → `running`, 통과 후보 있음 → `completed`(파일 이름·보정 종류·구간 `verified`), 없음 → `no_verified_candidate`(구간 모두 `failed`), 실패·취소·재시작 → `failed`/`cancelled`. 파이프라인이 먼저 끝나든 나중에 끝나든 같은 기록이 된다. 보정본에 같은 유형이 겹치면 그 구간은 `failed`이고, 다른 유형이나 끝에 닿기만 한 구간은 영향이 없다. 맞지 않는 기록(다른 엔진 이름, 실행 중인데 통과 후보, V2.3 상태 값 등)은 계약이 거부한다.
+- 버전 분리: 같은 영상의 1.0·1.1 작업은 각자의 파이프라인 작업만 읽는다(M4 테스트 그대로 통과).
+
 ## 테스트 실행
 
 웹플레이어 의존성(`mcp==1.30.0`, `fastapi` 등)이 루트(`mcp==2.3.0`)와 달라서 전용 가상환경을 쓴다. `.venv/`는 `web_player/.gitignore`에 들어 있다.
@@ -231,6 +273,7 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider
 node tests\test_local_preview.cjs
 node tests\test_danger_skip.cjs
+node tests\test_engine_label.cjs
 ```
 
 실제 루미 엔진 테스트(`tests/test_measurements.py`의 `test_real_engines_*`)는 `LUMI_B2_PYTHON`에 torch·OpenCV·pandas가 있는 Python을 지정했을 때만 돈다. 합성 영상으로 다음을 실행한다.

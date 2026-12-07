@@ -23,7 +23,8 @@ function mergeDangerSegments(segments) {
 }
 
 // describe(range) resolves to the saved explanation of a skipped range ({status, scene, reason}) or null.
-function createDangerSkip(video, compare, caption, button, {riskLabel, timeLabel, isCompare, describe}) {
+// engineTitle() names the engine of the playing result for the caption tooltip (spec 04 §2.3).
+function createDangerSkip(video, compare, caption, button, {riskLabel, timeLabel, isCompare, describe, engineTitle}) {
   const offerBefore = 3;
   const seekTolerance = 0.25;
   let segments = [];
@@ -51,6 +52,7 @@ function createDangerSkip(video, compare, caption, button, {riskLabel, timeLabel
     captionToken++;
     caption.hidden = true;
     caption.textContent = "";
+    caption.title = "";
   }
 
   function riskText(range) {
@@ -58,10 +60,11 @@ function createDangerSkip(video, compare, caption, button, {riskLabel, timeLabel
     return risks.slice(0, 3).join(" · ") + (risks.length > 3 ? " 외" : "");
   }
 
-  function showText(notice) {
+  function showText(notice, title) {
     clearTimeout(captionTimer);
     caption.hidden = false;
     caption.textContent = notice;
+    caption.title = title;
     captionTimer = setTimeout(clearCaption, Math.min(8000, Math.max(3500, notice.length * 85)));
   }
 
@@ -78,12 +81,14 @@ function createDangerSkip(video, compare, caption, button, {riskLabel, timeLabel
 
   // Called only once the video has reached the end of the range, so "건너뜀" is never shown for a skip that
   // did not happen. The hazard types show at once; a saved explanation replaces them when it arrives.
+  // The engine is read at the skip: a late explanation belongs to the result that was playing then.
   function showSkipped(range) {
     const token = ++captionToken;
-    showText(skipCaption(range));
+    const title = engineTitle?.() || "";
+    showText(skipCaption(range), title);
     if (!describe) return;
     Promise.resolve().then(() => describe(range)).then(description => {
-      if (token === captionToken && description) showText(skipCaption(range, description));
+      if (token === captionToken && description) showText(skipCaption(range, description), title);
     }, () => {});
   }
 

@@ -124,7 +124,7 @@ async def test_default_config_never_runs_cnn(tmp_path, pipeline_video, calls):
     try:
         assert "cnn=" not in pipeline.model_version()
         assert pipeline.capabilities()["detector_sources"] == {name: "vendor" for name in CONFIG.detector_sources}
-        assert pipeline.capabilities()["gate_triggers"] == ["VLM_LOW_INFO"]
+        assert pipeline.capabilities()["gate_triggers"] == ["VLM_LOW_INFO", "NEAR_CRITERIA"]
         started = await pipeline.start(str(pipeline_video))
         status = await finish(pipeline, started["job_id"])
         assert status["status"] == "completed", status
@@ -134,6 +134,9 @@ async def test_default_config_never_runs_cnn(tmp_path, pipeline_video, calls):
         # Grad-CAM은 CNN 구간에만 하므로 한 번도 부르지 않는다. 측정은 정적 공간 패턴에만 한다.
         assert [call[0] for call in calls] == ["measure_pattern"]
         assert all(r.evidence.gradcam is None and r.gate.reasons == [] for r in result.segments)
+        # detections 없이 돈 규칙 엔진 구간에는 같은 버전 기준값이 없어 NEAR_CRITERIA를 판정하지 않는다.
+        assert [r.gate.criteria.status for r in result.segments if r.gate.criteria] != []
+        assert all(r.gate.criteria.status != "compared" for r in result.segments if r.gate.criteria)
         dynamic = result.segments[2]
         assert dynamic.subtitle.reason_line == REASON_TEMPLATES["동적 공간 패턴"]
         assert ["동적 공간 패턴"] in [event.risk_types for event in result.warning.events]

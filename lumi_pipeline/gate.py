@@ -17,6 +17,12 @@ enabled 목록에 있는 트리거만 실행한다(트리거 이름 = 사유 코
   Grad-CAM이나 측정이 없는 구간은 대상이 아니다.
 - OOD: 구간 클래스 평균 확률(model_extra.class_means)의 정규화 엔트로피 >= 기준 분포의 percentile 분위수.
   기준 분포는 Phase 7에서 학습에 쓰지 않은 영상으로 만든다. OOD를 켰는데 기준 분포가 없으면 시작할 때 멈춘다.
+- NEAR_CRITERIA(V2.5 M5, docs/spec 08 §1.1): 규칙 엔진이 판정한 대상 유형(types) 구간에서, 판정한 엔진 버전의
+  프레임 측정(detections.measurements → model_extra.frame_measurements)의 구간 중앙값이 같은 버전 기준값
+  (detections.criteria → model_extra.criteria) 근처면 켠다. 비교하는 측정·기준값 이름은 contracts.NEAR_CRITERIA_MEASURES.
+  근처: 기준값의 ±relative_margin 안. 정수 측정(명암 쌍)은 기준값 이상 기준값 + 1 이하(명세 예: 6 → 6~7).
+  같은 버전 측정이 없거나(다른 엔진 측정뿐이면 not_comparable) 기준값이 없으면 판단하지 않고 그 상태만 남긴다.
+  판정은 그대로다. 비교 기록(GateDecision.criteria)은 자막·답변이 "기준에 가깝다"고 밝힐 때만 쓴다.
 """
 
 from __future__ import annotations
@@ -31,8 +37,12 @@ from typing import Callable
 
 import numpy as np
 
-from .config import PipelineConfig, VlmLowInfoConfig
-from .contracts import REASON_CODES, DetectedSegment, GateDecision, SceneDescription, SegmentEvidence
+from .config import NearCriteriaConfig, PipelineConfig, VlmLowInfoConfig
+from .contracts import (
+    INTEGER_MEASURES, NEAR_CRITERIA_MEASURES, REASON_CODES, CriteriaCheck, CriteriaComparison, DetectedSegment,
+    GateDecision, SceneDescription, SegmentEvidence,
+)
+from .tools.measure import same_engine
 
 # 부동소수 비교 오차(예: 0.8 - 0.7 = 0.10000000000000009). 판정 임계값이 아니라 계산 오차 보정용이다.
 FLOAT_TOLERANCE = 1e-9
@@ -112,6 +122,53 @@ def ood_score(segment: DetectedSegment) -> float | None:
     return entropy / math.log(len(values))
 
 
+def _median_or_none(values: object, label: str) -> float | None:
+    if isinstance(values, (str, bytes)) or not isinstance(values, Sequence):
+        raise GateError(f"{label} 형식이 올바르지 않습니다.")
+    present = _numbers([value for value in values if value is not None], label)
+    return median(present) if present else None
+
+
+def is_near(measure: str, value: float, threshold: float, settings: NearCriteriaConfig) -> bool:
+    if measure in INTEGER_MEASURES:
+        return threshold - FLOAT_TOLERANCE <= value <= threshold + 1 + FLOAT_TOLERANCE
+    return abs(value - threshold) <= settings.relative_margin * abs(threshold) + FLOAT_TOLERANCE
+
+
+def criteria_comparison(segment: DetectedSegment, evidence: SegmentEvidence,
+                        settings: NearCriteriaConfig) -> CriteriaComparison | None:
+    """NEAR_CRITERIA 비교 기록. 대상이 아니면(CNN 구간, types 밖 유형) None.
+
+    같은 버전 측정·기준만 쓴다: 둘 다 detections로 받은 판정 엔진의 값(model_extra)이다. 그 측정이 없을 때
+    다른 엔진으로 잰 측정(evidence.measurement)이 있어도 기준과 비교하지 않고 not_comparable로 남긴다.
+    """
+    measures = NEAR_CRITERIA_MEASURES.get(segment.hazard_type)
+    if segment.source != "vendor" or measures is None or segment.hazard_type not in settings.types:
+        return None
+    frames = segment.extra.get("frame_measurements")
+    criteria = segment.extra.get("criteria")
+    if criteria is not None and not isinstance(criteria, dict):
+        raise GateError("model_extra.criteria 형식이 올바르지 않습니다.")
+    if frames is None:
+        other = evidence.measurement is not None and not same_engine(segment, evidence.measurement)
+        return CriteriaComparison(status="not_comparable" if other else
+                                  "no_criteria" if not criteria else "no_measurement")
+    if not isinstance(frames, dict):
+        raise GateError("model_extra.frame_measurements 형식이 올바르지 않습니다.")
+    checks, measured = [], False
+    for measure, name in measures:
+        value = _median_or_none(frames.get(measure, []), f"model_extra.frame_measurements.{measure}")
+        measured = measured or value is not None
+        if value is None or not criteria or name not in criteria:
+            continue
+        threshold = _numbers([criteria[name]], f"model_extra.criteria.{name}")[0]
+        checks.append(CriteriaCheck(measure=measure, criterion=name, value=value, threshold=threshold,
+                                    near=is_near(measure, value, threshold, settings)))
+    if checks:
+        return CriteriaComparison(status="compared", checks=checks)
+    return CriteriaComparison(status="no_criteria" if measured else "no_measurement")
+
+
 def load_ood_reference(path: str | Path) -> list[float]:
     """calibration.suggest_thresholds --ood-reference로 만든 JSON에서 기준 분포(정규화 엔트로피)를 읽는다."""
     try:
@@ -166,6 +223,11 @@ def _ood(gate: UncertaintyGate, segment: DetectedSegment, evidence: SegmentEvide
     return score is not None and score >= gate.ood_cutoff - FLOAT_TOLERANCE
 
 
+def _near_criteria(gate: UncertaintyGate, segment: DetectedSegment, evidence: SegmentEvidence) -> bool:
+    comparison = criteria_comparison(segment, evidence, gate.settings.NEAR_CRITERIA)
+    return comparison is not None and bool(comparison.near_checks())
+
+
 Trigger = Callable[["UncertaintyGate", DetectedSegment, SegmentEvidence], bool]
 TRIGGERS: dict[str, Trigger] = {
     "SCORE_MARGIN": _score_margin,
@@ -173,6 +235,7 @@ TRIGGERS: dict[str, Trigger] = {
     "TEMPORAL_FLIP": _temporal_flip,
     "EXPLANATION_MISMATCH": _explanation_mismatch,
     "OOD": _ood,
+    "NEAR_CRITERIA": _near_criteria,
 }
 
 
@@ -197,4 +260,7 @@ class UncertaintyGate:
 
     def evaluate(self, segment: DetectedSegment, evidence: SegmentEvidence) -> GateDecision:
         reasons = [code for code in self.enabled if TRIGGERS[code](self, segment, evidence)]
-        return GateDecision(uncertain=bool(reasons), reasons=reasons, config_hash=self.config.config_hash)
+        criteria = (criteria_comparison(segment, evidence, self.settings.NEAR_CRITERIA)
+                    if "NEAR_CRITERIA" in self.enabled else None)
+        return GateDecision(uncertain=bool(reasons), reasons=reasons, config_hash=self.config.config_hash,
+                            criteria=criteria)

@@ -45,10 +45,12 @@ def test_default_config_loads_with_documented_values():
     config = load_config()
     assert config.pipeline_version == "gated-v1"
     assert set(config.detector_sources) == set(HAZARD_TYPES)
-    # V2.5(docs/spec 02 §3, 08 §1): 8종 모두 규칙 엔진 판정, 켜는 트리거는 VLM_LOW_INFO뿐.
+    # V2.5(docs/spec 02 §3, 08 §1): 8종 모두 규칙 엔진 판정, 켜는 트리거는 VLM_LOW_INFO와 NEAR_CRITERIA.
     assert set(config.detector_sources.values()) == {"vendor"} and config.cnn_hazard_types() == []
-    assert config.uncertainty_gate.enabled == ["VLM_LOW_INFO"]
+    assert config.uncertainty_gate.enabled == ["VLM_LOW_INFO", "NEAR_CRITERIA"]
     assert config.uncertainty_gate.VLM_LOW_INFO.luma_saturated_ratio == 0.9
+    near = config.uncertainty_gate.NEAR_CRITERIA
+    assert near.relative_margin == 0.1 and near.types == ["정적 공간 패턴", "동적 공간 패턴"]   # 08 §1.1 예
     assert config.subtitles.warning_max_chars == 30
     assert config.agent.enabled is False
     assert config.config_hash == config_hash_of(DEFAULT_CONFIG_PATH.read_bytes())
@@ -60,12 +62,15 @@ def test_default_config_has_no_cnn_settings():
     config = load_config()
     assert config.cnn is None and config.evidence.gradcam is None
     assert all(getattr(config.uncertainty_gate, code) is None for code in CNN_TRIGGERS)
-    assert set(config.agent.priorities) == {"VLM_LOW_INFO"}
+    # NEAR_CRITERIA는 측정이 비어 있을 때만 measure_pattern(05 §2.1). 해결 개념이 없어 다른 도구는 없다.
+    assert config.agent.priorities == {"VLM_LOW_INFO": ["corrected_frames", "median_composite", "adjacent_scenes",
+                                                        "transcript"],
+                                       "NEAR_CRITERIA": ["measure_pattern"]}
     data = default_data()     # 파일 자체에도 키가 없다(기본값으로 숨긴 것이 아니다)
     assert "cnn" not in data and "gradcam" not in data["evidence"]
     assert not set(CNN_TRIGGERS) & set(data["uncertainty_gate"]) and not set(CNN_TRIGGERS) & set(data["agent"]["priorities"])
     assert "cnn" not in data["detector_sources"].values()
-    assert set(CNN_TRIGGERS) | {"VLM_LOW_INFO"} == set(REASON_CODES)
+    assert set(CNN_TRIGGERS) | {"VLM_LOW_INFO", "NEAR_CRITERIA"} == set(REASON_CODES)
 
 
 def test_cnn_triggers_and_sources_need_the_cnn_profile(tmp_path):
@@ -86,7 +91,8 @@ def test_cnn_profile_restores_cnn_settings():
     assert config.cnn.score_class == "정적 공간 패턴" and config.cnn.gradcam_layer == "layer1"
     assert config.cnn.class_names[0] == "안전" and len(config.cnn.class_names) == 8
     assert config.cnn.threshold == 0.5 and config.evidence.gradcam.region_threshold == 0.5
-    assert config.uncertainty_gate.enabled == ["SCORE_MARGIN", "VLM_LOW_INFO"]
+    assert config.uncertainty_gate.enabled == ["SCORE_MARGIN", "VLM_LOW_INFO", "NEAR_CRITERIA"]
+    assert config.uncertainty_gate.NEAR_CRITERIA == base.uncertainty_gate.NEAR_CRITERIA
     assert config.uncertainty_gate.SCORE_MARGIN.margin == 0.1
     assert config.uncertainty_gate.TEMPORAL_FLIP.min_crossings == 2
     assert config.uncertainty_gate.EXPLANATION_MISMATCH.min_bbox_overlap == 0.1
@@ -171,6 +177,16 @@ def test_config_is_immutable():
     (("uncertainty_gate", "OOD", "percentile"), 0, "uncertainty_gate.OOD.percentile"),
     (("uncertainty_gate", "VLM_LOW_INFO"), DELETE, "uncertainty_gate.VLM_LOW_INFO"),
     (("uncertainty_gate", "VLM_LOW_INFO", "keywords"), [], "uncertainty_gate.VLM_LOW_INFO.keywords"),
+    (("uncertainty_gate", "NEAR_CRITERIA"), DELETE, "NEAR_CRITERIA"),        # 켠 트리거의 설정이 없음
+    (("uncertainty_gate", "NEAR_CRITERIA", "relative_margin"), -0.1, "uncertainty_gate.NEAR_CRITERIA.relative_margin"),
+    (("uncertainty_gate", "NEAR_CRITERIA", "relative_margin"), 1.5, "uncertainty_gate.NEAR_CRITERIA.relative_margin"),
+    (("uncertainty_gate", "NEAR_CRITERIA", "types"), [], "uncertainty_gate.NEAR_CRITERIA.types"),
+    (("uncertainty_gate", "NEAR_CRITERIA", "types"), ["정적 공간 패턴", "정적 공간 패턴"],
+     "uncertainty_gate.NEAR_CRITERIA.types"),
+    (("uncertainty_gate", "NEAR_CRITERIA", "types"), ["휘도 플래시"],          # 측정값 이름이 확인되지 않은 유형
+     "uncertainty_gate.NEAR_CRITERIA.types"),
+    (("uncertainty_gate", "NEAR_CRITERIA", "types"), ["줄무늬"], "uncertainty_gate.NEAR_CRITERIA.types"),
+    (("agent", "priorities", "NEAR_CRITERIA"), ["measure_pattern", "measure_pattern"], "agent.priorities"),
     (("subtitles", "warning_max_chars"), 40, "subtitles.warning_max_chars"),
     (("subtitles", "area_phrases"), [], "subtitles.area_phrases"),
     (("subtitles", "area_phrases"), [{"min_pct": 40, "text": "절반"}, {"min_pct": 70, "text": "대부분"},

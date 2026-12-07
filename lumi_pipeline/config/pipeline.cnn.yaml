@@ -25,7 +25,7 @@ evidence:
     region_threshold: 0.5    # 히트맵 최댓값 대비 이 비율 이상인, 최댓값을 포함한 연결 영역을 bbox로 요약
 
 uncertainty_gate:
-  enabled: [SCORE_MARGIN, VLM_LOW_INFO]
+  enabled: [SCORE_MARGIN, VLM_LOW_INFO, NEAR_CRITERIA]   # 목록은 덮어쓰므로 기본 설정의 트리거도 다시 적는다
   SCORE_MARGIN:
     margin: 0.1              # |score - threshold| <= margin
   TEMPORAL_FLIP:

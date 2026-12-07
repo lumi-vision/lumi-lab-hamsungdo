@@ -86,12 +86,28 @@
 ## GateDecision
 
 ```json
-{"uncertain": true, "reasons": ["SCORE_MARGIN"], "config_hash": "<pipeline.yaml sha256 앞 12자>"}
+{"uncertain": true, "reasons": ["NEAR_CRITERIA"], "config_hash": "<pipeline.yaml sha256 앞 12자>",
+ "criteria": {"status": "compared", "checks": [
+   {"measure": "pattern_area", "criterion": "pattern_area_min", "value": 0.41, "threshold": 0.4, "near": true},
+   {"measure": "pattern_pairs", "criterion": "pattern_min_pairs", "value": 12, "threshold": 6, "near": false}]}}
 ```
 
-사유 코드: `SCORE_MARGIN`, `VLM_LOW_INFO`, `TEMPORAL_FLIP`, `EXPLANATION_MISMATCH`, `OOD`.
-V2.5 기본 설정(`config/pipeline.yaml`)에는 `VLM_LOW_INFO`만 있고 켜져 있다(`docs/spec/docs/08_confidence_gate_policy.md` §1).
-나머지 넷은 CNN 구간 전용이라, 그 기준값·보강 도구 순서·`cnn`·`evidence.gradcam` 설정과 함께 CNN 확장 프로필
+사유 코드: `SCORE_MARGIN`, `VLM_LOW_INFO`, `TEMPORAL_FLIP`, `EXPLANATION_MISMATCH`, `OOD`, `NEAR_CRITERIA`.
+V2.5 기본 설정(`config/pipeline.yaml`)에서는 `VLM_LOW_INFO`와 `NEAR_CRITERIA`가 켜져 있다(`docs/spec/docs/08_confidence_gate_policy.md` §1).
+
+`criteria`는 `NEAR_CRITERIA`가 켜져 있을 때 규칙 엔진 구간 중 `NEAR_CRITERIA.types`(정적·동적 공간 패턴)에만 생기고,
+그 밖에는 `null`이다. 판정은 바꾸지 않는다.
+- 대표값: 구간 `frame_measurements` 중 `null`이 아닌 값의 중앙값. 기준값: `model_extra.criteria`(같은 버전 `PSEConfig`).
+  정적 공간 패턴은 `pattern_area`↔`pattern_area_min`, `pattern_pairs`↔`pattern_min_pairs`, 동적 공간 패턴은
+  `pattern_area`↔`dynamic_pattern_area_min`(1.1만).
+- `near`: 실수는 `|대표값 − 기준값| ≤ relative_margin × |기준값|`, 정수(`pattern_pairs`)는 `기준값 ≤ 대표값 ≤ 기준값 + 1`.
+  `near`인 측정이 하나라도 있으면 사유에 `NEAR_CRITERIA`가 붙는다.
+- `status`: `compared`(측정과 기준을 하나 이상 비교, `checks`가 비지 않음) / `no_measurement` / `no_criteria` /
+  `not_comparable`(측정 `source`가 판정 엔진 `"{model.name}@{model.version}"`과 다름. 기준 비교와 자막 면적 표현에 쓰지 않음).
+- 자막은 `reason_line`에서 기준에 가깝다는 사실만 밝힌다(`화면의 약 41%로 기준에 가까운 반복 무늬가 있어 건너뛰었어요.`).
+  `warning_line`은 바뀌지 않는다.
+
+`SCORE_MARGIN`, `TEMPORAL_FLIP`, `EXPLANATION_MISMATCH`, `OOD`는 CNN 구간 전용이라, 그 기준값·보강 도구 순서·`cnn`·`evidence.gradcam` 설정과 함께 CNN 확장 프로필
 `config/pipeline.cnn.yaml`(V3)에만 있다. 프로필은 기본 설정 위에 덮어써서 읽고(`load_config(profiles=[...])`,
 매핑은 키별로 합치고 목록·값은 바꿈), `config_hash`는 기본 설정과 프로필을 함께 해시한다.
 

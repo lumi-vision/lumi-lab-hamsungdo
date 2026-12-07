@@ -6,7 +6,8 @@
   이 모듈은 "어떤 순서로 무엇을 시도할지"만 정한다. 순서는 pipeline.yaml의 agent.priorities(사유 코드별).
 - 이미 있는 근거·해당 없는 도구는 예산을 쓰지 않고 건너뛴다. 실제로 시도한 도구만 agent.max_tool_calls를 쓴다.
 - VLM_LOW_INFO는 보강 이미지로 받은 장면 설명이 정보 부족이 아니면 해결로 보고 남은 도구를 멈춘다.
-  나머지 사유(점수·시계열·설명 불일치·OOD)는 판정 쪽 불확실이라 해결 개념이 없고 부족한 근거만 채운다.
+  나머지 사유(점수·시계열·설명 불일치·OOD·NEAR_CRITERIA)는 판정 쪽 불확실이라 해결 개념이 없고 부족한 근거만 채운다.
+  NEAR_CRITERIA 구간의 보강 자막도 게이트 기록(gate.criteria)으로 기준에 가깝다는 사실을 그대로 밝힌다.
 - 정보가 부족한 채로 예산을 다 쓰면 정보 부족 자막으로 마무리한다. 자막 생성이 실패하면 파이프라인 자막을 그대로 둔다.
 - 성공한 도구가 하나도 없으면(모두 건너뜀·실패) 자막을 다시 쓰지 않는다. 이때 subtitle.source는 pipeline으로 남는다.
 """
@@ -126,7 +127,7 @@ class SegmentAgent:
             return record.subtitle, "장면 설명 모델이 설정되지 않아 보강 자막을 만들 수 없습니다."
         try:
             subtitle = await generate_subtitle(record.segment, writing, self.writer, self.config,
-                                               low_info=low_info, source="agent")
+                                               low_info=low_info, source="agent", gate=record.gate)
         except (SubtitleError, VlmError) as exc:
             return record.subtitle, str(exc)
         return subtitle, None

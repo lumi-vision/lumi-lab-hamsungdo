@@ -47,15 +47,15 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 const SEGMENTS = [{start: 5, end: 8, risk: "휘도 플래시"}];
 const TYPES = "휘도 플래시 위험으로 건너뜀";
 
-function player(describe, segments = SEGMENTS) {
+function player(describe, segments = SEGMENTS, engineTitle = undefined) {
   const video = new FakeMedia(60);
   const button = new EventTarget();
   button.hidden = true;
-  const caption = {hidden: true, textContent: ""};
+  const caption = {hidden: true, textContent: "", title: ""};
   const calls = [];
   const skip = createDangerSkip(video, new FakeMedia(60), caption, button, {
     riskLabel: {textContent: ""}, timeLabel: {textContent: ""}, isCompare: () => false,
-    describe: describe && (range => { calls.push(range); return describe(range); }),
+    describe: describe && (range => { calls.push(range); return describe(range); }), engineTitle,
   });
   skip.setSegments(segments, "original");
   video.playTo(3);  // three seconds before the range: the skip button is offered
@@ -159,6 +159,26 @@ const tests = {
     first.resolve({status: "ready", scene: "첫 번째 장면", reason: "첫 번째 이유"});
     await settle();
     assert.equal(caption.textContent, "두 번째 장면\n두 번째 이유");
+  },
+
+  async "M5: the caption tooltip names the engine of the result that was playing at the skip"() {
+    const answer = deferred();
+    let engine = "루미 1.0 분석 결과";
+    const {video, caption, click, skip} = player(() => answer.promise, SEGMENTS, () => engine);
+    click();
+    video.finishSeek();
+    assert.equal(caption.title, "루미 1.0 분석 결과");
+    engine = "루미 1.1 분석 결과";  // the viewer picked another engine's result meanwhile
+    answer.resolve({status: "ready", scene: "무대 위의 가수", reason: "깜박임이 빠르게 반복돼 건너뛰었어요."});
+    await settle();
+    assert.deepEqual([caption.textContent, caption.title],
+      ["무대 위의 가수\n깜박임이 빠르게 반복돼 건너뛰었어요.", "루미 1.0 분석 결과"]);
+    skip.setSegments([{start: 20, end: 25, risk: "적색 플래시"}], "other");
+    assert.deepEqual([caption.hidden, caption.title], [true, ""]);
+    const plain = player(null);  // no engine known: no tooltip
+    plain.click();
+    plain.video.finishSeek();
+    assert.equal(plain.caption.title, "");
   },
 
   async "several hazard types in one range are listed once each"() {

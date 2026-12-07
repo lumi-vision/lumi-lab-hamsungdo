@@ -222,9 +222,13 @@ def test_lumi_original_only_job_reports_risk_segments(client, monkeypatch):
     assert client.post("/api/jobs", json={**body, "hazard_types": []}).status_code == 422
     assert client.post("/api/jobs", json={**body, "model_id": "lumi-partial-b2",
                                          "hazard_types": ["동적 공간 패턴"]}).status_code == 422
-    types = client.get("/api/config").json()["lumi_hazard_types"]
+    config = client.get("/api/config").json()
+    types = config["lumi_hazard_types"]
     assert len(types["lumi-partial-b2"]) == 7
     assert len(types["lumi-partial-1-1"]) == 8
+    # V02: the player names the types an engine never checks from the full list ("검사하지 않음").
+    assert config["hazard_types"] == types["lumi-partial-1-1"]
+    assert [name for name in config["hazard_types"] if name not in types["lumi-partial-b2"]] == ["동적 공간 패턴"]
     assert job["result"]["kind"] == "detection"
     assert "url" not in job["result"] and not job["result"]["verified_strengths"]
     assert client.post("/api/jobs", json={**body, "model_id": model(client)["id"]}).status_code == 422
@@ -403,7 +407,10 @@ def test_frontend_loads_without_embedded_fake_data(client):
     response = client.get("/")
     assert response.status_code == 200
     assert "model-dialog" in response.text
-    assert client.get("/assets/app.js").status_code == 200
+    for script in ("danger-skip.js", "engine-label.js", "app.js"):
+        assert f'<script defer src="/assets/{script}"></script>' in response.text
+        assert client.get(f"/assets/{script}").status_code == 200
+    assert response.text.index("engine-label.js") < response.text.index("app.js")
     assert client.get("/assets/styles.css").status_code == 200
     models = client.get("/api/models").json()
     assert [(model["name"], model["runnable"]) for model in models] == [("루미 1.0", False), ("루미 1.1", False)]

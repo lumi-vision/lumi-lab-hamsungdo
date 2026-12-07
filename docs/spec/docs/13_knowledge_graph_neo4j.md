@@ -75,8 +75,10 @@ flowchart LR
 
 ### 3.1 Neo4j 최소 구성
 
-- 설치: Neo4j Desktop(로컬, 시각화 포함) 또는 공식 Docker 이미지. 클라우드를 쓰려면 Neo4j AuraDB 무료 등급.
-- 연결 설정: `NEO4J_URI`(예: `bolt://localhost:7687`), `NEO4J_USER`, `NEO4J_PASSWORD`, `LUMI_KG_BACKEND=neo4j`. 비밀번호는 `.env`에만 두고 커밋하지 않는다.
+- 설치: 로컬 설치는 하지 않는다. **Neo4j AuraDB Free**(클라우드)를 쓴다(2026-12-07 사용자 결정).
+- 연결 설정: `.env`의 `NEO4J_URI`(`neo4j+s://<인스턴스>.databases.neo4j.io` 형식), `NEO4J_USER`, `NEO4J_PASSWORD`를 읽고, `LUMI_KG_BACKEND=neo4j`일 때만 쓴다. 접속 정보는 `.env`에만 두고 커밋하지 않는다(`.env.example`에는 값 없이 이름만).
+- AuraDB Free는 3일 동안 쓰지 않으면 자동으로 정지된다. 그래서 연결할 수 없을 때 Neo4j 테스트(K02, K05)는 **실패가 아니라 건너뜀**으로 처리한다. 접속 정보가 없을 때도 건너뛴다. 서비스는 `json` 백엔드로 계속 돈다.
+- **Neo4j에 PDF 본문을 올리지 않는다.** `Passage` 노드에는 위치 정보(문서 ID, PDF 쪽·인쇄 쪽, 절, 짧은 시작·끝 문구)만 넣는다. 원문은 로컬 PDF에만 있다.
 - Python 의존성: 공식 `neo4j` 드라이버 하나.
 - 제약 조건(동기화 시 먼저 생성): 노드 종류별 `id` 고유 제약.
 
@@ -119,10 +121,10 @@ RETURN c.text, pa.name, pa.value, pb.value
 | ID | 테스트 |
 |---|---|
 | K01 | 그래프 파라미터 값 = 엔진 `PSEConfig` 값 (1.0·1.1 각각). 엔진이 바뀌고 그래프가 그대로면 실패 |
-| K02 | json 백엔드와 neo4j 백엔드의 고정 질의 결과가 같음 (`NEO4J_URI`가 있을 때만 실행) |
+| K02 | json 백엔드와 neo4j 백엔드의 고정 질의 결과가 같음 (AuraDB에 접속할 수 있을 때만 실행, 접속 정보가 없거나 정지 상태면 건너뜀) |
 | K03 | 모든 `Claim`이 §4 규칙의 출처에 연결됨, Notion URL 없음 |
 | K04 | 모든 PDF `Document`의 sha256이 실제 파일과 일치, 구절 시작·끝 문구가 해당 페이지에 있음 |
-| K05 | `kg_sync.py`를 두 번 실행해도 노드·엣지 수가 같음 |
+| K05 | `kg_sync.py`를 두 번 실행해도 노드·엣지 수가 같음 (K02와 같이 접속할 수 없으면 건너뜀). `Passage`에 본문 필드가 없음 |
 
 ## 4. 근거 출처를 Notion에서 논문 원문 PDF로 [미구현]
 

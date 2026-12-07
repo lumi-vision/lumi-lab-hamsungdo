@@ -100,6 +100,54 @@ class Prediction(BaseModel):
         return self
 
 
+CorrectionStatus = Literal["not_requested", "running", "completed", "no_verified_candidate", "failed", "cancelled"]
+CORRECTION_CHECKED = ("completed", "no_verified_candidate")  # the re-check ran to the end: segments have a status
+
+
+class CorrectionEngine(BaseModel):
+    model_id: Literal[B2_ID, LUMI11_ID]
+    name: Literal[tuple(B2_ENGINE_NAMES.values())]
+
+    @model_validator(mode="after")
+    def same_engine(self):
+        if B2_ENGINE_NAMES[self.model_id] != self.name:
+            raise ValueError("보정 기록의 엔진 이름이 모델과 맞지 않습니다.")
+        return self
+
+
+class CorrectionStrength(BaseModel):
+    reduction_percent: int = Field(ge=0, le=90)
+    filename: Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9._-]{1,120}$")]
+    corrections: list[Literal["red_chroma", "temporal", "pattern"]] = Field(default_factory=list, max_length=3)
+
+
+class CorrectionSegment(BaseModel):
+    segment_id: Annotated[str, StringConstraints(pattern=SEGMENT_ID_PATTERN)]
+    status: Literal["verified", "failed"]  # V3 may add values (spec 11); never a pass without the same engine
+
+
+class Correction(BaseModel):
+    """`correction` of a LUMI analysis job (spec 02 §5): the dimming re-check of the same engine version.
+
+    Kept on the web job record, since it has a state before the analysis result exists and after it failed.
+    `segments` name the explanation pipeline's segment ids, so they appear once the pipeline is attached.
+    """
+    status: CorrectionStatus
+    engine: CorrectionEngine
+    verified_strengths: list[CorrectionStrength] = Field(default_factory=list, max_length=10)
+    segments: list[CorrectionSegment] = Field(default_factory=list, max_length=10000)
+
+    @model_validator(mode="after")
+    def consistent(self):
+        if bool(self.verified_strengths) != (self.status == "completed"):
+            raise ValueError("검증 통과 후보는 보정 완료 상태에만 있습니다.")
+        if self.segments and self.status not in CORRECTION_CHECKED:
+            raise ValueError("재검사가 끝난 보정 기록에만 구간 상태가 있습니다.")
+        if self.status == "no_verified_candidate" and any(item.status == "verified" for item in self.segments):
+            raise ValueError("통과 후보가 없으면 재검사를 통과한 구간도 없습니다.")
+        return self
+
+
 AnalysisMode = Literal["detect", "verify"]
 
 

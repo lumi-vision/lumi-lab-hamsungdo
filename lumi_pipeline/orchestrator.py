@@ -424,7 +424,7 @@ class PipelineOrchestrator:
             decision = self.gate.evaluate(segment, evidence)
             subtitle = None
             try:
-                subtitle = await generate_subtitle(segment, evidence, self.describer, self.config)
+                subtitle = await generate_subtitle(segment, evidence, self.describer, self.config, gate=decision)
             except SubtitleError as exc:
                 errors["subtitle"] = str(exc)
             records.append(SegmentRecord(

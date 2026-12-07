@@ -237,6 +237,22 @@ def test_gate_reasons_are_canonical_and_match_uncertain():
             GateDecision.model_validate(bad)
 
 
+def test_gate_criteria_record():
+    """NEAR_CRITERIA 기준 비교 기록(V2.5 M5). M5 이전에 저장한 기록(criteria 없음)도 그대로 읽힌다."""
+    assert GateDecision.model_validate(gate()).criteria is None
+    check = {"measure": "pattern_area", "criterion": "pattern_area_min", "value": 0.41, "threshold": 0.4, "near": True}
+    decision = GateDecision.model_validate({**gate(True, ["NEAR_CRITERIA"]),
+                                            "criteria": {"status": "compared", "checks": [check]}})
+    assert decision.criteria.near_checks()[0].value == 0.41 and decision.reasons == ["NEAR_CRITERIA"]
+    for status in ("no_measurement", "no_criteria", "not_comparable"):
+        assert GateDecision.model_validate({**gate(), "criteria": {"status": status}}).criteria.checks == []
+    for bad in ({"status": "compared"}, {"status": "not_comparable", "checks": [check]}, {"status": "close"},
+                {"status": "compared", "checks": [{**check, "value": float("nan")}]},
+                {"status": "compared", "checks": [{**check, "measure": "Pattern Area"}]}):
+        with pytest.raises(ValidationError):
+            GateDecision.model_validate({**gate(), "criteria": bad})
+
+
 def test_skip_subtitle_rejects_unknown_source_and_blank_lines():
     base = {"scene_line": "장면", "reason_line": "이유", "warning_line": "경고", "source": "agent", "low_info": True}
     SkipSubtitle.model_validate(base)

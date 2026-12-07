@@ -17,9 +17,10 @@ from typing import Any
 
 from server.hazard_subtitles.chat import answer_scene_question
 
-from .contracts import SegmentRecord
+from .contracts import INTEGER_MEASURES, SegmentRecord
 from .orchestrator import EXPECTED_ERRORS, PipelineOrchestrator
 from .subtitles import STATIC_PATTERN
+from .tools.measure import same_engine
 
 MAX_QUESTION_CHARS = 600            # 기존 ask_hazard_question과 같은 질문 길이 상한
 DEFAULT_QUESTION = "이 구간은 왜 위험으로 검출됐나요?"
@@ -32,6 +33,13 @@ REASON_LABELS = {
     "TEMPORAL_FLIP": "구간 안에서 프레임별 판정이 자주 바뀜",
     "EXPLANATION_MISMATCH": "모델이 주목한 영역과 패턴 측정이 서로 맞지 않음",
     "OOD": "학습 때 본 화면과 성격이 다를 수 있음",
+    "NEAR_CRITERIA": "측정값이 같은 엔진 버전의 판정 기준값에 가까움",
+}
+CRITERIA_LABELS = {"pattern_area": "면적", "pattern_pairs": "명암 쌍"}
+CRITERIA_STATUS_LABELS = {
+    "no_measurement": "판정 엔진의 같은 버전 측정값이 없어 기준과 비교하지 않음",
+    "no_criteria": "판정 엔진의 같은 버전 기준값이 없어 기준과 비교하지 않음",
+    "not_comparable": "측정이 판정 엔진과 다른 엔진으로 잰 값이라 기준과 비교하지 않음(not_comparable)",
 }
 STEP_LABELS = {"keyframes": "키프레임", "measurement": "정적 패턴 측정", "gradcam": "Grad-CAM",
                "scene": "장면 설명", "adjacent": "앞뒤 장면", "transcript": "대사", "subtitle": "건너뛰기 자막"}
@@ -57,6 +65,28 @@ def _seconds(ms: int) -> str:
     return f"{ms / 1000:g}초"
 
 
+def _criteria_value(measure: str, value: float) -> str:
+    return f"{value:g}쌍" if measure in INTEGER_MEASURES else f"{value * 100:.1f}%"
+
+
+def criteria_line(record: SegmentRecord) -> str | None:
+    """NEAR_CRITERIA 기준 비교 관찰 문장. 판정은 그대로라는 점을 함께 적는다(08 §1.1)."""
+    comparison = record.gate.criteria
+    if comparison is None:
+        return None
+    if comparison.status != "compared":
+        return f"기준 비교 · {CRITERIA_STATUS_LABELS[comparison.status]}."
+    parts = []
+    for check in comparison.checks:
+        label = CRITERIA_LABELS.get(check.measure, check.measure)
+        state = "기준에 가까움" if check.near else "기준과 차이가 있음"
+        parts.append(f"{label} 중앙값 {_criteria_value(check.measure, check.value)}"
+                     f"(기준값 {_criteria_value(check.measure, check.threshold)}, {state})")
+    engine = f"{record.segment.model.name}@{record.segment.model.version}"
+    return (f"기준 비교 · {engine}의 같은 버전 측정과 기준값: {', '.join(parts)}. "
+            "기준에 가까워도 판정은 바뀌지 않으며 경고를 유지합니다.")
+
+
 def observation_lines(record: SegmentRecord, missing: dict[str, str]) -> list[str]:
     """구간 기록을 사람이 읽는 관찰 문장으로. LLM에는 이 문장만 사실로 넘긴다."""
     segment, evidence, gate = record.segment, record.evidence, record.gate
@@ -69,8 +99,13 @@ def observation_lines(record: SegmentRecord, missing: dict[str, str]) -> list[st
     lines.append(judged + ". 이 판정은 설명 단계에서 바뀌지 않습니다.")
     if evidence.measurement is not None:
         m = evidence.measurement
-        lines.append(f"정적 패턴 측정 · 면적 {m.area_pct:g}%, 명암 {m.pairs}쌍, {m.cpd:g} cpd "
-                     "(설명 근거이며 판정에 쓰지 않음).")
+        other = segment.source == "vendor" and not same_engine(segment, m)
+        note = (f"측정 엔진 {m.source}가 판정 엔진과 달라 기준 비교에 쓰지 않음" if other
+                else "설명 근거이며 판정에 쓰지 않음")
+        lines.append(f"정적 패턴 측정 · 면적 {m.area_pct:g}%, 명암 {m.pairs}쌍, {m.cpd:g} cpd ({note}).")
+    criteria = criteria_line(record)
+    if criteria is not None:
+        lines.append(criteria)
     if evidence.gradcam:
         largest = max(evidence.gradcam, key=lambda region: region.bbox[2] * region.bbox[3])
         area = largest.bbox[2] * largest.bbox[3] * 100

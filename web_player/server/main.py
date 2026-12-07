@@ -22,10 +22,10 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from server import b2_runtime, integrations, skip_captions
-from server.contracts import B2_HAZARD_TYPES, B2_MODELS, JobRequest, ROI_ID, ROI_MODEL
+from server.contracts import B2_HAZARD_TYPES, B2_MODELS, HAZARD_TYPES, JobRequest, ROI_ID, ROI_MODEL
 from server.db import Store, now
 from server.hazard_chat import HazardQuestion, playback_event
-from server.pipeline_adapter import PipelineLink
+from server.pipeline_adapter import PipelineLink, correction_record
 from server.subtitles import normalize
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -75,8 +75,13 @@ def create_app(data_dir=None):
         estimated_finish_at = None
         start_time = monotonic()
         started_at = now()
+
+        def correction(status, result=None):
+            """`correction` (spec 02 §5) follows a LUMI job from here on; other models have none."""
+            return {"correction": correction_record(job["model_id"], analysis_mode, status, result)} if lumi else {}
+
         store.patch("jobs", job_id, status="running", progress=progress, stage=stage,
-                    started_at=started_at, updated_at=started_at, estimated_finish_at=None)
+                    started_at=started_at, updated_at=started_at, estimated_finish_at=None, **correction("running"))
 
         def update_progress(percent, detail):
             nonlocal progress, estimated_finish_at
@@ -137,9 +142,10 @@ def create_app(data_dir=None):
             # No await between these two: a pipeline that finished first is attached exactly once.
             result = pipelines.explain_result(job_id, result, out)
             store.patch("jobs", job_id, status="completed", progress=100, stage=stage, result=result,
-                        estimated_finish_at=None, updated_at=now())
+                        estimated_finish_at=None, updated_at=now(), **correction("completed", result))
         except asyncio.CancelledError:
-            store.patch("jobs", job_id, status="cancelled", stage="취소됨", estimated_finish_at=None, updated_at=now())
+            store.patch("jobs", job_id, status="cancelled", stage="취소됨", estimated_finish_at=None, updated_at=now(),
+                        **correction("cancelled"))
             await pipelines.stop(job_id)
             raise
         except Exception as exc:
@@ -152,7 +158,7 @@ def create_app(data_dir=None):
             else:
                 error = "처리 서버에 연결할 수 없거나 결과 형식이 올바르지 않습니다."
             store.patch("jobs", job_id, status="failed", stage="처리 실패", error=error,
-                        estimated_finish_at=None, updated_at=now())
+                        estimated_finish_at=None, updated_at=now(), **correction("failed"))
 
     async def worker():
         while True:
@@ -179,9 +185,11 @@ def create_app(data_dir=None):
             raise RuntimeError("공개 배포에는 12자 이상의 LUMI_PASSWORD가 필요합니다.")
         for job in store.all("jobs"):
             if job["status"] in ("queued", "running"):
+                interrupted = ({"correction": correction_record(job["model_id"], job.get("analysis_mode", "verify"),
+                                                                "failed")} if job.get("correction") else {})
                 store.patch("jobs", job["id"], status="failed", stage="처리 중단",
                             error="서버가 재시작되었습니다. 다시 실행해 주세요.",
-                            estimated_finish_at=None, updated_at=now())
+                            estimated_finish_at=None, updated_at=now(), **interrupted)
         pipelines.recover(data / "results")
         task = asyncio.create_task(worker())
         yield
@@ -265,7 +273,7 @@ def create_app(data_dir=None):
 
     @app.get("/api/config")
     async def config():
-        return {"inference_configured": bool(os.getenv("COLAB_API_URL") or b2_runtime.local_python()), "subtitles_configured": bool(os.getenv("SUBTITLE_HANDLER") or os.getenv("SUBTITLE_MCP_URL")), "subtitle_language": "und" if os.getenv("SUBTITLE_HANDLER") == "subtitle_mcp.lecture_stt:transcribe" and not os.getenv("SUBTITLE_MCP_URL") else "ko", "hazard_chat_configured": True, "lumi_analysis_modes": True, "lumi_hazard_types": B2_HAZARD_TYPES, "video_limit_mb": int(os.getenv("LUMI_VIDEO_LIMIT_MB", "300")), "model_limit_mb": int(os.getenv("LUMI_MODEL_LIMIT_MB", "1024"))}
+        return {"inference_configured": bool(os.getenv("COLAB_API_URL") or b2_runtime.local_python()), "subtitles_configured": bool(os.getenv("SUBTITLE_HANDLER") or os.getenv("SUBTITLE_MCP_URL")), "subtitle_language": "und" if os.getenv("SUBTITLE_HANDLER") == "subtitle_mcp.lecture_stt:transcribe" and not os.getenv("SUBTITLE_MCP_URL") else "ko", "hazard_chat_configured": True, "lumi_analysis_modes": True, "lumi_hazard_types": B2_HAZARD_TYPES, "hazard_types": HAZARD_TYPES,"video_limit_mb": int(os.getenv("LUMI_VIDEO_LIMIT_MB", "300")), "model_limit_mb": int(os.getenv("LUMI_MODEL_LIMIT_MB", "1024"))}
 
     chat_slots = asyncio.Semaphore(2)
 

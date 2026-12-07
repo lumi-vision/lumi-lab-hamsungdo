@@ -12,10 +12,13 @@ from pydantic import ValidationError
 
 from lumi_pipeline.config import load_config
 from lumi_pipeline.contracts import (
-    ENGINE_HAZARD_TYPES, HAZARD_TYPES, Detections, PatternMeasurement, PipelineResult,
+    ENGINE_HAZARD_TYPES, HAZARD_TYPES, Detections, PatternMeasurement, PipelineResult, SceneDescription,
+    SegmentEvidence,
 )
 from lumi_pipeline.detectors.vendor_adapter import DetectionsInput, segments_from_detections
+from lumi_pipeline.gate import UncertaintyGate
 from lumi_pipeline.orchestrator import PipelineOrchestrator
+from lumi_pipeline.subtitles import REASON_TEMPLATES
 from lumi_pipeline.tools import EvidenceError, measure as measure_module
 from lumi_pipeline.tools.measure import engine_measurement, measure_pattern
 from lumi_pipeline.vlm.fake_backend import FakeSceneDescriber
@@ -252,7 +255,12 @@ async def test_detections_never_rerun_the_vendor_engine(tmp_path, video, no_a1_w
         # 정적 패턴 측정은 판정 엔진의 프레임 측정에서 왔고, 자막도 그 값을 쓴다.
         assert static.evidence.measurement == PatternMeasurement(area_pct=45.0, pairs=7, cpd=3.0,
                                                                  source="lumi-1.1@d7b1e87")
-        assert static.subtitle.reason_line == "화면 절반 가까이를 덮는 반복 무늬가 있어 건너뛰었어요."
+        # 같은 버전 기준값과 비교: 면적 중앙값 45%는 기준 40%의 ±10% 밖, 명암 7쌍은 기준 6쌍 근처(6~7) → NEAR_CRITERIA.
+        assert static.gate.reasons == ["NEAR_CRITERIA"] and static.gate.criteria.status == "compared"
+        assert [(c.measure, c.near) for c in static.gate.criteria.checks] == [("pattern_area", False),
+                                                                             ("pattern_pairs", True)]
+        assert static.subtitle.reason_line == "명암 7쌍으로 기준에 가까운 반복 무늬가 있어 건너뛰었어요."
+        assert flash.gate.criteria is None and flash.gate.reasons == []      # 플래시 유형은 아직 대상이 아니다
         assert flash.evidence.measurement is None and static.errors == {} and flash.errors == {}
         # 근거 조회형 도구도 같은 값을 캐시에서 돌려준다.
         cached = await pipeline.evidence(started["job_id"], static.segment.segment_id, "measurement")
@@ -296,6 +304,74 @@ async def test_engine_versions_make_separate_jobs(tmp_path, video, no_a1_worker)
         assert pipeline.store.job_count() == 4
     finally:
         await pipeline.close()
+
+
+WEAKENING = ("않을 수", "아닐 수", "안전", "괜찮", "볼 수 있", "위험하지")
+
+
+async def test_measurement_near_the_same_version_criterion_is_stated_without_weakening(tmp_path, video, no_a1_worker):
+    """G05: 같은 버전 측정이 기준 근처면 NEAR_CRITERIA. 판정은 그대로, 자막은 기준에 가깝다고만 밝힌다."""
+    frames = measurements()
+    frames["pattern_area"] = [0.41 if 500 <= ms < 1500 else 0.0 for ms in frames["frame_ms"]]
+    frames["pattern_pairs"] = [12 if 500 <= ms < 1500 else 0 for ms in frames["frame_ms"]]
+    data = detections(measurements=frames)
+    pipeline = orchestrator(tmp_path, video, CountingVendor())
+    try:
+        started, status = await run_job(pipeline, video, data)
+        assert status["status"] == "completed", status
+        result = PipelineResult.model_validate(pipeline.result(started["job_id"]))
+        static, flash = result.segments
+        # 판정(구간·유형·엔진)은 입력 그대로다.
+        assert [(r.segment.start_ms, r.segment.end_ms, r.segment.hazard_type) for r in result.segments] == [
+            (item["start_ms"], item["end_ms"], item["hazard_type"]) for item in (STATIC, FLASH)]
+        assert static.gate.reasons == ["NEAR_CRITERIA"] and static.gate.uncertain is True
+        area, pairs = static.gate.criteria.checks
+        assert (area.value, area.threshold, area.near) == (pytest.approx(0.41), 0.4, True) and pairs.near is False
+        line = static.subtitle.reason_line
+        assert line == "화면의 약 41%로 기준에 가까운 반복 무늬가 있어 건너뛰었어요."
+        assert line.endswith("건너뛰었어요.") and not any(word in line for word in WEAKENING)
+        assert static.subtitle.warning_line == "규칙적인 반복 무늬가 나와요"      # 경고 문구는 유형 템플릿 그대로
+        assert result.uncertain_ratio == 0.5 and [e.risk_types for e in result.warning.events] == [
+            ["정적 공간 패턴"], ["휘도 플래시"]]                                  # 경고도 그대로 나간다
+    finally:
+        await pipeline.close()
+
+
+async def test_measurement_of_another_engine_is_not_comparable(tmp_path, video, monkeypatch):
+    """V04·G05: 1.1이 판정했는데 프레임 측정이 없어 A1으로 잰 값은 기준 비교·자막에 쓰지 않는다."""
+    async def a1_worker(module, args, *, timeout_s, name):   # A1 측정: 41%·6쌍(1.1 기준이었다면 근처)
+        return ('{"revision": "%s", "frames": [{"area": 0.41, "pairs": 6, "cpd": 3.0}]}' % REVISION).encode()
+
+    monkeypatch.setattr(measure_module, "run_detector_worker", a1_worker)
+    pipeline = orchestrator(tmp_path, video, CountingVendor())
+    try:
+        started, status = await run_job(pipeline, video, detections(measurements=None))
+        assert status["status"] == "completed", status
+        static = PipelineResult.model_validate(pipeline.result(started["job_id"])).segments[0]
+        assert static.evidence.measurement.source == f"vendor-vdcorefs@{REVISION[:12]}"   # 측정 엔진을 남긴다
+        assert static.gate.criteria.status == "not_comparable" and static.gate.criteria.checks == []
+        assert static.gate.reasons == []                                     # 기준 비교에 쓰지 않는다
+        # 자막에도 쓰지 않는다: 면적 표현 없이 유형 템플릿.
+        assert static.subtitle.reason_line == REASON_TEMPLATES["정적 공간 패턴"]
+        assert static.segment.hazard_type == "정적 공간 패턴" and static.segment.model.name == "lumi-1.1"
+    finally:
+        await pipeline.close()
+
+
+def test_each_version_is_compared_with_its_own_criteria():
+    """V03: 기준값은 그 구간을 판정한 버전의 PSEConfig다. 같은 측정이라도 버전 기준이 다르면 결과가 다르다."""
+    gate = UncertaintyGate(load_config())
+    frames = measurements()
+    frames["pattern_pairs"] = [12 if 500 <= ms < 1500 else 0 for ms in frames["frame_ms"]]
+    frames["pattern_area"] = [0.46 if 500 <= ms < 1500 else 0.0 for ms in frames["frame_ms"]]
+    described = SegmentEvidence(scene=SceneDescription(text="무대 위의 가수", backend="fake", model="fake", low_info=False))
+    verdicts = {}
+    for engine, area_min in ((ENGINE_11, 0.40), (ENGINE_10, 0.50)):
+        data = detections(engine, measurements=frames, criteria={"pattern_area_min": area_min, "pattern_min_pairs": 6})
+        static = segments_from_detections(MEDIA, Detections.model_validate(data))[0]
+        decision = gate.evaluate(static, described)
+        verdicts[engine["name"]] = (decision.criteria.checks[0].threshold, decision.reasons)
+    assert verdicts == {"lumi-1.1": (0.40, []), "lumi-1.0": (0.50, ["NEAR_CRITERIA"])}   # 46%: 40±4 밖, 50±5 안
 
 
 async def test_invalid_detections_are_refused_before_a_job_starts(tmp_path, video):

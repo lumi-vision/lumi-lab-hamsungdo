@@ -9,6 +9,9 @@
 - area_pct: 프레임 전체의 pattern_area 중앙값(%) — 구간에서 보통 화면의 얼마나 덮였는지
 - pairs: 프레임 전체의 pattern_pairs 중앙값
 - cpd: 무늬가 잡힌 프레임(pairs > 0)의 pattern_cpd 중앙값, 없으면 0
+
+판정한 엔진과 다른 엔진으로 잰 측정(예: 루미 1.1이 판정했는데 detections.measurements가 없어 A1로 잰 값)은
+not_comparable이다(02 §4, V04): source에 측정 엔진을 남기고, 기준 비교(NEAR_CRITERIA)와 자막에 쓰지 않는다.
 """
 
 from __future__ import annotations
@@ -24,6 +27,7 @@ from server.hazard_subtitles.detector import REVISION
 from ..config import MeasurementConfig
 from ..contracts import PATTERN_SERIES, DetectedSegment, PatternMeasurement
 from ..detectors.base import DetectorError, run_detector_worker
+from ..detectors.vendor_adapter import VENDOR_ENGINE
 from . import EvidenceError
 
 PATTERN_WORKER = "lumi_pipeline.tools.pattern_worker"
@@ -43,9 +47,31 @@ def _summary(rows: Sequence[tuple[float, int, float | None]], source: str) -> Pa
     )
 
 
+def a1_source(revision: str) -> str:
+    """hamsungdo vendor A1 엔진(pattern_worker)으로 잰 측정의 source."""
+    return f"vendor-vdcorefs@{revision[:12]}"
+
+
+def engine_source(segment: DetectedSegment) -> str:
+    """판정 엔진의 프레임 측정(detections.measurements)을 요약한 측정의 source: "<엔진 이름>@<엔진 버전>"."""
+    return f"{segment.model.name}@{segment.model.version}"
+
+
+def same_engine(segment: DetectedSegment, measurement: PatternMeasurement) -> bool:
+    """측정이 그 구간을 판정한 규칙 엔진의 것인지. 아니면 not_comparable(기준 비교·자막에 쓰지 않음).
+
+    detections 입력 구간(루미 1.0/1.1)은 그 엔진의 프레임 측정만, 내장 A1 엔진이 판정한 구간(detections 없이 부른
+    PySide6 경로)은 같은 A1 엔진·같은 리비전의 측정만 같은 엔진이다. CNN 구간은 규칙 엔진 판정이 아니므로 False.
+    """
+    if segment.source != "vendor":
+        return False
+    if measurement.source == engine_source(segment):
+        return True
+    return segment.model.name == VENDOR_ENGINE and measurement.source == a1_source(segment.model.version)
+
+
 def summarize_pattern(frames: Sequence[dict], revision: str) -> PatternMeasurement:
-    return _summary([(float(f["area"]), int(f["pairs"]), float(f["cpd"])) for f in frames],
-                    f"vendor-vdcorefs@{revision[:12]}")
+    return _summary([(float(f["area"]), int(f["pairs"]), float(f["cpd"])) for f in frames], a1_source(revision))
 
 
 def engine_measurement(segment: DetectedSegment) -> PatternMeasurement | None:
@@ -64,7 +90,7 @@ def engine_measurement(segment: DetectedSegment) -> PatternMeasurement | None:
         raise EvidenceError("판정 엔진의 프레임 측정 형식이 올바르지 않습니다.") from exc
     if not rows:
         raise EvidenceError("판정 엔진의 프레임 측정에 이 구간의 정적 패턴 값이 없습니다.")
-    return _summary(rows, f"{segment.model.name}@{segment.model.version}")
+    return _summary(rows, engine_source(segment))
 
 
 async def measure_pattern(video_path: Path, segment: DetectedSegment, config: MeasurementConfig) -> PatternMeasurement:

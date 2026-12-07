@@ -69,9 +69,9 @@
 
 hamsungdo의 현행 `measure_pattern`(`tools/pattern_worker.py`)은 A1 `vdcorefs`로 측정한다. `detections.measurements`가 있으면 그것을 쓰고, 없을 때만 `measure_pattern`을 쓰되 `source`에 측정 엔진을 남긴다. 판정 버전과 측정 엔진이 다르면 그 측정은 기준 비교에 쓰지 않는다(`not_comparable`).
 
-## 5. 보정 결과 `PipelineResult.correction` [미구현]
+## 5. 보정 결과 `PipelineResult.correction` [현행, M5]
 
-웹 백엔드가 루미 결과를 파이프라인 결과와 합칠 때 채운다.
+웹 백엔드가 루미 결과를 파이프라인 결과와 합칠 때 채운다. 웹은 이 기록을 작업 기록의 `correction`에 둔다(`web_player/server/contracts.py` `Correction`, `pipeline_adapter.correction_record`). 분석 결과가 생기기 전(`running`)과 실패·취소 뒤에도 상태가 있어야 하기 때문이다. 루미 1.0·1.1 작업에만 있고 실험 모델 작업에는 없다.
 
 ```json
 {
@@ -92,7 +92,11 @@ hamsungdo의 현행 `measure_pattern`(`tools/pattern_worker.py`)은 A1 `vdcorefs
 | `no_verified_candidate` | 90%까지 통과 후보 없음 |
 | `failed` / `cancelled` | 보정본 재생 금지, 원본 자동 전환 금지 |
 
-`segments[].status`: `verified`(재검사에서 미검출) / `failed`. 판정과 검증이 같은 엔진이므로 V2.3의 `not_covered`, `rule_verified_only`는 쓰지 않는다(CNN 확장 시 [11](11_future_extensions.md)에서 다시 도입).
+- `verified_strengths[].filename`: 웹 결과의 검증 통과 후보 파일 이름(웹 주소의 마지막 부분). `corrections`가 없으면 `[]`.
+- `segments[]`는 재검사가 끝난 상태(`completed`, `no_verified_candidate`)에서만, 파이프라인 `segment_id`가 붙은 원본 위험 구간마다 하나씩 둔다. 파이프라인이 분석보다 늦게 끝나면 붙는 순간 다시 채운다. 파이프라인이 없으면 비어 있다.
+- 엔진을 다시 돌리지 않고 웹 결과만 읽는다.
+
+`segments[].status`: `verified`(재검사에서 미검출) / `failed`. `verified`는 `completed`이고, 보정본의 위험 구간(`processed_danger_segments`) 중 같은 유형이 그 구간 `[start, end)`과 겹치지 않을 때만이다. 통과 후보가 없으면 모든 구간이 `failed`다. 보정본 구간을 읽을 수 없으면 아무 구간도 `verified`로 두지 않는다. 판정과 검증이 같은 엔진이므로 V2.3의 `not_covered`, `rule_verified_only`는 쓰지 않는다(CNN 확장 시 [11](11_future_extensions.md)에서 다시 도입).
 
 ## 6. 모델팀 확인 항목
 

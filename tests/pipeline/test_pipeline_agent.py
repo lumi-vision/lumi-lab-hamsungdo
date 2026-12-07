@@ -20,11 +20,11 @@ from lumi_pipeline import orchestrator as orchestrator_module
 from lumi_pipeline.agent import AgentError, AgentState, SegmentAgent
 from lumi_pipeline.config import load_config
 from lumi_pipeline.contracts import (
-    AdjacentScenes, AgentAction, AgentRun, DetectedSegment, GateDecision, GradcamRegion, PatternMeasurement,
-    PipelineResult, SceneDescription, SegmentEvidence, SegmentRecord, SkipSubtitle,
+    AdjacentScenes, AgentAction, AgentRun, CriteriaCheck, CriteriaComparison, DetectedSegment, GateDecision,
+    GradcamRegion, PatternMeasurement, PipelineResult, SceneDescription, SegmentEvidence, SegmentRecord, SkipSubtitle,
 )
 from lumi_pipeline.orchestrator import PipelineOrchestrator, PipelineToolbox
-from lumi_pipeline.qa import answer_pipeline_question, needed_steps
+from lumi_pipeline.qa import answer_pipeline_question, needed_steps, observation_lines
 from lumi_pipeline.subtitles import WARNING_TEMPLATES
 from lumi_pipeline.tools import EvidenceError
 from lumi_pipeline.tools.reinforce import (
@@ -425,6 +425,67 @@ def test_needed_steps_follow_segment_and_question():
     assert needed_steps(static, "앞 장면은 뭐였나요?", True) == ["scene", "measurement", "gradcam", "adjacent"]
     assert needed_steps(static, "앞 장면은 뭐였나요?", False) == ["scene", "measurement", "gradcam"]
     assert needed_steps(record(["VLM_LOW_INFO"]), "왜?", True) == ["scene"]
+
+
+async def test_near_criteria_is_never_resolved_and_the_rewrite_keeps_closeness():
+    """05 §2.1: NEAR_CRITERIA는 측정이 비어 있을 때만 measure_pattern. 해결 개념이 없고 자막은 기준 근처를 밝힌다."""
+    config = load_config()
+    engine = DetectedSegment(segment_id=f"{MEDIA[:12]}-s001", start_ms=500, end_ms=1500, hazard_type="정적 공간 패턴",
+                             source="vendor", model={"name": "lumi-1.1", "version": "d7b1e87"})
+    check = CriteriaCheck(measure="pattern_area", criterion="pattern_area_min", value=0.41, threshold=0.4, near=True)
+    gate = GateDecision(uncertain=True, reasons=["NEAR_CRITERIA"], config_hash=config.config_hash,
+                        criteria=CriteriaComparison(status="compared", checks=[check]))
+    original = record(["NEAR_CRITERIA"]).model_copy(update={
+        "segment": engine, "gate": gate, "evidence": SegmentEvidence(keyframes_ms=[700], scene=GOOD_SCENE),
+        "errors": {"measurement": "판정 엔진의 프레임 측정에 이 구간의 정적 패턴 값이 없습니다."}})
+    measured = PatternMeasurement(area_pct=41.0, pairs=12, cpd=3.0, source="lumi-1.1@d7b1e87")
+
+    def fill(state):
+        state.evidence = state.evidence.model_copy(update={"measurement": measured})
+        return "면적 41%"
+
+    toolbox = FakeToolbox(results={"measure_pattern": fill})
+    updated = await SegmentAgent(config, toolbox, FakeSceneDescriber(scene_line=SCENE_LINE)).reinforce(original)
+    assert toolbox.runs == ["measure_pattern"] and updated.agent.resolved == []
+    assert updated.gate == gate and updated.segment == engine                     # 판정·게이트는 그대로
+    assert updated.evidence.measurement == measured and "measurement" not in updated.errors
+    assert updated.subtitle.source == "agent"
+    assert updated.subtitle.reason_line == "화면의 약 41%로 기준에 가까운 반복 무늬가 있어 건너뛰었어요."
+    # 측정이 이미 있으면 예산을 쓰지 않고 건너뛰고, 새 근거가 없으니 자막도 다시 쓰지 않는다.
+    skipped = await SegmentAgent(config, FakeToolbox(skips={"measure_pattern": "정적 패턴 측정이 이미 있음"}),
+                                 FakeSceneDescriber(scene_line=SCENE_LINE)).reinforce(original)
+    assert steps(skipped.agent) == [("measure_pattern", "skipped")] and skipped.agent.tool_calls == 0
+    assert skipped.subtitle == original.subtitle
+
+
+def test_observations_state_criteria_closeness_and_not_comparable():
+    """답변 근거 문장(08 §1.1, G05): 기준에 가깝다는 사실과 비교하지 않은 이유를 밝히고, 판정은 그대로라고 적는다."""
+    engine = DetectedSegment(segment_id=f"{MEDIA[:12]}-s001", start_ms=500, end_ms=1500, hazard_type="정적 공간 패턴",
+                             source="vendor", model={"name": "lumi-1.1", "version": "d7b1e87"})
+    checks = [CriteriaCheck(measure="pattern_area", criterion="pattern_area_min", value=0.41, threshold=0.4, near=True),
+              CriteriaCheck(measure="pattern_pairs", criterion="pattern_min_pairs", value=12, threshold=6, near=False)]
+    near = record(["NEAR_CRITERIA"]).model_copy(update={
+        "segment": engine, "evidence": SegmentEvidence(scene=GOOD_SCENE, measurement=PatternMeasurement(
+            area_pct=41.0, pairs=12, cpd=3.0, source="lumi-1.1@d7b1e87")),
+        "gate": GateDecision(uncertain=True, reasons=["NEAR_CRITERIA"], config_hash=CONFIG.config_hash,
+                             criteria=CriteriaComparison(status="compared", checks=checks))})
+    lines = observation_lines(near, {})
+    assert ("기준 비교 · lumi-1.1@d7b1e87의 같은 버전 측정과 기준값: 면적 중앙값 41.0%(기준값 40.0%, 기준에 가까움), "
+            "명암 쌍 중앙값 12쌍(기준값 6쌍, 기준과 차이가 있음). 기준에 가까워도 판정은 바뀌지 않으며 경고를 유지합니다.") in lines
+    assert any("측정값이 같은 엔진 버전의 판정 기준값에 가까움" in line for line in lines)
+    assert "정적 패턴 측정 · 면적 41%, 명암 12쌍, 3 cpd (설명 근거이며 판정에 쓰지 않음)." in lines
+    assert not any(word in line for line in lines for word in ("않을 수", "아닐 수", "위험하지"))
+
+    other = near.model_copy(update={
+        "evidence": SegmentEvidence(scene=GOOD_SCENE, measurement=PatternMeasurement(
+            area_pct=41.0, pairs=6, cpd=3.0, source=f"vendor-vdcorefs@{REVISION[:12]}")),
+        "gate": GateDecision(uncertain=False, reasons=[], config_hash=CONFIG.config_hash,
+                             criteria=CriteriaComparison(status="not_comparable"))})
+    lines = observation_lines(other, {})
+    assert (f"정적 패턴 측정 · 면적 41%, 명암 6쌍, 3 cpd (측정 엔진 vendor-vdcorefs@{REVISION[:12]}가 판정 엔진과 달라 "
+            "기준 비교에 쓰지 않음).") in lines
+    assert "기준 비교 · 측정이 판정 엔진과 다른 엔진으로 잰 값이라 기준과 비교하지 않음(not_comparable)." in lines
+    assert not any(line.startswith("기준 비교 · ") for line in observation_lines(record(["VLM_LOW_INFO"]), {}))
 
 
 async def test_question_reads_cache_and_computes_only_missing_evidence(tmp_path, pipeline_video, calls):

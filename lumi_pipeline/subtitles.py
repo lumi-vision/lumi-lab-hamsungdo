@@ -5,6 +5,9 @@
     장면 내용(VLM 설명·LLM 문장·앞뒤 장면)을 넣지 않는다. 넣으면 건너뛸 장면을 미리 알려 주게 된다.
 - 건너뛰기 자막 = scene_line(무슨 일이 있었는지) + reason_line(왜 건너뛰었는지 한 줄).
   - reason_line은 템플릿. 정적 패턴 측정값이 있으면 면적을 쉬운 말(subtitles.area_phrases)로 바꾼다.
+    판정한 엔진과 다른 엔진으로 잰 측정(not_comparable, 02 §4)은 쓰지 않는다.
+  - 게이트가 NEAR_CRITERIA를 붙인 구간은 기준에 가까운 측정값을 밝힌다("화면의 약 41%로 기준에 가까운 반복 무늬").
+    판정은 그대로이므로 "건너뛰었어요"로 끝나고, 위험하지 않을 수 있다는 식으로 약하게 말하지 않는다(08 §1.1).
   - scene_line은 LLM 1회(장면 설명·앞뒤 장면 캡션·있으면 대사, 이미지 없음).
   - 근거가 부족하거나 VLM이 정보 부족이면(게이트의 VLM_LOW_INFO 조건) LLM을 부르지 않고
     "내용을 확인하기 어려운 구간"이라고 안내한다. 지어내지 않는다.
@@ -25,12 +28,15 @@ from server.hazard_subtitles.contracts import (
 from shared.schemas import MediaMetadata
 
 from .config import PipelineConfig, SubtitlesConfig
-from .contracts import DetectedSegment, SegmentEvidence, SegmentRecord, SkipSubtitle, SubtitleSource
+from .contracts import (
+    DYNAMIC_PATTERN, INTEGER_MEASURES, NEAR_CRITERIA_MEASURES, STATIC_PATTERN, CriteriaCheck, DetectedSegment,
+    GateDecision, PatternMeasurement, SegmentEvidence, SegmentRecord, SkipSubtitle, SubtitleSource,
+)
 from .detectors.merge import to_hazards
 from .gate import is_low_info, is_saturated
+from .tools.measure import same_engine
 from .vlm.base import SUBTITLE_PROMPT_VERSION, SceneDescriber, VlmError
 
-STATIC_PATTERN = "정적 공간 패턴"
 # 유형 설명은 config/hazard_knowledge.json의 정의 문장을 한 줄로 줄인 것이다.
 REASON_TEMPLATES = {
     "휘도 플래시": "화면이 밝아졌다 어두워지는 깜박임이 빠르게 반복돼 건너뛰었어요.",
@@ -43,6 +49,11 @@ REASON_TEMPLATES = {
     "동적 공간 패턴": "규칙적으로 반복되는 무늬가 움직이고 있어 건너뛰었어요.",
 }
 PATTERN_AREA_TEMPLATE = "{area} 반복 무늬가 있어 건너뛰었어요."
+# NEAR_CRITERIA 구간: 기준에 가까운 측정값을 밝힌다. 판정을 약하게 말하지 않는다(08 §1.1).
+NEAR_CRITERIA_TEMPLATE = "{measures} 기준에 가까운 {pattern}가 있어 건너뛰었어요."
+NEAR_CRITERIA_PATTERNS = {STATIC_PATTERN: "반복 무늬", DYNAMIC_PATTERN: "움직이는 반복 무늬"}
+if set(NEAR_CRITERIA_PATTERNS) != set(NEAR_CRITERIA_MEASURES):
+    raise RuntimeError("기준 근처 자막 문구의 유형이 NEAR_CRITERIA_MEASURES와 다릅니다.")
 CORRECTED_NOTE = "보정된 버전이 있어요."
 LOW_INFO_SCENE = "장면 내용을 확인하기 어려운 구간이에요."
 LOW_INFO_SATURATED_SCENE = "화면 전체가 섬광으로 덮여 내용을 확인하기 어려운 구간이에요."
@@ -103,10 +114,43 @@ def area_phrase(area_pct: float, settings: SubtitlesConfig) -> str:
     return next(phrase.text for phrase in settings.area_phrases if area_pct >= phrase.min_pct)
 
 
-def reason_line(segment: DetectedSegment, evidence: SegmentEvidence, settings: SubtitlesConfig, *,
-                corrected_available: bool = False) -> str:
+def usable_measurement(segment: DetectedSegment, evidence: SegmentEvidence) -> PatternMeasurement | None:
+    """자막에 쓸 수 있는 정적 패턴 측정. 무늬를 찾지 못했거나, 규칙 엔진 구간인데 다른 엔진으로 잰 값이면 None."""
     measurement = evidence.measurement
-    if segment.hazard_type == STATIC_PATTERN and measurement is not None and measurement.pairs > 0:
+    if measurement is None or measurement.pairs <= 0:
+        return None
+    if segment.source == "vendor" and not same_engine(segment, measurement):
+        return None     # not_comparable: 판정한 엔진의 측정이 아니다(02 §4, V04)
+    return measurement
+
+
+def _measure_phrase(check: CriteriaCheck) -> tuple[str, str]:
+    """(측정값 표현, 뒤에 붙는 조사). 면적은 화면 대비 비율(0~1)이라 퍼센트로 바꾼다."""
+    if check.measure in INTEGER_MEASURES:
+        return f"명암 {check.value:g}쌍", "으로"
+    return f"화면의 약 {round(check.value * 100)}%", "로"
+
+
+def near_criteria_text(segment: DetectedSegment, gate: GateDecision | None) -> str | None:
+    """게이트가 NEAR_CRITERIA를 붙인 구간의 reason_line 본문. 아니면 None."""
+    if gate is None or "NEAR_CRITERIA" not in gate.reasons or gate.criteria is None:
+        return None
+    near = gate.criteria.near_checks()
+    pattern = NEAR_CRITERIA_PATTERNS.get(segment.hazard_type)
+    if not near or pattern is None:
+        return None
+    phrases = [_measure_phrase(check) for check in near]
+    measures = ", ".join(text for text, _ in phrases) + phrases[-1][1]
+    return NEAR_CRITERIA_TEMPLATE.format(measures=measures, pattern=pattern)
+
+
+def reason_line(segment: DetectedSegment, evidence: SegmentEvidence, settings: SubtitlesConfig, *,
+                corrected_available: bool = False, gate: GateDecision | None = None) -> str:
+    measurement = usable_measurement(segment, evidence)
+    near = near_criteria_text(segment, gate)
+    if near is not None:
+        text = near
+    elif segment.hazard_type == STATIC_PATTERN and measurement is not None:
         text = PATTERN_AREA_TEMPLATE.format(area=area_phrase(measurement.area_pct, settings))
     else:
         text = REASON_TEMPLATES[segment.hazard_type]
@@ -171,10 +215,14 @@ def subtitle_context(evidence: SegmentEvidence, settings: SubtitlesConfig) -> di
 
 async def generate_subtitle(segment: DetectedSegment, evidence: SegmentEvidence, writer: SceneDescriber,
                             config: PipelineConfig, *, corrected_available: bool = False,
-                            low_info: bool | None = None, source: SubtitleSource = "pipeline") -> SkipSubtitle:
-    """low_info=None이면 is_low_info 규칙으로 정한다. 에이전트는 보강 프레임으로 받은 설명이 충분할 때만 False를 준다."""
+                            low_info: bool | None = None, source: SubtitleSource = "pipeline",
+                            gate: GateDecision | None = None) -> SkipSubtitle:
+    """low_info=None이면 is_low_info 규칙으로 정한다. 에이전트는 보강 프레임으로 받은 설명이 충분할 때만 False를 준다.
+
+    gate는 그 구간의 게이트 판정이다. NEAR_CRITERIA가 있으면 reason_line이 기준에 가깝다는 사실을 밝힌다.
+    """
     settings = config.subtitles
-    reason = reason_line(segment, evidence, settings, corrected_available=corrected_available)
+    reason = reason_line(segment, evidence, settings, corrected_available=corrected_available, gate=gate)
     warning = warning_line(segment.hazard_type, settings)
     if low_info is None:
         low_info = is_low_info(evidence, config.uncertainty_gate.VLM_LOW_INFO)

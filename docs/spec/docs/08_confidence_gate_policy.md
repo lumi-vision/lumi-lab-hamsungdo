@@ -3,7 +3,7 @@
 [← 메인 문서](../README.md) · [이전](07_implementation_validation.md) · [코드 리뷰 체크리스트](09_confidence_gate_review_checklist.md)
 
 - 적용 범위: Caption Path·보강 에이전트·질의응답의 설명 근거. 탐지 판정에는 영향을 주지 않는다.
-- 구현: `lumi_pipeline/gate.py` `UncertaintyGate`. 출력 `GateDecision{uncertain, reasons, config_hash}`. 트리거 이름 = 사유 코드. `uncertainty_gate.enabled`에 있는 트리거만 실행한다.
+- 구현: `lumi_pipeline/gate.py` `UncertaintyGate`. 출력 `GateDecision{uncertain, reasons, config_hash, criteria}`(`criteria`는 `NEAR_CRITERIA`가 켜져 있을 때의 기준 비교 기록, §1.1). 트리거 이름 = 사유 코드. `uncertainty_gate.enabled`에 있는 트리거만 실행한다.
 - 실행 흐름은 [04](04_caption_player.md), 에이전트는 [05](05_agent_harness.md), 데이터는 [06](06_evidence_knowledge.md), 테스트는 [07](07_implementation_validation.md).
 
 ## 1. 사유 코드별 기준
@@ -13,7 +13,7 @@ V2.4 기본 설정: `uncertainty_gate.enabled: [VLM_LOW_INFO, NEAR_CRITERIA]`.
 | 사유 코드 | 상태 | 조건 | 설정 |
 |---|---|---|---|
 | `VLM_LOW_INFO` | **켜짐** [현행] | 장면 설명 없음 / VLM이 `low_info: true` / 설명에 정보 부족 표현 / 선택된 키프레임 평균 포화 비율 ≥ 기준 | `luma_saturated_ratio: 0.9`, `keywords` |
-| `NEAR_CRITERIA` | **켜짐** [미구현] | 구간을 판정한 엔진 버전의 측정값이 같은 버전 기준값의 근처에 있음(§1.1) | `relative_margin: 0.1` (가설) |
+| `NEAR_CRITERIA` | **켜짐** [현행] | 구간을 판정한 엔진 버전의 측정값이 같은 버전 기준값의 근처에 있음(§1.1) | `relative_margin: 0.1` (가설) |
 | `SCORE_MARGIN` | 꺼 둠 | CNN 점수 경계. 규칙 엔진 구간에는 점수가 없음 | CNN 확장 시 |
 | `TEMPORAL_FLIP` | 꺼 둠 | CNN 프레임 확률 시계열 | CNN 확장 시 |
 | `EXPLANATION_MISMATCH` | 꺼 둠 | CNN 판정과 Grad-CAM·측정 불일치. 판정과 측정이 같은 엔진이면 생기지 않음 | CNN 확장 시 |
@@ -26,7 +26,7 @@ V2.4 기본 설정: `uncertainty_gate.enabled: [VLM_LOW_INFO, NEAR_CRITERIA]`.
 - LLM은 게이트를 판정하지 않는다.
 - 꺼 둔 트리거 코드는 지우지 않는다. `detector_sources`에 `cnn` 소스가 없으면 실행 대상이 없다.
 
-### 1.1 `NEAR_CRITERIA` [미구현]
+### 1.1 `NEAR_CRITERIA` [현행]
 
 규칙 엔진은 점수 대신 측정값과 기준값으로 판정한다. 그래서 "판정이 아슬아슬한가"는 측정값이 기준에 얼마나 가까운지로 본다.
 
@@ -47,7 +47,18 @@ uncertainty_gate:
     types: [정적 공간 패턴, 동적 공간 패턴]
 ```
 
-`ReasonCode` 리터럴과 `agent.priorities`에 `NEAR_CRITERIA`를 추가해야 한다.
+`ReasonCode` 리터럴과 `agent.priorities`(`NEAR_CRITERIA: [measure_pattern]`)에 추가했다. CNN 프로필(`pipeline.cnn.yaml`)도 `NEAR_CRITERIA`를 켠다(목록은 통째로 바뀌므로 함께 적는다).
+
+구현(V2.5 M5, `lumi_pipeline/gate.py` `criteria_comparison`):
+
+- 대상: 규칙 엔진(`source: vendor`) 구간 중 `types`에 있는 유형만. CNN 구간은 대상이 아니다(CNN 확장 시 [11](11_future_extensions.md)).
+- 측정: `model_extra.frame_measurements`(구간의 `detections.measurements` 창), 기준: `model_extra.criteria`(`detections.criteria`). 프레임 값 중 `null`이 아닌 값의 중앙값을 대표값으로 쓴다.
+- 조건: 실수 측정은 `|대표값 − 기준값| ≤ relative_margin × |기준값|`, 정수 측정(`pattern_pairs`)은 `기준값 ≤ 대표값 ≤ 기준값 + 1`.
+- 기록: `GateDecision.criteria{status, checks[]{measure, criterion, value, threshold, near}}`. `status`는 `compared`(비교함) / `no_measurement`(측정 없음) / `no_criteria`(기준값 없음) / `not_comparable`(판정 엔진과 다른 엔진의 측정). 비교하지 못한 구간에는 `NEAR_CRITERIA`를 붙이지 않는다.
+- 같은 엔진: `detections` 구간은 측정 `source`가 `"{model.name}@{model.version}"`(예: `lumi-1.1@<커밋>`)이어야 한다. A1 `measure_pattern`(`vendor-vdcorefs@<리비전>`)은 판정도 A1 vendor 엔진인 PySide6 경로에서만 같은 엔진이고, 그 경로에는 기준값이 없어 `no_criteria`다. 그 밖에는 `not_comparable`이며 기준 비교·자막 면적 표현에 쓰지 않는다(V04).
+- 자막: `reason_line`만 바뀐다. `{측정 표현} 기준에 가까운 {무늬}가 있어 건너뛰었어요.` 예: `화면의 약 41%로 기준에 가까운 반복 무늬가 있어 건너뛰었어요.`, `명암 7쌍으로 …`, 동적 공간 패턴은 `움직이는 반복 무늬`. 판정을 약화하는 표현은 넣지 않는다. `warning_line`은 숫자 없는 유형 템플릿 그대로다.
+- 보강 에이전트: 해결 개념이 없으므로 보강 후에도 `NEAR_CRITERIA`가 남고, 다시 쓴 자막도 기준 근접 문구를 유지한다.
+- 질의응답 근거 줄: `기준 비교 · {엔진}의 같은 버전 측정과 기준값: 면적 중앙값 41.0%(기준값 40.0%, 기준에 가까움) … 기준에 가까워도 판정은 바뀌지 않으며 경고를 유지합니다.`
 
 ## 2. 필수 검증 정책
 

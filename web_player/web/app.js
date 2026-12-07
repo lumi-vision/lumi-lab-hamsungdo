@@ -8,6 +8,7 @@ const dangerSkip = createDangerSkip(
     riskLabel: $("skip-warning-risk"), timeLabel: $("skip-warning-time"),
     isCompare: () => state.view === "compare",
     describe: describeSkip,
+    engineTitle: () => skipCaptionTitle(chosenModel()),
   },
 );
 const riskTimeline = createRiskTimeline(video, $("seek-wrap"), $("seek"), $("risk-timeline"),
@@ -63,22 +64,12 @@ function resultVideoUrl(result) {
 function canShowResult(result) {
   return result?.kind === "regions" || (result?.kind === "video" && Boolean(resultVideoUrl(result)));
 }
-function updateResultStatus(result) {
-  const status = $("result-status"), job = chosenJob();
-  const types = job?.hazard_types || [];
-  const scope = types.length === 1 ? types[0] : types.length ? "선택 " + types.length + "유형" : "";
-  let message = "";
-  if (result?.kind === "detection") {
-    const outcome = jobAnalysisMode(job) === "detect" ? "원본 검사 완료" : "재검사를 통과한 보정본 없음";
-    message = scope ? scope + " · " + outcome : outcome;
-  } else if (result?.kind === "video" && scope) {
-    message = scope + " · 재검사 통과";
-  } else if (result?.verified_strengths?.[0]?.reduction_percent === 0 && result.danger_segments?.length === 0) {
-    message = "원본에서 위험 미검출 · 감광 0%";
-  }
-  if (status.textContent !== message) status.textContent = message;
-  status.title = types.join(" · ");
-  status.hidden = !message;
+function updateResultStatus() {
+  const status = $("result-status");
+  const {text, title} = resultStatus(chosenJob(), chosenModel(), state.config);  // engine-label.js
+  if (status.textContent !== text) status.textContent = text;
+  status.title = title;
+  status.hidden = !text;
 }
 
 const hazardOptions = $("analysis-hazard-options");
@@ -127,7 +118,7 @@ function dangerInfoForView(result, view, model) {
   if (!result) return {};
   const original = result.danger_segments;
   const processed = result.processed_danger_segments;
-  const prefix = model?.id === "lumi-partial-1-1" ? "루미 1.1 " : model?.format === "b2" ? "B2 " : "";
+  const prefix = dangerViewPrefix(model);
   const originalLabel = prefix + "원본";
   const processedLabel = prefix ? prefix + "보정본" : "처리 결과";
   if (view === "result") {
@@ -346,7 +337,7 @@ function updateControls(){
     jobAnalysisMode(job) === mode && matchesHazardScope(job, model) && ["queued", "running"].includes(job.status));
   const needsHazards = supportedHazardTypes(model).length > 0 && selectedHazardTypes(model).length === 0;
   updateHazardOptions(model);
-  updateResultStatus(result);
+  updateResultStatus();
   $("analyze").disabled=!has||!model?.runnable||active||state.uploading||needsHazards;$("analyze").textContent=active?"분석 중":"분석 시작";$("analyze").title=!model?"모델을 추가해 주세요":!model.runnable?"모델 실행 연결이 필요합니다":needsHazards?"검사할 위험 유형을 선택해 주세요.":"";for(const b of document.querySelectorAll("[data-size]"))b.disabled=!has;$("model-format").textContent=model?modelDetails(model):"선택된 모델 없음";$("model-state").textContent=model?(model.runnable?"연결 설정됨":"연결 대기"):"미선택";$("model-state").classList.toggle("ready",Boolean(model?.runnable));document.querySelectorAll("[data-view]").forEach(b=>{b.disabled=b.dataset.view!=="original"&&!canShowResult(result);b.classList.toggle("selected",b.dataset.view===state.view);b.setAttribute("aria-pressed",String(b.dataset.view===state.view));});updateDangerControls(result, model);const downloadUrl=resultVideoUrl(result);$("download-result").hidden=!downloadUrl;if(downloadUrl){$("download-result").href=downloadUrl;$("download-result").download=(model?.name||"lumi")+"-result.mp4";}}
 function renderModels(){const select=$("model-select");select.disabled=!state.models.length;select.replaceChildren();if(!state.models.length){select.append(new Option("모델을 추가해 주세요",""));state.modelId="";}else{state.models.forEach(m=>select.append(new Option(m.name,m.id)));if(!state.models.some(m=>m.id===state.modelId))state.modelId=state.models[0].id;select.value=state.modelId;}$("model-count").textContent=state.models.length;const list=$("model-list");list.replaceChildren();state.models.forEach(model=>{const row=el("div","model-row");const symbol=el("span");symbol.innerHTML=icon("layers");const info=el("div","model-row-info");info.append(el("strong","",model.name),el("small","",modelDetails(model)));const choose=el("button","",model.id===state.modelId?"선택됨":"선택");choose.type="button";choose.onclick=()=>{state.modelId=model.id;select.value=model.id;$("model-dialog").close();switchView("original");renderModels();};row.classList.toggle("chosen",model.id===state.modelId);choose.setAttribute("aria-pressed",String(model.id===state.modelId));row.append(symbol,info,choose);list.append(row);});updateControls();}
 function libraryTile(item){const button=el("button","video-tile"+(state.current?.id===item.id?" current":""));button.type="button";button.setAttribute("aria-label",item.name+" 재생");const cover=el("div","tile-cover");const thumb=el("video");thumb.src=item.url+"#t=0.2";thumb.muted=true;thumb.preload="metadata";thumb.playsInline=true;const badge=el("span","tile-badge",item.extension.slice(1).toUpperCase());cover.append(thumb,badge);const info=el("div","tile-info");info.append(el("strong","tile-title",item.name),el("small","",bytes(item.size)+" · "+new Date(item.created_at).toLocaleDateString("ko-KR")));button.append(cover,info);button.onclick=()=>selectVideo(item);
@@ -480,9 +471,7 @@ function renderJobs() {
     const kind = completed ? "complete" : failed ? "failed" : "";
     const symbol = el("span", job.status === "running" ? "spinner" : "job-icon " + kind);
     if (job.status !== "running") symbol.innerHTML = icon(completed ? "check" : job.status === "queued" ? "clock" : "close");
-    const model = state.models.find(item => item.id === job.model_id);
-    const mode = model?.format === "b2" ? (jobAnalysisMode(job) === "detect" ? " · 원본 검사" : " · 보정 검증") : "";
-    const title = job.kind === "subtitles" ? "자막" : (model?.name || "영상 분석") + mode;
+    const title = jobTitle(job, state.models.find(item => item.id === job.model_id));
     const info = el("div", "job-info");
     info.append(el("strong", "", title), el("small", "", job.stage));
     const gauge = jobProgress(job, title, renderedAt);

@@ -10,8 +10,8 @@ import yaml
 
 from lumi_pipeline.config import DEFAULT_CONFIG_PATH, load_config
 from lumi_pipeline.contracts import (
-    HAZARD_TYPES, AdjacentScenes, DetectedSegment, GateDecision, KeyframeQuality, PatternMeasurement,
-    PipelineResult, SceneDescription, SegmentEvidence, SegmentRecord, SkipSubtitle,
+    HAZARD_TYPES, AdjacentScenes, CriteriaCheck, CriteriaComparison, DetectedSegment, GateDecision, KeyframeQuality,
+    PatternMeasurement, PipelineResult, SceneDescription, SegmentEvidence, SegmentRecord, SkipSubtitle,
 )
 from lumi_pipeline.subtitles import (
     CORRECTED_NOTE, LOW_INFO_SATURATED_SCENE, LOW_INFO_SCENE, MISSING_SCENE_LINE, REASON_TEMPLATES,
@@ -98,6 +98,82 @@ def test_static_pattern_reason_without_usable_measurement_uses_type_template():
     assert reason_line(segment(), evidence(measurement=pattern(55.0, pairs=0)), SETTINGS) == generic  # 무늬 못 찾음
     # 측정값은 정적 패턴 문장에만 쓴다.
     assert reason_line(segment("휘도 플래시"), evidence(measurement=pattern(80.0)), SETTINGS) == REASON_TEMPLATES["휘도 플래시"]
+
+
+WEAKENING = ("않을 수", "아닐 수", "안전", "괜찮", "볼 수 있", "위험하지", "약한")
+
+
+def engine_static(hazard="정적 공간 패턴"):
+    return DetectedSegment(segment_id=f"{PREFIX}-s004", start_ms=10000, end_ms=12000, hazard_type=hazard,
+                           source="vendor", model={"name": "lumi-1.1", "version": "d7b1e87"})
+
+
+def near_gate(*checks, reasons=("NEAR_CRITERIA",)):
+    """checks: (measure, value, threshold, near)."""
+    criteria = CriteriaComparison(status="compared", checks=[
+        CriteriaCheck(measure=measure, criterion=f"{measure}_min", value=value, threshold=threshold, near=near)
+        for measure, value, threshold, near in checks])
+    return GateDecision(uncertain=bool(reasons), reasons=list(reasons), config_hash="0" * 12, criteria=criteria)
+
+
+@pytest.mark.parametrize("hazard, checks, expected", [
+    ("정적 공간 패턴", [("pattern_area", 0.413, 0.4, True), ("pattern_pairs", 12, 6, False)],
+     "화면의 약 41%로 기준에 가까운 반복 무늬가 있어 건너뛰었어요."),
+    ("정적 공간 패턴", [("pattern_area", 0.6, 0.4, False), ("pattern_pairs", 7, 6, True)],
+     "명암 7쌍으로 기준에 가까운 반복 무늬가 있어 건너뛰었어요."),
+    ("정적 공간 패턴", [("pattern_area", 0.38, 0.4, True), ("pattern_pairs", 6.5, 6, True)],
+     "화면의 약 38%, 명암 6.5쌍으로 기준에 가까운 반복 무늬가 있어 건너뛰었어요."),
+    ("동적 공간 패턴", [("pattern_area", 0.26, 0.25, True)],
+     "화면의 약 26%로 기준에 가까운 움직이는 반복 무늬가 있어 건너뛰었어요."),
+])
+def test_near_criteria_reason_states_closeness_without_weakening(hazard, checks, expected):
+    """G05·08 §1.1: 기준에 가깝다는 사실만 밝히고, 건너뛴 판정은 그대로 말한다."""
+    ev = evidence(measurement=PatternMeasurement(area_pct=41.3, pairs=12, cpd=3.0, source="lumi-1.1@d7b1e87"))
+    line = reason_line(engine_static(hazard), ev, SETTINGS, gate=near_gate(*checks))
+    assert line == expected and line.endswith("건너뛰었어요.")
+    assert not any(word in line for word in WEAKENING) and find_banned(line, SETTINGS.banned_phrases) is None
+    corrected = reason_line(engine_static(hazard), ev, SETTINGS, gate=near_gate(*checks), corrected_available=True)
+    assert corrected == f"{expected} {CORRECTED_NOTE}" and len(corrected) <= SETTINGS.reason_line_max_chars
+
+
+def test_closeness_is_stated_only_when_the_gate_gave_near_criteria():
+    ev = evidence(measurement=PatternMeasurement(area_pct=41.0, pairs=12, cpd=3.0, source="lumi-1.1@d7b1e87"))
+    usual = "화면 절반 가까이를 덮는 반복 무늬가 있어 건너뛰었어요."
+    assert reason_line(engine_static(), ev, SETTINGS) == usual                                    # 게이트 기록 없음
+    assert reason_line(engine_static(), ev, SETTINGS, gate=near_gate(("pattern_area", 0.6, 0.4, False),
+                                                                     reasons=())) == usual   # 근처가 아님
+    not_judged = GateDecision(uncertain=False, reasons=[], config_hash="0" * 12,
+                              criteria=CriteriaComparison(status="not_comparable"))
+    assert reason_line(engine_static(), ev, SETTINGS, gate=not_judged) == usual
+    # 플래시 유형은 아직 기준 비교 대상이 아니다(문구가 없으면 유형 템플릿).
+    flash = reason_line(engine_static("휘도 플래시"), SegmentEvidence(), SETTINGS,
+                        gate=near_gate(("pattern_area", 0.41, 0.4, True)))
+    assert flash == REASON_TEMPLATES["휘도 플래시"]
+
+
+def test_measurement_of_another_engine_is_not_used_in_the_subtitle():
+    """V04: 루미 1.1 판정 구간에 A1 엔진으로 잰 측정은 not_comparable이라 면적 표현에 쓰지 않는다."""
+    a1 = evidence(measurement=pattern(45.0))                               # source = vendor-vdcorefs@<A1 커밋>
+    assert reason_line(engine_static(), a1, SETTINGS) == REASON_TEMPLATES["정적 공간 패턴"]
+    same = evidence(measurement=PatternMeasurement(area_pct=45.0, pairs=6, cpd=2.5, source="lumi-1.1@d7b1e87"))
+    assert reason_line(engine_static(), same, SETTINGS).startswith("화면 절반 가까이를 덮는")
+    other_version = evidence(measurement=PatternMeasurement(area_pct=45.0, pairs=6, cpd=2.5, source="lumi-1.1@other"))
+    assert reason_line(engine_static(), other_version, SETTINGS) == REASON_TEMPLATES["정적 공간 패턴"]
+    # 내장 A1 엔진이 판정한 구간(PySide6 경로)은 같은 A1 엔진의 측정을 그대로 쓴다.
+    a1_judged = segment("정적 공간 패턴").model_copy(update={
+        "source": "vendor", "model": segment("휘도 플래시").model, "score": None, "score_max": None, "threshold": None})
+    assert reason_line(a1_judged, a1, SETTINGS).startswith("화면 절반 가까이를 덮는")
+
+
+async def test_near_criteria_keeps_the_warning_template_and_low_info_path():
+    gate = near_gate(("pattern_area", 0.41, 0.4, True))
+    writer = FakeSceneDescriber(scene_line="원판 앞에서 여자가 쓰러짐")
+    subtitle = await generate_subtitle(engine_static(), evidence(), writer, CONFIG, gate=gate)
+    assert subtitle.reason_line.startswith("화면의 약 41%로 기준에 가까운")
+    assert subtitle.warning_line == WARNING_TEMPLATES["정적 공간 패턴"]        # 경고(예고) 문구에는 수치도 넣지 않는다
+    low = await generate_subtitle(engine_static(), evidence(low_info=True), writer, CONFIG, gate=gate)
+    assert low.low_info is True and low.reason_line == subtitle.reason_line
+    assert [name for name, _ in writer.calls] == ["write_lines"]              # 정보 부족 경로는 LLM을 부르지 않는다
 
 
 def test_reason_line_follows_config(tmp_path):

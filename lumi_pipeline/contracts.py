@@ -29,8 +29,12 @@ HazardType = Literal[
 HAZARD_TYPES: tuple[str, ...] = get_args(HazardType)
 
 DetectorSource = Literal["cnn", "vendor"]
-ReasonCode = Literal["SCORE_MARGIN", "VLM_LOW_INFO", "TEMPORAL_FLIP", "EXPLANATION_MISMATCH", "OOD"]
+# NEAR_CRITERIA(V2.5 M5, docs/spec 08 §1.1): 규칙 엔진 구간의 측정값이 같은 버전 기준값에 가까움. 판정 쪽 경계 표시다.
+ReasonCode = Literal["SCORE_MARGIN", "VLM_LOW_INFO", "TEMPORAL_FLIP", "EXPLANATION_MISMATCH", "OOD", "NEAR_CRITERIA"]
 REASON_CODES: tuple[str, ...] = get_args(ReasonCode)
+# NEAR_CRITERIA 기준 비교 상태. compared가 아니면 판단하지 않은 것(미확보)이다.
+# not_comparable: 판정한 엔진이 아닌 다른 엔진으로 잰 측정뿐이라 기준 비교·자막에 쓰지 않음(02 §4, V04).
+CriteriaStatus = Literal["compared", "no_measurement", "no_criteria", "not_comparable"]
 VlmBackend = Literal["gemini", "qwen_llama", "fake"]
 SubtitleSource = Literal["pipeline", "agent"]
 # 실패 사유를 기록하는 단계 이름(SegmentRecord.errors 키).
@@ -55,6 +59,9 @@ def _not_blank(value: str) -> str:
 Text = Annotated[str, AfterValidator(_not_blank)]
 Probability = Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
 Millis = Annotated[int, Field(ge=0, strict=True)]
+IDENTIFIER_PATTERN = r"^[a-z][a-z0-9_]*$"
+Identifier = Annotated[str, Field(pattern=IDENTIFIER_PATTERN)]
+Finite = Annotated[float, Field(allow_inf_nan=False)]
 
 
 class ModelInfo(Contract):
@@ -165,10 +172,41 @@ class SegmentEvidence(Contract):
         return self
 
 
+class CriteriaCheck(Contract):
+    """NEAR_CRITERIA가 비교한 값 하나: 구간 프레임 측정의 중앙값과 같은 엔진 버전의 기준값(PSEConfig)."""
+
+    measure: Identifier        # 프레임 측정 열 (pattern_area, pattern_pairs)
+    criterion: Identifier      # 기준값 이름 (pattern_area_min, pattern_min_pairs, dynamic_pattern_area_min)
+    value: Finite              # 구간 대표값(프레임 측정 중앙값)
+    threshold: Finite          # 기준값
+    near: bool                 # 기준값 근처인지(uncertainty_gate.NEAR_CRITERIA.relative_margin)
+
+
+class CriteriaComparison(Contract):
+    """NEAR_CRITERIA의 기준 비교 기록(08 §1.1). 판정을 바꾸지 않고, 자막·답변이 기준에 가깝다고 밝힐 때 쓴다.
+
+    status가 compared일 때만 checks가 있다. 그 밖(no_measurement·no_criteria·not_comparable)은 판단하지 않은 것이다.
+    """
+
+    status: CriteriaStatus
+    checks: list[CriteriaCheck] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def validate_checks(self) -> CriteriaComparison:
+        if (self.status == "compared") != bool(self.checks):
+            raise ValueError("기준 비교 값(checks)은 status가 compared일 때만, 하나 이상 있어야 합니다.")
+        return self
+
+    def near_checks(self) -> list[CriteriaCheck]:
+        return [check for check in self.checks if check.near]
+
+
 class GateDecision(Contract):
     uncertain: bool
     reasons: list[ReasonCode] = Field(default_factory=list)
     config_hash: str = Field(pattern=HASH12_PATTERN)
+    # NEAR_CRITERIA가 켜져 있고 그 대상(규칙 엔진이 판정한 대상 유형) 구간일 때만 있다. 그 밖은 null.
+    criteria: CriteriaComparison | None = None
 
     @model_validator(mode="after")
     def validate_reasons(self) -> GateDecision:
@@ -301,18 +339,23 @@ class PipelineResult(Contract):
 EngineModelId = Literal["lumi-partial-b2", "lumi-partial-1-1"]
 EngineName = Literal["lumi-1.0", "lumi-1.1"]
 ENGINE_NAMES: dict[str, str] = {"lumi-partial-b2": "lumi-1.0", "lumi-partial-1-1": "lumi-1.1"}
+STATIC_PATTERN = "정적 공간 패턴"
 DYNAMIC_PATTERN = "동적 공간 패턴"
 ENGINE_HAZARD_TYPES: dict[str, tuple[str, ...]] = {
     "lumi-1.0": tuple(name for name in HAZARD_TYPES if name != DYNAMIC_PATTERN),   # 루미 1.0은 7종
     "lumi-1.1": HAZARD_TYPES,                                                     # 루미 1.1은 8종
 }
 PATTERN_SERIES = ("pattern_area", "pattern_pairs", "pattern_cpd")   # 정적 패턴 측정에 쓰는 프레임 측정 열
+# NEAR_CRITERIA가 유형마다 비교하는 (프레임 측정 열, 기준값 이름)(08 §1.1). 이름만 정하고 기준 숫자는 코드에 두지 않는다:
+# 값은 그 구간을 판정한 엔진 버전의 detections.criteria(PSEConfig)에서 읽는다. 1.1은 정적·동적 패턴이 같은
+# pattern_area 열을 쓰고 기준값만 다르다. 플래시·연장 유형은 엔진 측정값 이름이 확인되면 넓힌다(02 §6, 07 R3).
+NEAR_CRITERIA_MEASURES: dict[str, tuple[tuple[str, str], ...]] = {
+    STATIC_PATTERN: (("pattern_area", "pattern_area_min"), ("pattern_pairs", "pattern_min_pairs")),
+    DYNAMIC_PATTERN: (("pattern_area", "dynamic_pattern_area_min"),),
+}
+INTEGER_MEASURES = ("pattern_pairs",)   # 정수 측정: 기준값 이상 ~ 기준값 + 1까지를 근처로 본다(08 §1.1 "6 → 6~7")
 MAX_INPUT_SEGMENTS = 10000          # 웹플레이어 Prediction.danger_segments 상한과 같다
 MAX_MEASUREMENT_FRAMES = 1_000_000
-IDENTIFIER_PATTERN = r"^[a-z][a-z0-9_]*$"
-
-Identifier = Annotated[str, Field(pattern=IDENTIFIER_PATTERN)]
-Finite = Annotated[float, Field(allow_inf_nan=False)]
 
 
 class DetectionEngine(Contract):

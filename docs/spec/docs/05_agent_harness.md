@@ -22,7 +22,7 @@
 | 사유 코드 | 시도 순서 (`agent.priorities`) | V2.4 상태 |
 |---|---|---|
 | `VLM_LOW_INFO` | `corrected_frames` → `median_composite` → `adjacent_scenes` → `transcript` | 사용 (주력) |
-| `NEAR_CRITERIA` **[미구현]** | `measure_pattern`(측정값이 비어 있을 때만) | 사용. 보강보다 자막 표현을 조심스럽게 바꾸는 쪽(08 §1.1) |
+| `NEAR_CRITERIA` [현행] | `measure_pattern`(측정값이 비어 있을 때만) | 사용. 보강보다 자막 표현을 조심스럽게 바꾸는 쪽(08 §1.1). 해결 개념이 없어 보강 후에도 사유가 남고, 다시 쓴 자막도 기준 근접 문구를 유지한다 |
 | `SCORE_MARGIN` | `measure_pattern` → `get_gradcam` | 꺼 둠 (CNN 확장 시) |
 | `TEMPORAL_FLIP` | `get_gradcam` → `median_composite` | 꺼 둠 (CNN 확장 시) |
 | `EXPLANATION_MISMATCH` | `measure_pattern` → `get_gradcam` | 꺼 둠 (CNN 확장 시) |
