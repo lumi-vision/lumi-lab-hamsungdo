@@ -15,7 +15,7 @@ import pytest
 from mcp import Client
 
 from lumi_pipeline.config import DEFAULT_CONFIG_PATH
-from lumi_pipeline.contracts import PipelineResult
+from lumi_pipeline.contracts import HAZARD_TYPES, PipelineResult
 from player.mcp_client import MCPClient
 from shared.config import PROJECT_ROOT
 
@@ -148,3 +148,35 @@ async def test_pipeline_tools_over_streamable_http(pipeline_server, flash_video)
         assert skip.media_id == result.media_id and len(skip.cues) == len(result.segments)
         outside = await client.call_tool("start_pipeline_analysis", {"video_path": str(PROJECT_ROOT / "README.md")})
         assert outside.is_error
+
+
+async def test_detections_input_over_streamable_http(pipeline_server, flash_video):
+    """V2.5 M2: 웹 백엔드처럼 detections를 넘기면 그 판정 구간을 쓰고, 같은 입력이면 캐시를 돌려준다."""
+    url, folder = pipeline_server
+    detections = {
+        "engine": {"model_id": "lumi-partial-1-1", "name": "lumi-1.1", "version": "d7b1e87",
+                   "hazard_types_supported": list(HAZARD_TYPES)},
+        "hazard_types_checked": ["휘도 플래시"],
+        "segments": [{"start_ms": 200, "end_ms": 1200, "hazard_type": "휘도 플래시"}],
+    }
+    async with Client(url) as client:
+        tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+        assert "detections" in tools["start_pipeline_analysis"].input_schema["properties"]
+        arguments = {"video_path": str(flash_video), "detections": detections}
+        started = await call(client, "start_pipeline_analysis", arguments)
+        async with asyncio.timeout(600):
+            while (status := await call(client, "get_pipeline_status", {"job_id": started["job_id"]}))["status"] in {
+                    "queued", "running"}:
+                await asyncio.sleep(0.2)
+        assert status["status"] == "completed", (status, (folder / "server.log").read_text(encoding="utf-8"))
+        result = PipelineResult.model_validate(await call(client, "get_pipeline_result", {"job_id": started["job_id"]}))
+        assert [(r.segment.model.name, r.segment.start_ms, r.segment.end_ms, r.segment.hazard_type)
+                for r in result.segments] == [("lumi-1.1", 200, 1200, "휘도 플래시")]
+        again = await call(client, "start_pipeline_analysis", arguments)
+        assert again["job_id"] == started["job_id"] and again["cached"] is True
+        plain = await call(client, "start_pipeline_analysis", {"video_path": str(flash_video)})
+        assert plain["job_id"] != started["job_id"]                   # 내장 엔진 결과와 섞이지 않는다
+        experimental = {**detections, "engine": {**detections["engine"], "model_id": "lumi-spectral-roi-1-2"}}
+        refused = await client.call_tool("start_pipeline_analysis",
+                                         {"video_path": str(flash_video), "detections": experimental})
+        assert refused.is_error

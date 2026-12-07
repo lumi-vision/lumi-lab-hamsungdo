@@ -10,7 +10,11 @@
 
 from __future__ import annotations
 
+import bisect
+import hashlib
+import json
 import math
+import re
 from datetime import datetime, timezone
 from typing import Annotated, Any, Literal, get_args
 
@@ -285,3 +289,136 @@ class PipelineResult(Contract):
         self.segments = sorted(self.segments, key=lambda r: (r.segment.start_ms, r.segment.end_ms,
                                                             r.segment.hazard_type, r.segment.segment_id))
         return self
+
+
+# --- 탐지 결과 입력 detections (V2.5 M2, docs/spec 02 §4) ------------------------------------------------------
+# 웹 백엔드가 이미 실행한 루미 1.0/1.1 판정 결과. 이걸 받으면 파이프라인은 vendor 엔진을 다시 돌리지 않는다.
+
+# 판정 권한이 있는 엔진만 받는다. 실험 모델(ROI 1.2, 업로드 모델)은 받지 않는다(02 §2).
+EngineModelId = Literal["lumi-partial-b2", "lumi-partial-1-1"]
+EngineName = Literal["lumi-1.0", "lumi-1.1"]
+ENGINE_NAMES: dict[str, str] = {"lumi-partial-b2": "lumi-1.0", "lumi-partial-1-1": "lumi-1.1"}
+DYNAMIC_PATTERN = "동적 공간 패턴"
+ENGINE_HAZARD_TYPES: dict[str, tuple[str, ...]] = {
+    "lumi-1.0": tuple(name for name in HAZARD_TYPES if name != DYNAMIC_PATTERN),   # 루미 1.0은 7종
+    "lumi-1.1": HAZARD_TYPES,                                                     # 루미 1.1은 8종
+}
+PATTERN_SERIES = ("pattern_area", "pattern_pairs", "pattern_cpd")   # 정적 패턴 측정에 쓰는 프레임 측정 열
+MAX_INPUT_SEGMENTS = 10000          # 웹플레이어 Prediction.danger_segments 상한과 같다
+MAX_MEASUREMENT_FRAMES = 1_000_000
+IDENTIFIER_PATTERN = r"^[a-z][a-z0-9_]*$"
+
+Identifier = Annotated[str, Field(pattern=IDENTIFIER_PATTERN)]
+Finite = Annotated[float, Field(allow_inf_nan=False)]
+
+
+class DetectionEngine(Contract):
+    """판정한 엔진. name·version은 DetectedSegment.model로, viewing은 model_extra.viewing으로 남는다."""
+
+    model_id: EngineModelId
+    name: EngineName
+    version: Text                                    # 엔진 기준 커밋 또는 버전 문자열
+    hazard_types_supported: list[HazardType]
+    viewing: dict[Identifier, Text | Finite] | None = None   # 시청 조건(cpd 등 측정의 가정)
+
+    @model_validator(mode="after")
+    def validate_engine(self) -> DetectionEngine:
+        if ENGINE_NAMES[self.model_id] != self.name:
+            raise ValueError(f"model_id {self.model_id}의 엔진 이름은 {ENGINE_NAMES[self.model_id]}입니다.")
+        expected = ENGINE_HAZARD_TYPES[self.name]
+        supported = self.hazard_types_supported
+        if len(set(supported)) != len(supported) or set(supported) != set(expected):
+            raise ValueError(f"{self.name}이 검사하는 유형은 {len(expected)}종({', '.join(expected)})입니다.")
+        self.hazard_types_supported = list(expected)
+        return self
+
+
+class FrameMeasurements(Contract):
+    """판정 엔진이 계산한 프레임 측정(frame_metrics_df). 열마다 frame_ms와 같은 길이이고, 값이 없는 프레임은 null.
+
+    정적 패턴 열(PATTERN_SERIES)은 필수다. 엔진이 내보내는 다른 숫자 열은 그대로 받아 보관한다.
+    pattern_area는 화면 대비 비율(0~1)이다.
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    frame_ms: list[Millis] = Field(min_length=1, max_length=MAX_MEASUREMENT_FRAMES)
+    pattern_area: list[Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)] | None]
+    pattern_pairs: list[Annotated[int, Field(ge=0)] | None]
+    pattern_cpd: list[Annotated[float, Field(ge=0, allow_inf_nan=False)] | None]
+
+    @model_validator(mode="after")
+    def validate_columns(self) -> FrameMeasurements:
+        frames = self.frame_ms
+        if any(later <= earlier for earlier, later in zip(frames, frames[1:])):
+            raise ValueError("frame_ms는 중복 없이 오름차순이어야 합니다.")
+        for name, values in (self.model_extra or {}).items():
+            numbers = isinstance(values, list) and all(
+                value is None or (isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value))
+                for value in values)
+            if not re.fullmatch(IDENTIFIER_PATTERN, name) or not numbers:
+                raise ValueError(f"측정 열 {name}은 영문 소문자 이름의 숫자(또는 null) 목록이어야 합니다.")
+        wrong = [name for name, values in self.columns().items() if len(values) != len(frames)]
+        if wrong:
+            raise ValueError(f"측정 열의 길이가 frame_ms와 다릅니다: {wrong}")
+        return self
+
+    def columns(self) -> dict[str, list]:
+        return {"frame_ms": self.frame_ms, **{name: getattr(self, name) for name in PATTERN_SERIES},
+                **(self.model_extra or {})}
+
+    def window(self, start_ms: int, end_ms: int) -> dict[str, list]:
+        """구간 [start_ms, end_ms) 안의 프레임만 잘라 낸다."""
+        low, high = bisect.bisect_left(self.frame_ms, start_ms), bisect.bisect_left(self.frame_ms, end_ms)
+        return {name: list(values[low:high]) for name, values in self.columns().items()}
+
+
+class InputSegment(Contract):
+    """엔진 판정 구간 하나(원본 영상 기준 정수 ms, [start_ms, end_ms)). 초 → ms 변환은 웹 백엔드 어댑터가 한다."""
+
+    start_ms: Millis
+    end_ms: int = Field(gt=0, strict=True)
+    hazard_type: HazardType
+    peak_risk: dict[Identifier, Finite] | None = None   # 1.1 IntervalRecord의 위험 지표. 발작 확률이 아니다
+
+    @model_validator(mode="after")
+    def validate_interval(self) -> InputSegment:
+        if self.end_ms <= self.start_ms:
+            raise ValueError("end_ms must be greater than start_ms")
+        return self
+
+
+class Detections(Contract):
+    """start_pipeline_analysis의 detections 입력. 한 작업의 판정·측정·기준은 모두 같은 엔진 버전이다(02 §2.1)."""
+
+    engine: DetectionEngine
+    hazard_types_checked: list[HazardType] = Field(min_length=1)
+    segments: list[InputSegment] = Field(max_length=MAX_INPUT_SEGMENTS)
+    measurements: FrameMeasurements | None = None
+    criteria: dict[Identifier, Finite] | None = None     # 같은 버전 PSEConfig 기준값
+
+    @model_validator(mode="after")
+    def validate_detections(self) -> Detections:
+        checked = self.hazard_types_checked
+        if len(set(checked)) != len(checked):
+            raise ValueError("hazard_types_checked에 중복된 유형이 있습니다.")
+        unsupported = [name for name in checked if name not in self.engine.hazard_types_supported]
+        if unsupported:
+            raise ValueError(f"{self.engine.name}이 검사하지 않는 유형입니다: {unsupported}")
+        unchecked = sorted({item.hazard_type for item in self.segments if item.hazard_type not in checked},
+                           key=HAZARD_TYPES.index)
+        if unchecked:
+            raise ValueError(f"검사하지 않은 유형의 구간이 있습니다: {unchecked}")
+        keys = [(item.start_ms, item.end_ms, item.hazard_type) for item in self.segments]
+        if len(set(keys)) != len(keys):
+            raise ValueError("같은 시간·유형의 구간이 중복되었습니다.")
+        # 같은 입력이면 순서가 달라도 같은 캐시 키가 되도록 정렬한다.
+        self.hazard_types_checked = [name for name in HAZARD_TYPES if name in checked]
+        self.segments = sorted(self.segments,
+                               key=lambda item: (item.start_ms, item.end_ms, HAZARD_TYPES.index(item.hazard_type)))
+        return self
+
+    def digest(self) -> str:
+        """캐시 키에 넣는 입력 해시(엔진 버전·검사 유형·구간·측정·기준 전체)."""
+        payload = json.dumps(self.model_dump(mode="json"), sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:12]

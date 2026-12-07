@@ -19,6 +19,7 @@ from server.hazard_subtitles.service import LocalSubtitleService
 from server.hazard_subtitles.knowledge import explain_types
 from server.hazard_subtitles.chat import answer_question
 from server.media import VideoProcessingError
+from lumi_pipeline.contracts import Detections
 from lumi_pipeline.orchestrator import PipelineOrchestrator
 from lumi_pipeline.qa import answer_pipeline_question
 
@@ -181,10 +182,11 @@ def create_server(settings: Settings | None = None) -> MCPServer:
     # --- 게이트형 파이프라인: 작업형 ---------------------------------------------------------------------
 
     @mcp.tool()
-    async def start_pipeline_analysis(video_path: str, retry_failed: bool = False) -> dict[str, Any]:
-        """게이트형 파이프라인(탐지→근거 수집→불확실 게이트→건너뛰기·경고 자막)을 시작합니다. 같은 영상·모델·설정이면 캐시를 씁니다."""
+    async def start_pipeline_analysis(video_path: str, retry_failed: bool = False,
+                                      detections: Detections | None = None) -> dict[str, Any]:
+        """게이트형 파이프라인(탐지→근거 수집→불확실 게이트→건너뛰기·경고 자막)을 시작합니다. detections(이미 실행한 루미 1.0/1.1 판정 결과: 엔진 버전·구간(ms)·프레임 측정·기준값)를 주면 vendor 엔진을 다시 돌리지 않고 그 구간을 설명합니다. 같은 영상·판정 입력·모델·설정이면 캐시를 씁니다."""
         try:
-            return await pipeline.start(video_path, retry_failed)
+            return await pipeline.start(video_path, retry_failed, detections)
         except PIPELINE_ERRORS as exc:
             raise ToolError(str(exc)) from exc
 

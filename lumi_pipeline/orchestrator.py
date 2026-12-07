@@ -3,6 +3,9 @@
 탐지(CNN·vendor) → 구간마다 근거 수집(키프레임·패턴 측정·Grad-CAM·장면 설명·앞뒤 장면·대사)
 → 불확실 게이트 → 자막(건너뛰기 + 기존 경고). 단계별 진행률을 기록하고, 취소하면 워커 프로세스까지 멈춘다.
 
+- V2.5 M2: start에 detections(웹 백엔드가 실행한 루미 1.0/1.1 판정 결과)를 주면 vendor 탐지는 그 입력을 쓰고
+  엔진을 다시 돌리지 않는다. 엔진 버전과 입력 해시가 모델 버전(= 캐시 키)에 들어가므로 버전이 다르면 다른 작업이다.
+
 - 탐지 실패는 작업 실패다(탐지는 강제). 근거 수집·자막 실패는 그 항목을 null로 두고 SegmentRecord.errors에 사유를 남긴다.
 - 고정 파이프라인과 근거 조회형 MCP 도구는 같은 tools/ 함수를 호출한다. 도구는 캐시를 먼저 읽고 비어 있을 때만 계산한다.
 - 외부 API에는 선택된 JPEG와 텍스트만 보낸다. 허용 폴더 밖 파일은 읽지 않고, 원본 영상은 복사·업로드·삭제하지 않는다.
@@ -21,6 +24,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from pydantic import ValidationError
+
 from server.hazard_subtitles.contracts import to_srt
 from server.hazard_subtitles.detector import REVISION, DetectorError
 from server.hazard_subtitles.media import MediaError
@@ -32,11 +37,13 @@ from shared.schemas import MediaMetadata, SceneInterval
 
 from .config import PipelineConfig, load_config
 from .agent import AgentState, SegmentAgent
-from .contracts import DetectedSegment, PipelineResult, SceneDescription, SegmentEvidence, SegmentRecord
+from .contracts import (
+    ENGINE_NAMES, DetectedSegment, Detections, PipelineResult, SceneDescription, SegmentEvidence, SegmentRecord,
+)
 from .detectors.base import Detector
 from .detectors.cnn_adapter import CnnDetector
 from .detectors.merge import merge_detections
-from .detectors.vendor_adapter import VendorDetector
+from .detectors.vendor_adapter import DetectionsInput, VendorDetector
 from .export import to_danger_segments
 from .gate import UncertaintyGate, load_ood_reference, scene_low_info
 from .store import MAX_JOBS, PipelineStore, cache_key
@@ -211,11 +218,21 @@ class PipelineOrchestrator:
     def _identity(self, video_path: str | Path, expected: str | None = None) -> MediaIdentity:
         return resolve_media(video_path, self.settings.allowed_dirs, expected)
 
-    def model_version(self) -> str:
-        """판정 소스 탐지기 버전 + VLM 백엔드·모델·프롬프트 버전. 하나라도 바뀌면 캐시를 다시 쓰지 않는다."""
+    def detectors_for(self, detections: Detections | None) -> dict[str, Detector]:
+        """detections가 있으면 vendor 탐지를 그 입력으로 바꾼다(엔진을 다시 돌리지 않음). 다른 소스는 그대로."""
+        if detections is None:
+            return self.detectors
+        return {**self.detectors, "vendor": DetectionsInput(detections)}
+
+    def model_version(self, detectors: Mapping[str, Detector] | None = None) -> str:
+        """판정 소스 탐지기 버전 + VLM 백엔드·모델·프롬프트 버전. 하나라도 바뀌면 캐시를 다시 쓰지 않는다.
+
+        detections 입력이면 vendor 버전은 "<엔진 이름>@<엔진 버전>;detections=<입력 해시>"다.
+        """
+        detectors = self.detectors if detectors is None else detectors
         parts = []
         for source in sorted(set(self.config.detector_sources.values())):
-            detector = self.detectors[source]
+            detector = detectors[source]
             if isinstance(detector, CnnDetector):
                 version = detector.model_info().version
             elif isinstance(detector, VendorDetector):
@@ -238,6 +255,7 @@ class PipelineOrchestrator:
             "vlm_backend": self.config.vlm.backend, "gate_triggers": list(self.gate.enabled),
             "agent_auto": self.config.agent.enabled, "agent_max_tool_calls": self.config.agent.max_tool_calls,
             "input": "allowed_local_video_path", "uploads_required": False,
+            "detections_engines": dict(ENGINE_NAMES),   # detections 입력으로 받는 엔진(model_id → 이름)
         }
 
     # --- 작업 큐 -------------------------------------------------------------------------------------------
@@ -248,12 +266,26 @@ class PipelineOrchestrator:
             raise ValueError("서버가 발급한 파이프라인 작업 ID를 사용하세요.")
         return value
 
-    async def start(self, video_path: str, retry_failed: bool = False) -> dict[str, Any]:
+    @staticmethod
+    def _detections(value: Detections | Mapping[str, Any] | None) -> Detections | None:
+        if value is None or isinstance(value, Detections):
+            return value
+        try:
+            return Detections.model_validate(value)
+        except ValidationError as exc:
+            first = exc.errors()[0]
+            where = ".".join(map(str, first["loc"])) or "detections"
+            raise ValueError(f"detections 형식이 올바르지 않습니다 ({where}): {first['msg']}") from exc
+
+    async def start(self, video_path: str, retry_failed: bool = False,
+                    detections: Detections | Mapping[str, Any] | None = None) -> dict[str, Any]:
+        """작업을 시작한다. detections가 있으면 vendor 엔진을 실행하지 않고 그 판정 구간을 설명한다."""
         if self.closed:
             raise ValueError("파이프라인 서버가 종료 중입니다.")
+        detectors = self.detectors_for(self._detections(detections))
         identity = await asyncio.to_thread(self._identity, video_path)
         try:
-            model_version = await asyncio.to_thread(self.model_version)
+            model_version = await asyncio.to_thread(self.model_version, detectors)
         except DetectorError as exc:
             raise ValueError(str(exc)) from exc
         job_id = cache_key(identity.media_id, model_version, self.config.config_hash)
@@ -275,13 +307,14 @@ class PipelineOrchestrator:
             if not existing and self.store.job_count() >= MAX_JOBS:
                 raise ValueError("파이프라인 작업 저장 한도에 도달했습니다.")
             self.store.create(job_id, identity.media_id, identity.path, model_version, self.config.config_hash)
-            task = asyncio.create_task(self._run(job_id, identity))
+            task = asyncio.create_task(self._run(job_id, identity, detectors))
             self.tasks[job_id] = task
             task.add_done_callback(lambda finished: self.tasks.pop(job_id, None)
                                    if self.tasks.get(job_id) is finished else None)
         return {"job_id": job_id, "media_id": identity.media_id, "status": "queued", "cached": False}
 
-    async def _run(self, job_id: str, identity: MediaIdentity) -> None:
+    async def _run(self, job_id: str, identity: MediaIdentity,
+                   detectors: Mapping[str, Detector] | None = None) -> None:
         try:
             async with self.job_slots:
                 self.store.update(job_id, status="running", stage="probe", progress=1)
@@ -295,7 +328,7 @@ class PipelineOrchestrator:
                     self.store.update(job_id, stage=stage, progress=percent)
 
                 result = await self.run(Path(current.path), identity.media_id, metadata, progress=progress,
-                                        verify=verify)
+                                        verify=verify, detectors=detectors)
                 await verify()
                 self.store.complete(job_id, result)
         except asyncio.CancelledError:
@@ -357,15 +390,17 @@ class PipelineOrchestrator:
 
     async def run(self, video: Path, media_id: str, metadata: MediaMetadata, *,
                   progress: Callable[[str, int], None] = lambda stage, percent: None,
-                  verify: Callable[[], Any] | None = None) -> PipelineResult:
+                  verify: Callable[[], Any] | None = None,
+                  detectors: Mapping[str, Detector] | None = None) -> PipelineResult:
         async def check() -> None:
             if verify is not None:
                 await verify()
 
+        detectors = self.detectors if detectors is None else detectors
         progress("detecting", 5)
         detections = {}
         for source in sorted(set(self.config.detector_sources.values())):
-            detections[source] = await self.detectors[source].detect(video, media_id)
+            detections[source] = await detectors[source].detect(video, media_id)
         segments = merge_detections(detections, self.config.detector_sources, media_id)
         if len(segments) > MAX_SEGMENTS:
             raise ValueError(f"검출된 위험 구간이 {MAX_SEGMENTS}개를 넘습니다. 영상을 나누어 분석하세요.")

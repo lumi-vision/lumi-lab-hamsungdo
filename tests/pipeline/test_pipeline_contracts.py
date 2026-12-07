@@ -7,7 +7,8 @@ import pytest
 from pydantic import ValidationError
 
 from lumi_pipeline.contracts import (
-    HAZARD_TYPES, DetectedSegment, GateDecision, PipelineResult, SegmentEvidence, SegmentRecord, SkipSubtitle,
+    HAZARD_TYPES, DetectedSegment, Detections, GateDecision, PipelineResult, SegmentEvidence, SegmentRecord,
+    SkipSubtitle,
 )
 from server.hazard_subtitles.contracts import HAZARD_LABELS, DescribedHazard, Hazard, SubtitleResult, build_cues
 from shared.schemas import MediaMetadata
@@ -144,6 +145,7 @@ def test_schema_md_examples_validate():
         return json.loads(body)
 
     DetectedSegment.model_validate(load("DetectedSegment"))
+    Detections.model_validate(load("Detections"))
     SegmentEvidence.model_validate(load("SegmentEvidence"))
     GateDecision.model_validate(load("GateDecision"))
     SkipSubtitle.model_validate(load("SkipSubtitle"))

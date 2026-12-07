@@ -1,7 +1,13 @@
-"""기존 vendor LUMI 엔진 검출(server.hazard_subtitles.detector.detect_hazards)을 DetectedSegment로 바꾼다.
+"""규칙 엔진(vendor LUMI) 판정을 DetectedSegment로 바꾼다.
 
-규칙 엔진에는 점수가 없으므로 score·score_max·threshold는 null이고,
-detector_worker가 만든 구간별 측정값을 유형별로 model_extra.measurements에 그대로 보관한다.
+두 경로가 있다.
+- VendorDetector: hamsungdo에 내장된 A1 엔진(server.hazard_subtitles.detector.detect_hazards)을 실행한다
+  (detections 없이 부른 경우, PySide6 호환). 측정값은 유형별로 model_extra.measurements에 그대로 보관한다.
+- DetectionsInput: 웹 백엔드가 이미 실행한 루미 1.0/1.1 판정 결과(detections, docs/spec 02 §4)를 그대로 쓴다.
+  엔진을 다시 돌리지 않는다. model은 그 엔진의 이름·버전이고, 구간 프레임 측정·기준값·시청 조건·위험 지표는
+  model_extra에 둔다(frame_measurements, criteria, viewing, peak_risk).
+
+규칙 엔진에는 점수가 없으므로 두 경로 모두 score·score_max·threshold는 null이다.
 """
 
 from __future__ import annotations
@@ -12,7 +18,7 @@ from typing import Awaitable, Callable
 from server.hazard_subtitles.contracts import Hazard
 from server.hazard_subtitles.detector import REVISION, detect_hazards
 
-from ..contracts import DetectedSegment, ModelInfo
+from ..contracts import DetectedSegment, Detections, ModelInfo
 from .base import segment_id
 
 VENDOR_ENGINE = "lumi-lab-rockrovks/vdcorefs"
@@ -36,6 +42,29 @@ def segments_from_vendor(media_id: str, hazards: list[Hazard], info: dict) -> li
     return segments
 
 
+def segments_from_detections(media_id: str, detections: Detections) -> list[DetectedSegment]:
+    """웹 백엔드가 넘긴 판정 구간을 그대로 DetectedSegment(source=vendor)로 바꾼다(구간은 이미 시간·유형 순)."""
+    engine = detections.engine
+    model = ModelInfo(name=engine.name, version=engine.version)
+    segments: list[DetectedSegment] = []
+    for item in detections.segments:
+        extra: dict = {}
+        if detections.measurements is not None:
+            extra["frame_measurements"] = detections.measurements.window(item.start_ms, item.end_ms)
+        if detections.criteria is not None:
+            extra["criteria"] = dict(detections.criteria)
+        if engine.viewing is not None:
+            extra["viewing"] = dict(engine.viewing)
+        if item.peak_risk is not None:
+            extra["peak_risk"] = dict(item.peak_risk)
+        segments.append(DetectedSegment(
+            segment_id=segment_id(media_id, len(segments) + 1),
+            start_ms=item.start_ms, end_ms=item.end_ms, hazard_type=item.hazard_type,
+            source="vendor", model=model, extra=extra,
+        ))
+    return segments
+
+
 class VendorDetector:
     source = "vendor"
 
@@ -45,3 +74,18 @@ class VendorDetector:
     async def detect(self, video_path: Path, media_id: str) -> list[DetectedSegment]:
         hazards, info = await self._detect(Path(video_path))
         return segments_from_vendor(media_id, hazards, info)
+
+
+class DetectionsInput:
+    """detections 입력으로 만든 vendor 탐지기. 엔진을 실행하지 않고 입력 구간만 돌려준다."""
+
+    source = "vendor"
+
+    def __init__(self, detections: Detections) -> None:
+        self.detections = detections
+        self.digest = detections.digest()
+        # 캐시 키용 버전: 엔진 이름·버전 + 입력 해시(검사 유형·구간·측정·기준까지). 다르면 다른 작업이다.
+        self.version = f"{detections.engine.name}@{detections.engine.version};detections={self.digest}"
+
+    async def detect(self, video_path: Path, media_id: str) -> list[DetectedSegment]:
+        return segments_from_detections(media_id, self.detections)

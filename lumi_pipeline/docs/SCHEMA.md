@@ -27,6 +27,44 @@
 - vendor 구간은 `score`, `score_max`, `threshold`가 `null`이고 `model_extra.measurements`에 기존 `detector_worker` 측정값을 그대로 둔다.
 - 같은 시간대에 여러 유형이 겹치면 유형별로 별도 `DetectedSegment`를 만들고, 표시용 묶음은 기존 `Hazard`(여러 `risk_types`)로 변환한다.
 
+## Detections (start_pipeline_analysis 입력, V2.5 M2)
+
+웹 백엔드가 이미 실행한 루미 1.0/1.1 판정 결과(`docs/spec/docs/02_e2e_contract.md` §4). 주면 vendor 엔진을 다시 돌리지 않는다.
+
+```json
+{
+  "engine": {
+    "model_id": "lumi-partial-1-1",
+    "name": "lumi-1.1",
+    "version": "d7b1e87",
+    "hazard_types_supported": ["휘도 플래시", "교집합", "빠른 장면 전환", "적색 플래시", "휘도 연장", "적색 연장", "정적 공간 패턴", "동적 공간 패턴"],
+    "viewing": {"profile": "laptop", "l_max_cd_m2": 200.0}
+  },
+  "hazard_types_checked": ["휘도 플래시", "정적 공간 패턴"],
+  "segments": [
+    {"start_ms": 0, "end_ms": 100, "hazard_type": "정적 공간 패턴"},
+    {"start_ms": 12400, "end_ms": 15100, "hazard_type": "휘도 플래시", "peak_risk": {"calibrated": 0.71}}
+  ],
+  "measurements": {"frame_ms": [0, 33, 67], "pattern_area": [0.41, 0.44, 0.45], "pattern_pairs": [6, 9, 9], "pattern_cpd": [3.0, 3.1, 3.1]},
+  "criteria": {"pattern_area_min": 0.40, "pattern_min_pairs": 6, "pattern_cpd_min": 1.0, "pattern_cpd_max": 10.0, "dynamic_pattern_area_min": 0.25}
+}
+```
+
+- 판정 권한이 있는 엔진만 받는다: `lumi-partial-b2` → `lumi-1.0`(7종), `lumi-partial-1-1` → `lumi-1.1`(8종). 실험 모델은 거부한다.
+  `hazard_types_supported`는 그 엔진의 유형 목록과 같아야 한다(1.0이 `동적 공간 패턴`을 검사했다고 할 수 없다).
+- `hazard_types_checked`는 사용자가 고른 유형(엔진 지원 유형의 부분집합)이고, `segments`는 그 유형만 담는다.
+- 구간은 정수 ms `[start_ms, end_ms)`. 초 → ms 변환(`round(초 × 1000)`)은 웹 백엔드 어댑터가 한다.
+- `measurements`(선택): 엔진 `frame_metrics_df`. `frame_ms` 오름차순, 열마다 같은 길이, 값이 없는 프레임은 `null`.
+  `pattern_area`(0~1)·`pattern_pairs`·`pattern_cpd`는 필수, 엔진이 내보내는 다른 숫자 열은 그대로 보관한다.
+- `criteria`(선택): 같은 버전 `PSEConfig` 기준값. `viewing`: 시청 조건. `peak_risk`: 1.1 위험 지표(발작 확률이 아님).
+- 변환 결과: `DetectedSegment(source="vendor", model={name: "lumi-1.1", version})`. 구간마다 `model_extra`에
+  `frame_measurements`(그 구간 `[start_ms, end_ms)` 안의 프레임만), `criteria`, `viewing`, `peak_risk`가 들어간다.
+- 정적 공간 패턴 측정은 `frame_measurements`가 있으면 그 값만 쓰고(`measurement.source` = `lumi-1.1@<version>`),
+  없을 때만 hamsungdo A1 엔진으로 잰다(`vendor-vdcorefs@<커밋>`). 측정을 받았는데 구간에 값이 없으면 다른 엔진으로
+  대신 재지 않고 `errors.measurement`에 남긴다.
+- 캐시 키: 모델 버전의 vendor 부분이 `lumi-1.1@<version>;detections=<입력 해시 12자>`가 된다. 입력 해시는
+  엔진·검사 유형·구간·측정·기준 전체를 정렬해서 계산하므로, 같은 입력이면 같은 작업(캐시), 버전이 다르면 다른 작업이다.
+
 ## SegmentEvidence (근거 수집 결과)
 
 ```json
