@@ -58,7 +58,7 @@
 | `masks` | `"confirmed_core"`, 또는 원본 검사만 모드면 `null` |
 | `segments[]` | `hazard_type`, `start`·`end`(초, 기존 `danger_segments`와 같은 계산), `start_frame`·`end_frame`(원본 프레임 번호, 종료 제외), `peak_risk`(`calibrated`, `ppr_pct`, `nomura`, `vfm_weibull`; 유한한 값만), `mask`(`frames_with_mask`, `area_mean`, `area_max`, `bbox` `{x, y, width, height}` 0~1) |
 
-M3에서 `detections`로 옮길 때는 숫자가 아닌 열을 뺀다. 이런 열은 1.0이 2개(`hazard_labels`, `is_dangerous`), 1.1이 3개(`pattern_is_dynamic` 추가)다. 나머지는 `lumi_pipeline.contracts.Detections`로 그대로 검증되는 것을 실제 엔진 출력으로 확인했다(M3에서 테스트로 고정할 예정).
+M3에서 `detections`로 옮길 때는 판정 열을 뺀다. 이런 열은 1.0이 2개(`hazard_labels`, `is_dangerous`), 1.1이 3개(`pattern_is_dynamic` 추가)다. 나머지는 `lumi_pipeline.contracts.Detections`로 그대로 검증된다(아래 M3 절, 실제 엔진 테스트로 고정).
 
 **07 §5 모델팀 확인 항목: 답을 받기 전이라 명세대로 가정한 부분**
 
@@ -89,6 +89,48 @@ M3에서 `detections`로 옮길 때는 숫자가 아닌 열을 뺀다. 이런 �
    - 이 인자를 켜지 않은 이유: 1.0은 이 인자에 따라 패턴 검출 함수가 달라지기 때문이다(`inspect_frame_with_mask` / `inspect_frame`). 켜면 판정이 달라질 수 있다.
 6. **시간 기준.** 엔진 `timestamp_ms`는 컨테이너 시각이 아니라 `프레임 번호 × 1000 / fps`다(`use_container_timestamps` 기본값 False). 따라서 `frame_ms`와 구간의 `start`·`end`는 같은 시간축에 있다.
 
+### M3 웹 백엔드 MCP 어댑터
+
+| 파일 | 변경 | 이유 |
+| --- | --- | --- |
+| `server/pipeline_adapter.py` | 새 파일. 측정 파일 → `detections` 변환, MCP 클라이언트(`McpPipeline`), 작업 연결(`PipelineLink`) | 웹 값(초, `model_id`, 웹 작업 id)과 파이프라인 값(정수 ms, `detections`, 파이프라인 `job_id`)을 바꾸는 곳을 한 군데로 모은다(명세 03 §0). |
+| `server/main.py` | `PipelineLink`를 만들고 다섯 곳에 연결했다: 로컬 루미 실행 시작(`begin`), 웹 작업 취소·실패(`stop`), 서버 시작(`recover`)·종료(`close`), 영상 삭제(`stop`) | 원본 검사가 끝나는 즉시 파이프라인을 시작하고, 웹 작업과 같은 수명으로 정리한다. |
+| `.env.example` | `LUMI_PIPELINE_MCP_URL`, `LUMI_PIPELINE_POLL_SECONDS`, `LUMI_PIPELINE_TIMEOUT` 추가(값 없음·기본값) | 연결 설정 |
+| `tests/test_pipeline_adapter.py` | 새 테스트 | 아래 "확인한 것" |
+
+**흐름**
+
+1. 웹 분석 작업이 로컬 루미 1.0·1.1을 실행하면 `pipeline_status`를 `waiting`으로 둔다.
+2. 하위 프로세스가 원본 검사 직후 `lumi-measurements.json`을 쓰면(M2b) 그 파일로 `detections`를 만들어 `start_pipeline_analysis`를 부른다. 이때 보정 후보 생성·재검사는 아직 진행 중이라 둘이 함께 돈다.
+3. `get_pipeline_status`를 `LUMI_PIPELINE_POLL_SECONDS`(기본 1초)마다 물어 `pipeline_status`·`pipeline_stage`·`pipeline_progress`를 갱신한다.
+4. `completed`면 `get_pipeline_result(format="json")`을 `results/<웹 작업>/pipeline-result.json`에 저장한다. 결과 API는 허용 목록 방식이라 이 파일은 아직 내려주지 않는다(M4에서 다룬다).
+
+**웹 작업 기록에 추가한 필드:** `pipeline_status`(`waiting`/`queued`/`running`/`completed`/`failed`/`cancelled`), `pipeline_job_id`, `pipeline_stage`, `pipeline_progress`, `pipeline_error`. 웹 작업의 `status`·`result`는 파이프라인 때문에 바뀌지 않는다.
+
+**분리 원칙(W02, F02).** MCP 서버가 꺼져 있거나, 파이프라인이 실패하거나, 시간이 초과돼도 웹 분석은 그대로 `completed`다. 보정·건너뛰기·타임라인은 그대로 쓰고, `pipeline_status`만 `failed`가 되며 이유가 `pipeline_error`에 남는다.
+
+**해석한 부분**
+
+1. **대상 엔진.** 루미 1.0과 1.1 모두 파이프라인을 시작한다(V01, "모든 단계는 1.0·1.1"). 실험 모델(V05)은 시작하지 않는다.
+2. **Colab 실행은 제외.** 원격 실행은 측정 파일을 웹으로 돌려보내지 않아서(M2b 실패 처리 참고) `detections`를 만들 수 없다. Colab 연동은 범위 밖이다.
+3. **연결 주소는 같은 PC만.** `LUMI_PIPELINE_MCP_URL`은 `http://` + 루프백 주소(`127.0.0.1`, `localhost`, `::1`)만 받는다(명세 01 §3.1). 그 밖의 값이면 파이프라인을 시작하지 않고 `pipeline_status=failed`로 이유를 남긴다. 값이 비어 있으면 파이프라인 필드를 아예 만들지 않는다(기존 동작 그대로).
+4. **`retry_failed: true`.** 웹에서 새로 분석을 요청한 것은 새 요청이므로, 같은 입력의 이전 파이프라인 작업이 실패·취소로 끝났으면 다시 실행한다. 이미 완료된 같은 입력은 파이프라인 캐시를 그대로 쓴다.
+5. **취소.** 웹 작업을 취소하거나 영상을 지우면 파이프라인 작업도 취소한다. 단, 파이프라인 작업은 입력 내용으로 캐시되므로 다른 웹 작업이 같은 파이프라인 작업을 아직 따라가고 있으면 취소하지 않는다.
+6. **웹 서버 재시작.** 종료할 때는 파이프라인 작업을 취소하지 않는다. 다시 켜면, 완료된 웹 작업의 파이프라인은 이어서 따라가고, 중단된(실패 처리된) 웹 작업의 파이프라인은 `cancelled`로 닫는다.
+7. **시간 제한.** 파이프라인 전체는 `LUMI_PIPELINE_TIMEOUT`(기본 1800초), 호출 하나는 30초(결과 받기는 120초)다. 넘으면 `failed`로 두고 파이프라인 작업을 취소한다.
+8. **구간 시간 변환.** `start_ms = round(start × 1000)`, `end_ms = round(end × 1000)`(02 §4). 반올림으로 구간이 비지 않도록 `end_ms`는 최소 `start_ms + 1`이다.
+9. **측정 열.** 숫자(또는 null) 열만 넘긴다. 판정 열(`hazard_labels`, `is_dangerous`, `pattern_is_dynamic`)은 이름으로 뺀다. 패턴을 검사하지 않으면 `pattern_is_dynamic`이 전부 null이 되어 숫자 열처럼 보이기 때문이다.
+10. **마스크 요약은 아직 넘기지 않는다.** M2 `detections` 계약에 마스크 필드가 없다. 측정 파일에는 남아 있다.
+
+**사용자가 할 일:** 루트 MCP 서버(`python -m server.main`, 기본 `http://127.0.0.1:8000/mcp`)를 켜고, 웹플레이어 `.env`에 `LUMI_PIPELINE_MCP_URL=http://127.0.0.1:8000/mcp`를 직접 넣는다. 웹 영상 폴더(기본 `web_player/data/videos`, `LUMI_DATA_DIR`을 바꿨으면 그 아래 `videos`)가 루트 서버의 `LUMI_ALLOWED_DIRS` 안에 있어야 한다.
+
+**확인한 것(`tests/test_pipeline_adapter.py`)**
+
+- 변환: 초 → ms, 판정 열 제외, 짧은 구간이 비지 않음, 쓸 수 없는 측정 파일 거부, 루프백 주소만 허용
+- MCP 클라이언트: 테스트용 Streamable HTTP 서버로 구조화 결과·도구 오류·응답 없음 처리
+- 웹 작업: 원본 검사 직후 보정 중에 시작, 결과 저장, MCP 서버 꺼짐(W02), 파이프라인 실패(F02), 측정 저장 실패, 취소(공유 작업은 취소 안 함), 시간 초과, 실험 모델·미연결 시 필드 없음, 재시작 시 이어 받기, 영상 삭제, 서버 종료 시 취소 안 함
+- 실제 환경(조건부): 루트 MCP 서버를 별도 Python으로 띄워 웹 작업 → 파이프라인 완료 → 결과 저장까지, 실제 루미 1.0·1.1 측정 파일이 루트 `Detections` 계약을 통과하는지
+
 ## 테스트 실행
 
 웹플레이어 의존성(`mcp==1.30.0`, `fastapi` 등)이 루트(`mcp==2.3.0`)와 달라서 전용 가상환경을 쓴다. `.venv/`는 `web_player/.gitignore`에 들어 있다.
@@ -108,6 +150,13 @@ node tests\test_local_preview.cjs
 ```powershell
 $env:LUMI_B2_PYTHON = "$env:USERPROFILE\lumi-detector-venv\Scripts\python.exe"
 .\.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider tests\test_measurements.py
+```
+
+루트 MCP 서버와의 실제 연결 테스트(`tests/test_pipeline_adapter.py`의 `test_real_*`)는 `LUMI_PIPELINE_TEST_PYTHON`에 루트 의존성(`mcp==2.3.0` 등)이 있는 Python을 지정했을 때만 돈다. 장면 설명은 가짜 VLM 설정으로 바꿔서 외부 API를 부르지 않는다. 실제 엔진 측정 파일 검증은 `LUMI_B2_PYTHON`도 있어야 돈다.
+
+```powershell
+$env:LUMI_PIPELINE_TEST_PYTHON = "$env:USERPROFILE\lumi-venv\Scripts\python.exe"
+.\.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider tests\test_pipeline_adapter.py
 ```
 
 ## 참고

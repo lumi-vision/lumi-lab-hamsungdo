@@ -27,6 +27,7 @@ from server import b2_runtime, integrations, skip_captions
 from server.contracts import B2_HAZARD_TYPES, B2_MODELS, JobRequest, ROI_ID, ROI_MODEL
 from server.db import Store, now
 from server.hazard_chat import HazardQuestion, playback_event
+from server.pipeline_adapter import PipelineLink
 from server.subtitles import normalize
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -48,6 +49,7 @@ def create_app(data_dir=None):
             pass
     signing_key = secret_path.read_text(encoding="utf-8").strip().encode()
     store = Store(data / "lumi.sqlite3")
+    pipelines = PipelineLink(store)  # V2.5 M3: explanation pipeline over MCP, never fails a web job
     queue = asyncio.Queue()
     active = {}
     scene_model = skip_captions.LocalSceneModel()
@@ -191,6 +193,7 @@ def create_app(data_dir=None):
                                 analysis_mode=analysis_mode, hazard_types=hazard_types, on_progress=update_progress,
                             )
                         )
+                        pipelines.begin(job, analysis, out, source)
                         if captions_enabled:
                             caption_task = asyncio.create_task(prepare_original(analysis, out, source))
                         result = await analysis
@@ -230,8 +233,10 @@ def create_app(data_dir=None):
                         estimated_finish_at=None, updated_at=now())
         except asyncio.CancelledError:
             store.patch("jobs", job_id, status="cancelled", stage="취소됨", estimated_finish_at=None, updated_at=now())
+            await pipelines.stop(job_id)
             raise
         except Exception as exc:
+            await pipelines.stop(job_id)
             logger.warning("Job %s failed (%s)", job_id, type(exc).__name__)
             if isinstance(exc, TimeoutError):
                 error = "처리 시간이 초과되었습니다. 더 짧은 영상으로 다시 시도해 주세요."
@@ -276,9 +281,11 @@ def create_app(data_dir=None):
                 store.patch("jobs", job["id"], status="failed", stage="처리 중단",
                             error="서버가 재시작되었습니다. 다시 실행해 주세요.",
                             estimated_finish_at=None, updated_at=now())
+        pipelines.recover(data / "results")
         task = asyncio.create_task(worker())
         backfill = asyncio.create_task(backfill_scenes())
         yield
+        await pipelines.close()
         task.cancel()
         backfill.cancel()
         await asyncio.gather(task, backfill, *active.values(), return_exceptions=True)
@@ -415,6 +422,8 @@ def create_app(data_dir=None):
         jobs = [job for job in store.all("jobs") if job["video_id"] == video_id]
         if any(job["status"] in ("queued", "running") or job["id"] in active for job in jobs):
             raise HTTPException(409, "진행 중인 분석이나 자막 생성이 끝난 뒤 삭제해 주세요.")
+        for job in jobs:  # an explanation still being prepared must not write into the removed folder
+            await pipelines.stop(job["id"])
 
         paths = [asset_path("videos", item), *(data / "results" / job["id"] for job in jobs)]
         if any(path.parent not in (data / "videos", data / "results")

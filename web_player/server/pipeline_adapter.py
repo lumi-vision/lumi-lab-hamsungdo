@@ -1,0 +1,301 @@
+"""MCP adapter between web analysis jobs and the LUMI explanation pipeline (spec 03 §0, V2.5 M3).
+
+This is the only place that turns web values (seconds, `model_id`, web job id) into pipeline values
+(integer ms, `detections`, pipeline `job_id`). The pipeline starts as soon as the LUMI original check has
+written its measurement file, so it runs alongside the dimming candidates.
+
+Isolation: nothing here changes a web job's status or result. When the MCP server, the pipeline or any
+AI step fails, correction, skip buttons and the timeline keep working; only `pipeline_status` says
+`failed` and the captions keep showing the hazard types.
+"""
+import asyncio
+from datetime import timedelta
+import ipaddress
+import json
+import logging
+import os
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import httpx
+from mcp import ClientSession
+from mcp.client.streamable_http import streamable_http_client
+from mcp.shared.exceptions import McpError
+
+from server.contracts import B2_MODELS
+
+MEASUREMENTS_FILE = "lumi-measurements.json"  # colab/b2_video.py writes it right after the original check
+MEASUREMENTS_FORMAT = "lumi-measurements/1"
+RESULT_FILE = "pipeline-result.json"
+JUDGMENT_COLUMNS = ("hazard_labels", "is_dangerous", "pattern_is_dynamic")  # engine verdicts, not measurements
+ACTIVE = ("waiting", "queued", "running")
+CLEARED = {"pipeline_status": None, "pipeline_job_id": None, "pipeline_stage": None,
+           "pipeline_progress": None, "pipeline_error": None}
+UNREACHABLE = "장면 설명 서버에 연결하지 못했어요."
+NO_RESPONSE = "장면 설명 서버가 응답하지 않아요."
+logger = logging.getLogger("lumi.pipeline")
+
+
+class PipelineError(RuntimeError):
+    """A failure the user sees as "설명 준비 실패"; the web job is not affected."""
+
+
+def to_ms(seconds):
+    """Web seconds → pipeline ms (spec 02 §4: round(초 × 1000))."""
+    return round(seconds * 1000)
+
+
+def pipeline_url():
+    """`LUMI_PIPELINE_MCP_URL`, or None when the pipeline is not connected. Loopback only (spec 01 §3.1)."""
+    value = os.getenv("LUMI_PIPELINE_MCP_URL", "").strip()
+    if not value:
+        return None
+    parts = urlsplit(value)
+    host = parts.hostname or ""
+    try:
+        loopback = host == "localhost" or ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        loopback = False
+    if parts.scheme != "http" or not loopback:
+        raise ValueError("LUMI_PIPELINE_MCP_URL은 같은 PC의 MCP 서버 주소(http://127.0.0.1:포트/mcp)여야 해요.")
+    return value
+
+
+def is_number_list(values):
+    return isinstance(values, list) and all(
+        value is None or (isinstance(value, (int, float)) and not isinstance(value, bool)) for value in values
+    )
+
+
+def detections_from_measurements(record, model_id):
+    """Build the `detections` input (spec 02 §4) from the measurement file of one LUMI run."""
+    if not isinstance(record, dict) or record.get("format") != MEASUREMENTS_FORMAT:
+        raise PipelineError("루미 측정 파일 형식을 알 수 없어 장면 설명을 시작하지 않았어요.")
+    if record.get("status") != "completed":
+        raise PipelineError("루미 측정을 저장하지 못해 장면 설명을 시작하지 않았어요.")
+    try:
+        engine = record["engine"]
+        if engine["model_id"] != model_id:
+            raise PipelineError("측정 파일의 루미 버전이 분석 작업과 달라 장면 설명을 시작하지 않았어요.")
+        segments = []
+        for item in record["segments"]:
+            start_ms = to_ms(item["start"])
+            # A segment is at least one frame long; rounding must never leave it empty (W06).
+            segment = {"start_ms": start_ms, "end_ms": max(to_ms(item["end"]), start_ms + 1),
+                       "hazard_type": item["hazard_type"]}
+            if item.get("peak_risk"):
+                segment["peak_risk"] = item["peak_risk"]
+            segments.append(segment)
+        # Per-frame judgment labels and flags are not measurements; the pipeline takes numbers only. A flag of an
+        # unchecked type is all null and would pass as numbers, so judgment columns are dropped by name too.
+        measurements = {name: values for name, values in record["measurements"].items()
+                        if name not in JUDGMENT_COLUMNS and is_number_list(values)}
+        return {"engine": engine, "hazard_types_checked": list(record["hazard_types_checked"]),
+                "segments": segments, "measurements": measurements, "criteria": record["criteria"]}
+    except (KeyError, TypeError, AttributeError) as exc:
+        raise PipelineError("루미 측정 파일 형식이 올바르지 않아 장면 설명을 시작하지 않았어요.") from exc
+
+
+def leaves(error):
+    if isinstance(error, BaseExceptionGroup):
+        for item in error.exceptions:
+            yield from leaves(item)
+    else:
+        yield error
+
+
+def tool_error(result):
+    text = " ".join(getattr(item, "text", "") for item in result.content).strip()
+    if text.startswith("Error executing tool") and ": " in text:
+        text = text.split(": ", 1)[1]
+    return text[:300] or "장면 설명 서버가 요청을 처리하지 못했어요."
+
+
+class McpPipeline:
+    """Call the LUMI MCP server over Streamable HTTP, one short session per call."""
+
+    def __init__(self, url):
+        self.url = url
+
+    async def call(self, name, arguments, timeout=30.0):
+        try:
+            async with asyncio.timeout(timeout + 10):
+                async with (httpx.AsyncClient(timeout=httpx.Timeout(10, read=timeout), follow_redirects=False) as http,
+                            streamable_http_client(self.url, http_client=http) as (read, write, _),
+                            ClientSession(read, write) as session):
+                    await session.initialize()
+                    result = await session.call_tool(name, arguments, read_timeout_seconds=timedelta(seconds=timeout))
+        except Exception as exc:
+            # Only this call's own limits land here (the follower's overall limit arrives as cancellation);
+            # the MCP client reports them wrapped in task-group exception groups.
+            if any(isinstance(item, TimeoutError)
+                   or (isinstance(item, McpError) and item.error.code == httpx.codes.REQUEST_TIMEOUT)
+                   for item in leaves(exc)):
+                raise PipelineError(NO_RESPONSE) from exc
+            raise
+        if result.isError:
+            raise PipelineError(tool_error(result))
+        if not isinstance(result.structuredContent, dict):
+            raise PipelineError("장면 설명 서버의 응답 형식이 올바르지 않아요.")
+        return result.structuredContent
+
+
+class PipelineLink:
+    """Start, follow, cancel and resume the pipeline jobs of web analysis jobs."""
+
+    def __init__(self, store, client=None):
+        self.store = store
+        self.config_error = None
+        try:
+            url = pipeline_url()
+        except ValueError as exc:
+            url, self.config_error = None, str(exc)
+        self.client = client if client is not None else (McpPipeline(url) if url else None)
+        self.poll_seconds = float(os.getenv("LUMI_PIPELINE_POLL_SECONDS", "1"))
+        self.timeout = float(os.getenv("LUMI_PIPELINE_TIMEOUT", "1800"))
+        self.tasks = {}
+        self.keep_remote = set()
+
+    @property
+    def enabled(self):
+        return self.client is not None or self.config_error is not None
+
+    def applies(self, job):
+        # Only the authoritative LUMI 1.0/1.1 engines; experimental models get no explanation (V05).
+        return self.enabled and job.get("kind") == "analysis" and job.get("model_id") in B2_MODELS
+
+    def patch(self, job_id, **values):
+        return self.store.patch("jobs", job_id, preserve_order=True, **values)
+
+    def begin(self, job, analysis, out, source):
+        """Call when the local LUMI run starts; the pipeline starts once the original check is saved."""
+        if not self.applies(job):
+            return
+        self.patch(job["id"], **{**CLEARED, "pipeline_status": "waiting"})
+        self._spawn(job["id"], self._track(job["id"], out, start=lambda: self._start(job, analysis, out, source)))
+
+    def resume(self, job, out):
+        """After a web server restart, keep following a pipeline that was still running."""
+        self._spawn(job["id"], self._track(job["id"], out, pipeline_job_id=job["pipeline_job_id"]))
+
+    def _spawn(self, job_id, coroutine):
+        task = asyncio.create_task(coroutine)
+        self.tasks[job_id] = task
+        task.add_done_callback(lambda done: self.tasks.pop(job_id, None) if self.tasks.get(job_id) is done else None)
+
+    async def stop(self, job_id, *, cancel_remote=True):
+        task = self.tasks.get(job_id)
+        if task is None or task.done():
+            return
+        if not cancel_remote:
+            self.keep_remote.add(job_id)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        self.keep_remote.discard(job_id)
+
+    async def close(self):
+        """Stop following without cancelling the pipeline jobs; a restart resumes them."""
+        await asyncio.gather(*(self.stop(job_id, cancel_remote=False) for job_id in list(self.tasks)))
+
+    async def _start(self, job, analysis, out, source):
+        if self.client is None:
+            raise PipelineError(self.config_error)
+        path = out / MEASUREMENTS_FILE
+        while not path.is_file():
+            if analysis.done():
+                if path.is_file():
+                    break
+                if analysis.cancelled() or analysis.exception() is not None:
+                    raise asyncio.CancelledError  # the web job failed; its handler stops this follower
+                raise PipelineError("루미 측정 파일이 없어 장면 설명을 시작하지 않았어요.")
+            await asyncio.wait({analysis}, timeout=0.25)
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise PipelineError("루미 측정 파일을 읽지 못해 장면 설명을 시작하지 않았어요.") from exc
+        detections = detections_from_measurements(record, job["model_id"])
+        # A new web analysis is a new request: an earlier failed or cancelled run of the same input restarts.
+        started = await self.client.call("start_pipeline_analysis", {
+            "video_path": str(source), "retry_failed": True, "detections": detections,
+        })
+        values = {"pipeline_job_id": started["job_id"]}
+        if started["status"] in ("queued", "running"):  # "completed" is set only once the result is saved
+            values["pipeline_status"] = started["status"]
+        self.patch(job["id"], **values)
+        return started["job_id"]
+
+    async def _track(self, job_id, out, *, start=None, pipeline_job_id=None):
+        try:
+            if pipeline_job_id is None:
+                pipeline_job_id = await start()
+            async with asyncio.timeout(self.timeout):
+                await self._follow(job_id, pipeline_job_id, out)
+        except asyncio.CancelledError:
+            if job_id not in self.keep_remote:
+                self.patch(job_id, pipeline_status="cancelled", pipeline_error=None)
+                await self._cancel_remote(job_id, pipeline_job_id)
+            raise
+        except TimeoutError:
+            self.patch(job_id, pipeline_status="failed", pipeline_error="장면 설명 준비 시간이 초과됐어요.")
+            await self._cancel_remote(job_id, pipeline_job_id)
+        except PipelineError as exc:
+            self.patch(job_id, pipeline_status="failed", pipeline_error=str(exc))
+        except Exception as exc:  # transport errors, server crashes: never reach the web job
+            logger.warning("Pipeline link for job %s failed (%s)", job_id, type(exc).__name__)
+            self.patch(job_id, pipeline_status="failed", pipeline_error=UNREACHABLE)
+
+    async def _follow(self, job_id, pipeline_job_id, out):
+        last = None
+        while True:
+            status = await self.client.call("get_pipeline_status", {"job_id": pipeline_job_id})
+            state = status.get("status")
+            if state == "completed":
+                result = await self.client.call("get_pipeline_result", {"job_id": pipeline_job_id, "format": "json"},
+                                                timeout=120)
+                self._save(job_id, out, result, status)
+                return
+            if state in ("failed", "cancelled"):
+                self.patch(job_id, pipeline_status=state, pipeline_stage=status.get("stage"),
+                           pipeline_error=status.get("error_message") or None)
+                return
+            if state not in ("queued", "running"):
+                raise PipelineError("장면 설명 서버가 알 수 없는 상태를 보냈어요.")
+            current = (state, status.get("stage"), status.get("progress"))
+            if current != last:
+                self.patch(job_id, pipeline_status=state, pipeline_stage=current[1], pipeline_progress=current[2])
+                last = current
+            await asyncio.sleep(self.poll_seconds)
+
+    def _save(self, job_id, out, result, status):
+        if not isinstance(result.get("segments"), list):
+            raise PipelineError("장면 설명 결과 형식이 올바르지 않아요.")
+        if not out.is_dir() or self.store.get("jobs", job_id) is None:
+            return  # the web job was deleted meanwhile; never recreate its folder
+        temporary = out / (RESULT_FILE + ".tmp")
+        temporary.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+        temporary.replace(out / RESULT_FILE)
+        self.patch(job_id, pipeline_status="completed", pipeline_stage=status.get("stage"), pipeline_progress=100,
+                   pipeline_error=None)
+
+    def shared(self, job_id, pipeline_job_id):
+        """Pipeline jobs are cached by content, so two web jobs can follow the same one."""
+        return any(other["id"] != job_id and other.get("pipeline_job_id") == pipeline_job_id
+                   and other.get("pipeline_status") in ("queued", "running") for other in self.store.all("jobs"))
+
+    async def _cancel_remote(self, job_id, pipeline_job_id):
+        if pipeline_job_id is None or self.client is None or self.shared(job_id, pipeline_job_id):
+            return
+        try:
+            await self.client.call("cancel_pipeline_analysis", {"job_id": pipeline_job_id}, timeout=5)
+        except Exception as exc:
+            logger.info("Could not cancel pipeline job for %s (%s)", job_id, type(exc).__name__)
+
+    def recover(self, results):
+        """On startup: resume pipelines of finished web jobs, close those of interrupted ones."""
+        for job in self.store.all("jobs"):
+            if job.get("pipeline_status") not in ACTIVE:
+                continue
+            if job["status"] == "completed" and job.get("pipeline_job_id") and self.client is not None:
+                self.resume(job, Path(results) / job["id"])
+            else:
+                self.patch(job["id"], pipeline_status="cancelled", pipeline_error=None)
