@@ -20,7 +20,8 @@
 
 - `server/integrations.py`가 `PYTHONPATH`에 `../MCP`, `../RAG`를 넣고 `hazard_mcp.server`를 실행한다.
 - 원본의 `MCP/hazard_mcp/`, `RAG/hazard_rag/`는 복사 범위 밖이라 이 저장소에는 없다.
-- 그래서 `tests/test_app.py::test_hazard_chat_uses_current_model_and_view_with_real_mcp`는 여기서 실패한다(`No module named 'hazard_mcp'`). 원본 폴더 배치에서는 같은 테스트가 통과한다.
+- 그래서 `tests/test_app.py::test_hazard_chat_uses_current_model_and_view_with_real_mcp`는 여기서 실패했다(`No module named 'hazard_mcp'`). 원본 폴더 배치에서는 같은 테스트가 통과한다.
+- **M8 이후**: 챗봇은 루트 MCP 서버(`ask_hazard_question`)를 부르고, `../MCP`·`../RAG`는 쓰지도 묶지도 않는다(`integrations.hazard_chat` 삭제, `tools/package_project.py`에서 제외). 위 테스트는 새 연결 테스트로 바꿨다(아래 M8).
 
 ## 변경 내역 (원본 `d7b1e87` 대비)
 
@@ -340,6 +341,46 @@ M3에서 `detections`로 옮길 때는 판정 열을 뺀다. 이런 열은 1.0�
 - 모델 이름은 `LUMI_OPENAI_MODEL`이 설정 `vlm.openai_model`보다 먼저다. `LUMI_OPENAI_ENV_FILE`도 읽는다(파일이 없으면 경로를 적지 않고 실패).
 - 안내 문구: 서버 문구 그대로, 한 번만 묻고 기억, 미연결·외부 전송 없는 백엔드는 `null`, 꺼짐·무응답·이상한 값은 대체 문구, 실패 뒤 30초가 지나면 다시 묻는다.
 
+### M8: 챗봇을 루트 MCP에 연결
+
+명세 07 §2 M8(05 §1·§4, 03 §0, A01). 웹 챗봇이 옛 `hazard_mcp` 대신 루트 MCP 서버의 `ask_hazard_question`을 M3 어댑터와 같은 연결(`LUMI_PIPELINE_MCP_URL`, `McpPipeline`)로 부른다. OpenAI는 M7대로 루트만 부르고, 웹에는 OpenAI 호출 코드가 없다.
+
+루트(설명 파이프라인)
+
+| 파일 | 변경 | 이유 |
+| --- | --- | --- |
+| `server/main.py` | `ask_hazard_question`: `pipeline_job_id`만 주면 영상 전체 질문(A01), `pipeline_job_id`+`segment_id`면 구간 질문. 유형 설명 질문에 `hazard_types`(선택) 추가. 파이프라인 구간과 기존 장면·유형 지정을 함께 주면 거절 | 웹이 재생 위치를 구간 id로 바꿔 넘김 |
+| `lumi_pipeline/qa.py` | 구간 답변의 판정 줄에 엔진 이름·버전(`루미 1.1 규칙 엔진(LUMI)(lumi-1.1@…)`), `pipeline.engine`. `answer_pipeline_video_question`(실제 구간 기록으로 집계, 구간이 없으면 생성 모델 없이 "위험 구간이 없어요" + 안전 보증 아님). 빈 근거 계산은 50초 안에서만(넘으면 확인하기 어려운 항목). `unavailable` 목록 | 엔진 분리, A01, 장애 격리 |
+| `server/hazard_subtitles/chat.py` | 안전 질문("안전해?", "봐도 돼?")에는 고정 안내(`SAFETY_NOTE`)를 맨 앞에. 답변 생성 55초 한도. `generation_error`(근거로만 정리한 이유), `unavailable`(지식 그래프에 규칙이 없는 유형은 정의만 쓰고 기준·근거 카드는 "확인하기 어려운 항목"). `동적 공간 패턴` 별칭 | 05 §4, 설계 원칙 6 |
+| `server/hazard_subtitles/rag_generator.py` | 지시문에 "안전 보증 금지, 미검출 ≠ 안전" 추가. 생성 답변이 안전을 단정하면(`SAFETY_ASSERTION`) 쓰지 않고 근거 답변으로 | 안전 단정 금지 |
+
+웹플레이어
+
+| 파일 | 변경 | 이유 |
+| --- | --- | --- |
+| `server/hazard_chat.py` (다시 씀) | 질문 범위 정하기(`plan_question`): 재생 위치가 이 작업의 설명된 구간 안이면 `segment`(그 작업의 `pipeline_job_id`+`segment_id`), 영상 전체 질문이면 `video`, 그 밖은 `type`(id 없음, 구간 안이면 그 유형만). 엔진·작업이 다른 답은 버림(`mismatch`). 실패는 모두 `mode: "error"` 답변 | 03 §0, A01, V01 |
+| `server/main.py` | `POST /api/hazard-chat`: 이 영상·모델·작업의 완료된 분석을 찾아 `hazard_chat`에 넘김. 전체 120초 한도, 동시 2개. `hazard_chat_configured`는 파이프라인 연결 여부 | 장애 격리 |
+| `server/integrations.py` | 옛 `hazard_chat`(`../MCP` 실행) 삭제 | `../MCP`·`../RAG` 사용 안 함 |
+| `tools/package_project.py` | `../MCP`·`../RAG` 묶기 삭제 | 같은 이유 |
+| `.env.example` | `LUMI_PDF_RAG_DIR` 삭제(루트 `.env`에서 정함), 챗봇도 루트 MCP를 쓴다는 안내 | |
+| `web/chat-reply.js` (새 파일), `web/app.js`, `web/index.html`, `web/styles.css`, `LUMI-preview.html` | 답변에 엔진·범위 머리글, 안내, "확인하기 어려운 항목", fallback 사유, "참고 자료"(웹 주소만 링크). 질문에 늘 지금 모델·작업 id | 최소 연결 |
+| `docs/frontend_integration.md` | §3.6 챗봇 API(요청, 범위, 응답 필드, 오류 코드), 규칙 10~12 | UI 개편 대비 |
+
+**정한 부분**
+1. **재생 위치는 구간 id로만 넘긴다.** 위치가 이 작업의 위험 구간 안이고 그 구간의 장면 설명이 끝났을 때만 `segment_id`를 쓴다. 구간이 겹치면 질문에 적힌 유형, 없으면 가장 짧은 구간을 고르고 다른 유형이 겹쳐 있다고 알린다. 보정본 화면에서 물어도 원본 시각의 원본 구간 기준이다(보정본에만 남은 위험이면 그 유형 설명으로 답하고, "구간 없음"이라 하지 않는다).
+2. **답은 그 작업의 엔진 기준이다.** 웹은 그 작업의 `pipeline_engine`이 모델과 같을 때만 파이프라인을 쓰고, 루트 답의 `pipeline.job_id`·`engine`(영상 전체면 `engines` 전부)이 다르면 보여주지 않는다(`mismatch`). 루미 1.0은 `동적 공간 패턴`을 검사하지 않는다는 안내(V02)도 붙인다.
+3. **안전하다고 하지 않는다.** 구간 밖 질문에는 "검출되지 않았다고 해서 안전이 보장되지는 않아요"를 붙인다. 안전 질문에는 루트가 고정 안내를 맨 앞에 넣고, 생성 답변이 안전을 단정하면 버리고 근거로만 정리한다(`generation_error`에 이유). 위험 구간이 0개인 영상도 "위험 구간이 없어요" + 같은 안내다.
+4. **지어내지 않는다.** 근거 계산 실패·시간 초과, 장면 설명이 없는 구간, 지식 그래프에 아직 규칙이 없는 유형(지금은 `동적 공간 패턴`, K-1에서 채움)은 `unavailable`로 사유와 함께 보낸다. 웹은 받은 것을 그대로 보여준다.
+5. **장애는 챗봇 안에만.** MCP 꺼짐(`unreachable`), 미연결·같은 PC가 아닌 주소(`not_connected`), 120초 초과(`timeout`), 도구 오류(`server_error`)는 HTTP 200 오류 답변이고 "재생·건너뛰기·자막은 그대로 쓸 수 있어요"를 붙인다. OpenAI 실패·시간 초과(55초)·한도 초과·키 없음은 오류가 아니라 근거 답변(`fallback`/`retrieved`) + `generation_error`다. 자동 재시도는 하지 않는다.
+6. 출처 링크는 지금 Notion일 수 있다. K-1에서 논문 링크로 바뀌어도 웹은 `title`·`url`을 그대로 옮기므로 바꿀 것이 없다. `http(s)`가 아닌 주소는 링크로 만들지 않는다.
+
+**확인한 것** (가짜 OpenAI·가짜 MCP, 실제 OpenAI 호출 없음)
+- 루트 `tests/pipeline/test_pipeline_chat.py`(새, 20개): 1.0·1.1 구간·영상 답변이 자기 엔진 이름·버전만 쓰고 다른 버전 이름이 없음, A01 집계(구간 2개, 유형별 범위), 생성 답변의 안전 단정 거절 → fallback, 구간 0개 영상은 생성 모델을 부르지 않음, 장면 설명 실패·근거 계산 시간 초과 → `unavailable`, 규칙 없는 유형, `hazard_types` 검사, 키 없음·한도 초과·답변 55초 초과 → 근거 답변과 사유.
+- 루트 `tests/pipeline/test_pipeline_mcp.py`: 실제 서버에서 구간·영상 질문, 파이프라인 구간과 유형 지정을 섞으면 거절, `hazard_types` 유형 질문.
+- 웹 `tests/test_hazard_chat.py`(새, 11개): A01(구간 안 → `segment_id`, 영상 전체 → `pipeline_job_id`만, 구간 밖 → id 없이 유형 질문 + 안전 보증 아님 안내), 1.0·1.1 분리와 다른 엔진·작업·섞인 답 버림, 설명 없는 구간·진행 중·실패·다른 엔진 결과·겹친 구간·보정본 화면·실험 모델, 출처(웹 주소만 링크)·`unavailable`·`generation_error` 그대로 전달, MCP 꺼짐·무응답(시간 초과)·도구 오류·이상한 응답·예외 → 챗봇만 오류이고 재생·건너뛰기·작업 목록은 그대로, 미연결·다른 PC 주소, 600자 제한, 웹 코드에 OpenAI·`hazard_mcp`·`hazard_rag`가 없음.
+- 웹 `tests/test_pipeline_adapter.py::test_real_mcp_server_explains_the_lumi_segments`: 실제 루트 MCP 서버(가짜 VLM)에 구간·영상·구간 밖·유형 질문, 서버를 끈 뒤 챗봇만 `unreachable`이고 건너뛰기는 저장 사본으로 동작. 옛 `test_app.py::test_hazard_chat_uses_current_model_and_view_with_real_mcp`(옛 `hazard_mcp`용)는 이 테스트로 바꿨다.
+- `node tests/test_chat_reply.cjs`(새, 7개): 머리글, 출처 링크 규칙, 확인하기 어려운 항목, fallback 사유, 안내, 오류, 깨진 응답.
+
 ## 테스트 실행
 
 웹플레이어 의존성(`mcp==1.30.0`, `fastapi` 등)이 루트(`mcp==2.3.0`)와 달라서 전용 가상환경을 쓴다. `.venv/`는 `web_player/.gitignore`에 들어 있다.
@@ -353,6 +394,7 @@ node tests\test_local_preview.cjs
 node tests\test_danger_skip.cjs
 node tests\test_engine_label.cjs
 node tests\test_job_progress.cjs
+node tests\test_chat_reply.cjs
 ```
 
 실제 루미 엔진 테스트(`tests/test_measurements.py`의 `test_real_engines_*`)는 `LUMI_B2_PYTHON`에 torch·OpenCV·pandas가 있는 Python을 지정했을 때만 돈다. 합성 영상으로 다음을 실행한다.

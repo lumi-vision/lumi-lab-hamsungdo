@@ -135,9 +135,23 @@ async def test_pipeline_tools_over_streamable_http(pipeline_server, flash_video)
         # Phase 8: 파이프라인 구간 질의응답과 불확실 구간 보강.
         answer = await call(client, "ask_hazard_question", {"question": "이 구간은 왜 검출됐나요?",
                                                             "pipeline_job_id": job_id, "segment_id": segment_id})
-        assert answer["pipeline"]["segment_id"] == segment_id and "판정 · 규칙 엔진(LUMI)" in answer["text"]
+        assert answer["pipeline"]["segment_id"] == segment_id and "규칙 엔진(LUMI)" in answer["text"]
+        # M8: 판정한 엔진 이름·버전을 밝힌다(다른 버전 기준으로 설명하지 않는다).
+        engine = flashes[0].segment.model
+        assert answer["pipeline"]["engine"]["name"] == engine.name and f"{engine.name}@{engine.version}" in answer["text"]
         half = await client.call_tool("ask_hazard_question", {"question": "왜요?", "segment_id": segment_id})
         assert half.is_error and "pipeline_job_id" in str(half.content)
+        # M8 (A01): pipeline_job_id만 주면 영상 전체 질문. 집계는 실제 구간 기록 기준이고 안전을 단정하지 않는다.
+        whole = await call(client, "ask_hazard_question", {"question": "이 영상 안전해? 위험 구간이 몇 개야?",
+                                                           "pipeline_job_id": job_id})
+        assert whole["pipeline"]["scope"] == "video" and whole["pipeline"]["segment_count"] == len(result.segments)
+        assert f"위험 구간 {len(result.segments)}개" in whole["text"] and "안전이 보장되지는 않" in whole["text"]
+        # 파이프라인 구간 질문에 유형 지정을 섞을 수 없다. 유형 설명 질문은 hazard_types로 유형을 넘긴다(웹 M8).
+        mixed = await client.call_tool("ask_hazard_question", {"question": "왜요?", "pipeline_job_id": job_id,
+                                                               "hazard_types": ["휘도 플래시"]})
+        assert mixed.is_error and "함께 고를 수 없습니다" in str(mixed.content)
+        typed = await call(client, "ask_hazard_question", {"question": "이 구간 설명해줘", "hazard_types": ["휘도 플래시"]})
+        assert typed["topic"] == "휘도 플래시" and typed["sources"] and "pipeline" not in typed
         reinforced = await client.call_tool("reinforce_uncertain_segment", {"job_id": job_id, "segment_id": segment_id})
         if flashes[0].gate.uncertain:
             assert not reinforced.is_error, reinforced.content

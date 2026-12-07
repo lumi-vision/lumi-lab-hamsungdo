@@ -545,6 +545,14 @@ def test_real_mcp_server_explains_the_lumi_segments(environment, tmp_path):
                 skipped = client.post(f"/api/jobs/{job_id}/skip-scene", json=skip).json()
                 # M7: the fake backend sends nothing outside, so the real server words no notice.
                 notice = client.get("/api/config").json()["explanation_notice"]
+                # M8: the chatbot asks this real root MCP server (fake backend: no OpenAI request).
+                chat = {"video_id": video["id"], "model_id": LUMI11, "analysis_job_id": job_id}
+                answers = {name: client.post("/api/hazard-chat", json={**chat, **body}).json() for name, body in {
+                    "inside": {"question": "이 장면은 왜 위험해?", "at_seconds": 0.5},
+                    "whole": {"question": "이 영상 안전해? 위험 구간이 몇 개야?"},
+                    "outside": {"question": "여기는 왜 위험해?", "at_seconds": 1.5},
+                    "typed": {"question": "적색 플래시 기준이 뭐야?"},
+                }.items()}
         finally:
             server.terminate()
             server.wait(timeout=10)
@@ -570,6 +578,17 @@ def test_real_mcp_server_explains_the_lumi_segments(environment, tmp_path):
     ready = {"status": "ready", "scene": subtitle["scene_line"], "reason": subtitle["reason_line"],
              "low_info": subtitle["low_info"]}
     assert skipped == ready
+    # M8 (A01): answers come from this job's pipeline and its engine (루미 1.1), never called safe.
+    inside, whole, outside, typed = answers["inside"], answers["whole"], answers["outside"], answers["typed"]
+    assert all(answer["error"] is None for answer in answers.values()), answers
+    assert (inside["scope"], inside["engine"], inside["segment"]["segment_id"]) == ("segment", "루미 1.1", segment["segment_id"])
+    assert "루미 1.1 규칙 엔진(LUMI)(lumi-1.1@" in inside["text"] and "루미 1.0" not in inside["text"]
+    assert inside["sources"] and all(source["title"] for source in inside["sources"])
+    assert whole["scope"] == "video" and "위험 구간 1개" in whole["text"] and "안전이 보장되지는 않" in whole["text"]
+    assert outside["scope"] == "type" and outside["notices"][0].startswith("1.5초 위치에는 루미 1.1이(가) 검출한 위험 구간이 없어요.")
+    assert typed["topic"] == "적색 플래시" and typed["sources"]
     # The MCP server is off now: skipping still works and the copy saved in this job's result is shown.
     with TestClient(create_app(web)) as client:
         assert client.post(f"/api/jobs/{job_id}/skip-scene", json=skip).json() == ready
+        off = client.post("/api/hazard-chat", json={**chat, "question": "이 장면은 왜 위험해?", "at_seconds": 0.5}).json()
+    assert off["error"]["code"] == "unreachable" and off["text"].endswith("재생·건너뛰기·자막은 그대로 쓸 수 있어요.")

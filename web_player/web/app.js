@@ -216,6 +216,7 @@ function updateChatControls() {
   chat.send.disabled = !enabled || !conversation.draft.trim();
   chat.status.textContent = window.LUMI_LOCAL
     ? "웹플레이어 서버를 실행하면 챗봇을 사용할 수 있어요."
+    : !configured ? "챗봇을 쓰려면 루트 MCP 서버 연결(LUMI_PIPELINE_MCP_URL)이 필요해요."
     : conversation.pending ? "근거를 찾고 있어요." : "";
 }
 
@@ -228,39 +229,46 @@ function appendChatTurn(conversation, turn) {
 }
 
 function chatReply(response) {
-  const reply = el("div", "chat-turn chat-reply");
-  reply.append(el("p", "", response.text));
-  const sources = el("ul");
-  sources.setAttribute("aria-label", "참고 자료");
-  for (const source of response.sources || []) {
-    let url;
-    try { url = new URL(source.url); } catch { continue; }
-    if (!["https:", "http:"].includes(url.protocol)) continue;
-    const link = el("a", "", source.title);
-    link.href = url.href;
-    link.target = "_blank";
-    link.rel = "noopener noreferrer";
-    const item = el("li");
-    item.append(link);
-    if (Number.isInteger(source.page) && source.page > 0) {
-      const details = ["PDF " + source.page + "쪽"];
-      if (source.printed_page && source.printed_page !== String(source.page)) {
-        details.push("인쇄 " + source.printed_page + "쪽");
-      }
-      if (source.section) details.push(source.section);
-      item.append(el("small", "chat-source-page", details.join(" · ")));
-    }
-    sources.append(item);
+  // What to show comes from chat-reply.js (no DOM there); this only draws it.
+  const view = chatReplyView(response);
+  const reply = el("div", "chat-turn chat-reply" + (view.error ? " chat-error" : ""));
+  if (view.heading) reply.append(el("p", "chat-reply-heading", view.heading));
+  for (const notice of view.notices) reply.append(el("p", "chat-notice", notice));
+  reply.append(el("p", "", view.text));
+  if (view.unavailable.length) {
+    const items = el("ul");
+    items.setAttribute("aria-label", "확인하기 어려운 항목");
+    for (const line of view.unavailable) items.append(el("li", "", line));
+    reply.append(el("p", "chat-sources-title", "확인하기 어려운 항목"), items);
   }
-  if (sources.childElementCount) {
+  if (view.fallback) reply.append(el("p", "chat-fallback", view.fallback));
+  if (view.sources.length) {
+    const sources = el("ul");
+    sources.setAttribute("aria-label", "참고 자료");
+    for (const source of view.sources) {
+      const item = el("li");
+      if (source.href) {
+        const link = el("a", "", source.title);
+        link.href = source.href;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        item.append(link);
+      } else {
+        item.append(el("span", "", source.title));
+      }
+      sources.append(item);
+    }
     reply.append(el("p", "chat-sources-title", "참고 자료"), sources);
   }
   return reply;
 }
 
 async function sendChat(conversation, question, context) {
+  // The current model and job go along so a whole-video question ("이 영상 …") is answered from this job (M8).
   const payload = {
     question, video_id: state.current?.id ?? null,
+    model_id: state.current ? state.modelId || null : null,
+    analysis_job_id: state.current ? chosenJob()?.id ?? null : null,
     previous_topic: conversation.topic,
   };
   let label = question;
@@ -284,7 +292,7 @@ async function sendChat(conversation, question, context) {
     appendChatTurn(conversation, chatReply(response));
     if (response.topic) conversation.topic = response.topic;
   } catch (error) {
-    appendChatTurn(conversation, chatReply({text: error.message}));
+    appendChatTurn(conversation, chatReply({text: error.message, mode: "error"}));
     if (!conversation.draft) {
       conversation.draft = question;
       conversation.draftContext = context;

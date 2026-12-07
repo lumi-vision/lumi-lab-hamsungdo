@@ -15,7 +15,7 @@
 | 구간별 자막 받기 | 작업 완료 처리 | `get_pipeline_result(job_id, format="json")` |
 | 분석 취소 | `POST /api/jobs/{id}/cancel` | `cancel_pipeline_analysis(job_id)` |
 | 건너뛴 장면 자막 | `POST /api/jobs/{id}/skip-scene` | `get_segment_evidence(job_id, segment_id)` |
-| 챗봇 | `POST /api/hazard-chat` | `ask_hazard_question(question, …, pipeline_job_id, segment_id)` |
+| 챗봇 (M8) | `POST /api/hazard-chat` | `ask_hazard_question(question, pipeline_job_id, segment_id)`(구간), `ask_hazard_question(question, pipeline_job_id)`(영상 전체), `ask_hazard_question(question, hazard_types)`(유형 설명) |
 | (선택) 불확실 구간 다시 설명 | 챗봇 안내 또는 타임라인 메뉴 | `reinforce_uncertain_segment(job_id, segment_id)` |
 | 개인정보 안내 (M7) | `GET /api/config`의 `explanation_notice` | `get_pipeline_capabilities()`의 `privacy_notice` |
 
@@ -38,9 +38,9 @@
 | 서버 정보 | `get_capabilities`, `list_agent_tools` |
 | 장면 캡션 작업 | `start_analysis(video_path, feature, options)`, `get_job_status(job_id)`, `get_analysis_result(job_id)`, `cancel_analysis(job_id)` |
 | 위험 자막 작업 (파이프라인 이전 방식) | `get_hazard_subtitle_capabilities`, `start_hazard_subtitle_analysis(video_path, hazards, retry_failed)`, `get_hazard_subtitle_status(job_id)`, `get_hazard_subtitle_result(job_id, format)`, `cancel_hazard_subtitle_analysis(job_id)` |
-| 지식·질의응답 | `get_hazard_type_explanations(risk_types)`, `generate_hazard_type_explanations(risk_types, retry_failed)`, `ask_hazard_question(question, job_id, event_id, previous_topic, event_ids, pipeline_job_id, segment_id)`, `get_hazard_rag_trace(trace_id)` |
+| 지식·질의응답 | `get_hazard_type_explanations(risk_types)`, `generate_hazard_type_explanations(risk_types, retry_failed)`, `ask_hazard_question(question, job_id, event_id, previous_topic, event_ids, pipeline_job_id, segment_id, hazard_types)`, `get_hazard_rag_trace(trace_id)` |
 
-`get_analysis_result`는 장면 캡션 작업의 결과 조회 도구다. 파이프라인 결과는 `get_pipeline_result`, 구간 단위는 `get_segment_evidence`를 쓴다. `ask_hazard_question`은 `pipeline_job_id`와 `segment_id`를 함께 받으면 파이프라인 구간 질의응답(`lumi_pipeline/qa.py`)으로 동작한다.
+`get_analysis_result`는 장면 캡션 작업의 결과 조회 도구다. 파이프라인 결과는 `get_pipeline_result`, 구간 단위는 `get_segment_evidence`를 쓴다. `ask_hazard_question`은 `pipeline_job_id`와 `segment_id`를 함께 받으면 파이프라인 구간 질의응답(`lumi_pipeline/qa.py`)으로 동작한다. `pipeline_job_id`만 받으면 그 작업의 실제 구간 기록으로 답하는 영상 전체 질문이다(M8, A01). `hazard_types`(선택, LUMI 위험 유형 이름 8개까지)는 장면을 고르지 않은 유형 설명 질문에서 먼저 설명할 유형이고, 파이프라인 구간·기존 장면 지정과 함께 쓸 수 없다.
 
 ### 1.2 파이프라인 Tool 12종
 

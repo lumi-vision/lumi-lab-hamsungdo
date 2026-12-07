@@ -8,25 +8,33 @@
 - 근거가 없거나 계산에 실패한 항목은 지어내지 않고 "확인하기 어려운 항목"으로 사유와 함께 적는다(설계 원칙 6).
 - 보강 에이전트는 질문 중에 자동으로 돌리지 않는다(호출이 여러 번 필요해 응답 시간 한도를 넘을 수 있음).
   이미 보강한 구간이면 그 결과를 함께 쓰고, 아니면 보강 도구(reinforce_uncertain_segment)를 안내한다.
+- V2.5 M8: 답변은 그 구간을 판정한 엔진 버전(루미 1.0/1.1)을 밝히고, 영상 전체 질문은 실제 구간 기록으로만 집계한다.
+  비어 있는 근거 계산은 EVIDENCE_SECONDS 안에서만 하고(답변 생성 55초와 합쳐 웹·플레이어의 120초 안), 넘으면
+  "확인하기 어려운 항목"으로 남긴다.
 """
 
 from __future__ import annotations
 
+import asyncio
 import unicodedata
 from types import SimpleNamespace
 from typing import Any
 
-from server.hazard_subtitles.chat import answer_scene_question
+from server.hazard_subtitles.chat import SAFETY_NOTE, answer_scene_question
 from server.hazard_subtitles.openai_client import OpenAIError
 from server.hazard_subtitles.rag_generator import OpenAIChatGenerator, RagGenerationError
 
-from .contracts import INTEGER_MEASURES, SegmentRecord
+from .contracts import INTEGER_MEASURES, PipelineResult, SegmentRecord
 from .orchestrator import EXPECTED_ERRORS, PipelineOrchestrator
 from .subtitles import STATIC_PATTERN
 from .tools.measure import same_engine
 
 MAX_QUESTION_CHARS = 600            # 기존 ask_hazard_question과 같은 질문 길이 상한
 DEFAULT_QUESTION = "이 구간은 왜 위험으로 검출됐나요?"
+DEFAULT_VIDEO_QUESTION = "이 영상에서 어떤 위험이 검출됐나요?"
+EVIDENCE_SECONDS = 50               # 질문 중 비어 있는 근거 계산 한도(답변 생성 55초와 합쳐 120초 안)
+EVIDENCE_TIMEOUT = "질문에 답하는 시간 안에 계산하지 못했습니다(시간 초과). 자동 재시도하지 않습니다."
+MAX_LISTED_RANGES = 5               # 영상 전체 집계에서 유형마다 보여줄 구간 수
 ADJACENT_TERMS = ("앞", "뒤", "전후", "직전", "직후", "이전", "다음", "맥락")
 
 SOURCE_LABELS = {"cnn": "8클래스 CNN", "vendor": "규칙 엔진(LUMI)"}
@@ -68,6 +76,21 @@ def _seconds(ms: int) -> str:
     return f"{ms / 1000:g}초"
 
 
+def engine_label(name: str) -> str:
+    """lumi-1.1 → 루미 1.1. 그 밖의 이름(CNN 등)은 그대로."""
+    return "루미 " + name.split("-", 1)[1] if name.startswith("lumi-") else name
+
+
+def engine_of(record: SegmentRecord) -> dict[str, str]:
+    return {"name": record.segment.model.name, "version": record.segment.model.version,
+            "label": engine_label(record.segment.model.name)}
+
+
+def unavailable_items(missing: dict[str, str]) -> list[dict[str, str]]:
+    """확인하기 어려운 항목을 화면에 그대로 보여줄 수 있는 모양으로."""
+    return [{"item": STEP_LABELS.get(step, step), "reason": reason} for step, reason in missing.items()]
+
+
 def _criteria_value(measure: str, value: float) -> str:
     return f"{value:g}쌍" if measure in INTEGER_MEASURES else f"{value * 100:.1f}%"
 
@@ -94,7 +117,10 @@ def observation_lines(record: SegmentRecord, missing: dict[str, str]) -> list[st
     """구간 기록을 사람이 읽는 관찰 문장으로. LLM에는 이 문장만 사실로 넘긴다."""
     segment, evidence, gate = record.segment, record.evidence, record.gate
     lines = []
-    judged = f"판정 · {SOURCE_LABELS.get(segment.source, segment.source)}이(가) {segment.hazard_type}(으)로 판정"
+    source = SOURCE_LABELS.get(segment.source, segment.source)
+    if segment.source == "vendor":   # 판정한 엔진 버전을 밝힌다. 다른 버전의 기준으로 설명하지 않는다(V2.5 M8).
+        source = f"{engine_label(segment.model.name)} {source}({segment.model.name}@{segment.model.version})"
+    judged = f"판정 · {source}이(가) {segment.hazard_type}(으)로 판정"
     if segment.score is not None and segment.threshold is not None:
         judged += f" (구간 점수 {segment.score:.2f}, 판정 기준 {segment.threshold:.2f})"
     else:
@@ -201,11 +227,21 @@ async def answer_pipeline_question(pipeline: PipelineOrchestrator, service: Any,
     record = SegmentRecord.model_validate(pipeline.segment_record(job_id, segment_id))
     steps: list[dict[str, Any]] = []
     computed: dict[str, str] = {}
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + EVIDENCE_SECONDS
     for step in needed_steps(record, question, bool(pipeline.config.evidence.adjacent_scenes)):
         if getattr(record.evidence, step) is not None:
             continue
         try:
-            await pipeline.evidence(job_id, segment_id, step)
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                raise TimeoutError
+            async with asyncio.timeout(remaining):
+                await pipeline.evidence(job_id, segment_id, step)
+        except TimeoutError:
+            computed[step] = EVIDENCE_TIMEOUT
+            steps.append({"action": "pipeline_evidence", "step": step, "status": "failed"})
+            continue
         except EXPECTED_ERRORS as exc:
             computed[step] = str(exc)
             steps.append({"action": "pipeline_evidence", "step": step, "status": "failed"})
@@ -221,11 +257,72 @@ async def answer_pipeline_question(pipeline: PipelineOrchestrator, service: Any,
     answer = await answer_scene_question(chat_backend(pipeline, service), question, previous_topic=previous_topic,
                                          _event=event, _observations=observation_lines(record, missing))
     answer["agent_steps"] = steps + list(answer.get("agent_steps", []))
+    answer["unavailable"] = unavailable_items(missing) + list(answer.get("unavailable", []))
     answer["pipeline"] = {
-        "job_id": job_id, "segment_id": segment_id, "hazard_type": segment.hazard_type,
-        "source": segment.source, "uncertain": record.gate.uncertain, "reasons": list(record.gate.reasons),
+        "scope": "segment", "job_id": job_id, "segment_id": segment_id, "hazard_type": segment.hazard_type,
+        "source": segment.source, "engine": engine_of(record),
+        "start_ms": segment.start_ms, "end_ms": segment.end_ms,
+        "uncertain": record.gate.uncertain, "reasons": list(record.gate.reasons),
         "reinforced": record.agent is not None,
         "subtitle_source": record.subtitle.source if record.subtitle is not None else None,
         "missing": missing,
     }
+    return answer
+
+
+def _ranges(records: list[SegmentRecord]) -> str:
+    shown = [f"{_seconds(r.segment.start_ms)[:-1]}–{_seconds(r.segment.end_ms)}" for r in records[:MAX_LISTED_RANGES]]
+    rest = len(records) - len(shown)
+    return ", ".join(shown) + (f" 외 {rest}개" if rest > 0 else "")
+
+
+def video_summary_lines(records: list[SegmentRecord]) -> list[str]:
+    """영상 전체 집계(A01). 실제 구간 기록만 센다. 판정·게이트 사유는 그대로 옮긴다."""
+    engines = list(dict.fromkeys(f"{engine_label(r.segment.model.name)}({r.segment.model.name}@"
+                                 f"{r.segment.model.version})" for r in records))
+    lines = [f"검사 결과 · {', '.join(engines)}이(가) 찾은 위험 구간 {len(records)}개 "
+             f"(이 판정은 설명 단계에서 바뀌지 않습니다)."]
+    by_type: dict[str, list[SegmentRecord]] = {}
+    for record in records:
+        by_type.setdefault(record.segment.hazard_type, []).append(record)
+    for hazard, items in by_type.items():
+        lines.append(f"{hazard} · {len(items)}개: {_ranges(items)}")
+    uncertain = [r for r in records if r.gate.uncertain]
+    if uncertain:
+        lines.append(f"불확실 게이트 · {len(uncertain)}개 구간이 판단이 불확실한 구간으로 표시됨: {_ranges(uncertain)}. "
+                     "안전을 위해 경고는 유지합니다.")
+    return lines
+
+
+async def answer_pipeline_video_question(pipeline: PipelineOrchestrator, service: Any, question: str, job_id: str,
+                                         previous_topic: str | None = None) -> dict[str, Any]:
+    """영상 전체 질문(A01): 파이프라인 작업의 실제 구간 기록으로 집계하고, 검출된 유형의 근거로 설명한다."""
+    question = unicodedata.normalize("NFC", question or "").strip()
+    if len(question) > MAX_QUESTION_CHARS:
+        raise ValueError(f"질문은 1~{MAX_QUESTION_CHARS}자로 입력하세요.")
+    question = question or DEFAULT_VIDEO_QUESTION
+    result = PipelineResult.model_validate(pipeline.result(job_id))
+    records = list(result.segments)
+    failed = [r for r in records if "scene" in r.errors or "subtitle" in r.errors]
+    unavailable = ([{"item": "장면 설명", "reason": f"{len(failed)}개 구간은 장면 설명을 만들지 못해 위험 유형만 있어요: "
+                                                   f"{_ranges(failed)}"}] if failed else [])
+    engines: dict[str, dict[str, str]] = {}
+    for record in records:
+        engine = engine_of(record)
+        engines.setdefault(f"{engine['name']}@{engine['version']}", engine)
+    pipeline_info = {"scope": "video", "job_id": job_id, "segment_count": len(records),
+                     "hazard_types": list(dict.fromkeys(r.segment.hazard_type for r in records)),
+                     "engines": list(engines.values()), "uncertain_count": sum(r.gate.uncertain for r in records)}
+    if not records:
+        # 미검출은 안전 보증이 아니다. 생성 모델을 부르지 않고 기록 그대로 답한다.
+        return {"text": "이 검사 결과에는 위험 구간이 없어요.\n" + SAFETY_NOTE, "mode": "recorded", "topic": None,
+                "sources": [], "evidence_paths": [], "agent_steps": [], "generation_error": None,
+                "unavailable": [], "pipeline": pipeline_info}
+    types = pipeline_info["hazard_types"]
+    event = {"event_id": job_id, "start_ms": records[0].segment.start_ms,
+             "end_ms": max(r.segment.end_ms for r in records), "risk_types": types}
+    answer = await answer_scene_question(chat_backend(pipeline, service), question, previous_topic=previous_topic,
+                                         _event=event, _observations=video_summary_lines(records), _scope="video")
+    answer["unavailable"] = unavailable + list(answer.get("unavailable", []))
+    answer["pipeline"] = pipeline_info
     return answer

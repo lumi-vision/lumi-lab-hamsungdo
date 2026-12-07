@@ -23,7 +23,7 @@
 | **M5** 버전 표시·`NEAR_CRITERIA` | 엔진 버전 표시와 버전 분리(04 §2.3), `NEAR_CRITERIA` 트리거와 자막 표현(08 §1.1), `correction` 기록 | 양쪽 | V02~V05, G04 |
 | **M6** 진행 단계 | 보정·장면 설명 진행률 따로 표시 | kim-gwanuk | W04 |
 | **M7** LLM·VLM 교체 | OpenAI 생성기(`gpt-4.1-mini`) 추가·기본값, `vlm.backend: openai`, 개인정보 안내 문구 변경 | hamsungdo, kim-gwanuk | W05 |
-| **M8** 챗봇 연결 | `hazard_chat`이 `pipeline_job_id`·`segment_id`로 호출, 없으면 현행 방식 | kim-gwanuk | A01 |
+| **M8** 챗봇 연결 | `hazard_chat`이 루트 MCP `ask_hazard_question`을 `pipeline_job_id`·`segment_id`로 호출(영상 전체 질문은 `pipeline_job_id`만), 구간 밖·파이프라인 없음이면 유형 설명 질문. 옛 `hazard_mcp` 경로 제거 | kim-gwanuk, hamsungdo | A01 |
 | **M9** 이식 | `LocalSceneModel` → `qwen_llama`, `lecture_stt` → `tools/transcript.py` | hamsungdo | 선택 백엔드 테스트 |
 
 M1·M2는 hamsungdo만 바꾸고 기존 PySide6 플레이어와 호환된다. M2b부터 웹플레이어 쪽이 바뀐다. 모든 단계는 루미 1.0과 1.1 두 버전으로 확인한다.

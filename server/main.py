@@ -21,7 +21,7 @@ from server.hazard_subtitles.chat import answer_question
 from server.media import VideoProcessingError
 from lumi_pipeline.contracts import Detections
 from lumi_pipeline.orchestrator import PipelineOrchestrator
-from lumi_pipeline.qa import answer_pipeline_question
+from lumi_pipeline.qa import answer_pipeline_question, answer_pipeline_video_question, chat_backend
 
 PIPELINE_ERRORS = (ValueError, OSError, VideoProcessingError)
 
@@ -126,17 +126,26 @@ def create_server(settings: Settings | None = None) -> MCPServer:
                                   previous_topic: str | None = None,
                                   event_ids: list[str] | None = None,
                                   pipeline_job_id: str | None = None,
-                                  segment_id: str | None = None) -> dict[str, Any]:
-        """위험 유형 또는 선택한 검출 구간에 대해 기록과 문헌을 조회해 답합니다. pipeline_job_id와 segment_id를 함께 주면 게이트형 파이프라인 구간의 캐시된 근거를 먼저 읽고, 질문에 필요한데 비어 있는 근거만 새로 계산한 뒤 지식그래프·근거 카드·PDF RAG로 답합니다."""
+                                  segment_id: str | None = None,
+                                  hazard_types: list[str] | None = None) -> dict[str, Any]:
+        """위험 유형 또는 선택한 검출 구간에 대해 기록과 문헌을 조회해 답합니다. pipeline_job_id와 segment_id를 함께 주면 게이트형 파이프라인 구간의 캐시된 근거를 먼저 읽고, 질문에 필요한데 비어 있는 근거만 새로 계산한 뒤 지식그래프·근거 카드·PDF RAG로 답합니다. pipeline_job_id만 주면 그 작업의 실제 구간 기록으로 영상 전체를 집계해 답합니다. 장면을 고르지 않은 유형 설명 질문에는 hazard_types로 먼저 설명할 유형을 줄 수 있습니다. 판정은 바꾸지 않고 안전 여부를 단정하지 않습니다."""
         try:
             if pipeline_job_id is not None or segment_id is not None:
-                if not (pipeline_job_id and segment_id):
+                if not pipeline_job_id:
                     raise ValueError("파이프라인 구간 질문에는 pipeline_job_id와 segment_id가 모두 필요합니다.")
-                if job_id or event_id or event_ids:
-                    raise ValueError("파이프라인 구간과 기존 위험 자막 장면은 한 질문에서 함께 고를 수 없습니다.")
+                if job_id or event_id or event_ids or hazard_types is not None:
+                    raise ValueError("파이프라인 구간과 기존 위험 자막 장면·유형 지정은 한 질문에서 함께 고를 수 없습니다.")
+                if segment_id is None:   # V2.5 M8 (A01): 영상 전체 질문
+                    return await answer_pipeline_video_question(pipeline, hazard_subtitles, question,
+                                                                pipeline_job_id, previous_topic)
                 return await answer_pipeline_question(pipeline, hazard_subtitles, question, pipeline_job_id,
                                                       segment_id, previous_topic)
-            return await answer_question(hazard_subtitles, question, job_id, event_id, previous_topic, event_ids)
+            if job_id or event_id or event_ids:   # 기존 위험 자막 작업(플레이어)
+                return await answer_question(hazard_subtitles, question, job_id, event_id, previous_topic, event_ids,
+                                             hazard_types)
+            # 유형 설명 질문: 답변 생성은 파이프라인과 같은 생성기·한도(M7, OpenAI는 이 서버만 부른다)
+            return await answer_question(chat_backend(pipeline, hazard_subtitles), question, None, None,
+                                         previous_topic, None, hazard_types)
         except (ValueError, OSError) as exc:
             raise ToolError(str(exc)) from exc
 

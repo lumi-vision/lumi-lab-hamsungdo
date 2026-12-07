@@ -1,4 +1,3 @@
-import asyncio
 import json
 import os
 import sys
@@ -102,26 +101,3 @@ async def subtitles(payload):
     async with stdio_client(parameters) as (read, write):
         async with ClientSession(read, write) as client:
             return await _call(client, payload)
-
-
-async def hazard_chat(payload, data_dir: Path):
-    root = Path(__file__).resolve().parents[1]
-    environment = {
-        "PYTHONPATH": os.pathsep.join(map(str, (root.parent / "MCP", root.parent / "RAG", root))),
-        "PYTHONDONTWRITEBYTECODE": "1",
-        "LUMI_HAZARD_CHAT_DATA_DIR": str(data_dir),
-    }
-    for name in ("LUMI_PDF_RAG_DIR", "LUMI_OPENAI_ENV_FILE", "OPENAI_API_KEY",
-                 "LUMI_HAZARD_CHAT_DAILY_REQUESTS", "LUMI_OPENAI_MODEL"):
-        if name in os.environ:
-            environment[name] = os.environ[name]
-    parameters = StdioServerParameters(command=sys.executable, args=["-m", "hazard_mcp.server"], env=environment)
-    async with asyncio.timeout(75):
-        async with stdio_client(parameters) as (read, write):
-            async with ClientSession(read, write) as client:
-                await client.initialize()
-                result = await client.call_tool("ask_hazard_question", payload)
-    data = result.structuredContent
-    if result.isError or not isinstance(data, dict) or not isinstance(data.get("text"), str):
-        raise RuntimeError("위험 구간 챗봇의 응답 형식이 올바르지 않습니다.")
-    return data

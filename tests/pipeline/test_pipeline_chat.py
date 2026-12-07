@@ -1,0 +1,246 @@
+"""V2.5 M8 챗봇(명세 05 §1·§4, 03 §0, 테스트 A01): ask_hazard_question의 파이프라인 구간·영상 전체 답변.
+
+실제 OpenAI는 부르지 않는다(가짜 Responses API, tests/conftest.py가 그 밖의 요청을 막는다). 확인하는 것:
+- 답변은 그 구간을 판정한 엔진 버전(루미 1.0/1.1) 기준이고, 다른 버전을 섞지 않는다.
+- 영상 전체 질문(A01)은 실제 구간 기록으로만 센다. 구간이 없어도 "안전하다"고 하지 않는다.
+- 생성 답변이 안전을 단정하면 쓰지 않고 근거로만 정리한다(fallback). 판정은 바뀌지 않는다.
+- 근거가 없거나 계산에 실패·시간 초과한 항목은 "확인하기 어려운 항목"(unavailable)으로 사유와 함께 돌려준다.
+- 키 없음·일일 한도·답변 시간 초과는 근거 답변(fallback)과 그 사유(generation_error)로 끝난다.
+"""
+
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+
+from lumi_pipeline import qa as qa_module
+from lumi_pipeline.contracts import PipelineResult
+from lumi_pipeline.qa import EVIDENCE_TIMEOUT, answer_pipeline_question, answer_pipeline_video_question
+from lumi_pipeline.vlm.fake_backend import FakeSceneDescriber
+from server.hazard_subtitles import chat as chat_module
+from server.hazard_subtitles.chat import SAFETY_NOTE, answer_question, answer_scene_question, named_types
+from server.hazard_subtitles.openai_client import KEY_MISSING
+from server.hazard_subtitles.rag_generator import RagGenerationError, chat_result
+from test_pipeline_detections import ENGINE_10, ENGINE_11, detections
+from test_pipeline_openai import KEY, FakeOpenAI, make
+
+NO_GENERATOR = SimpleNamespace(data_dir=None, rag=SimpleNamespace(generator=None))
+SCENE = "무대 위에서 가수가 노래한다."
+# 엔진 이름 → (화면 이름, 섞이면 안 되는 다른 버전 이름, detections의 engine)
+ENGINES = {"lumi-1.1": ("루미 1.1", "루미 1.0", ENGINE_11), "lumi-1.0": ("루미 1.0", "루미 1.1", ENGINE_10)}
+FLASH_EVENT = {"event_id": "event-1", "start_ms": 1700, "end_ms": 2600, "risk_types": ["휘도 플래시"]}
+
+
+@pytest.fixture(scope="module")
+def video(make_video):
+    return make_video("챗봇 입력.mp4", "testsrc2=s=320x180:r=30:d=3")
+
+
+@pytest.fixture(autouse=True)
+def no_a1_worker(monkeypatch):
+    from lumi_pipeline.tools import measure as measure_module
+
+    async def forbidden(module, args, *, timeout_s, name):
+        raise AssertionError("판정 엔진의 측정이 있는데 A1 측정 워커가 실행되었습니다.")
+
+    monkeypatch.setattr(measure_module, "run_detector_worker", forbidden)
+
+
+async def finish(pipeline, video, data=None):
+    started = await pipeline.start(str(video), detections=data or detections())
+    async with asyncio.timeout(120):
+        await pipeline.tasks[started["job_id"]]
+    assert pipeline.status(started["job_id"])["status"] == "completed"
+    return started["job_id"], PipelineResult.model_validate(pipeline.result(started["job_id"]))
+
+
+# --- 엔진 버전 분리(루미 1.0 / 1.1) ---------------------------------------------------------------------------------
+
+async def test_answers_follow_the_engine_that_judged_the_segment(tmp_path, video):
+    pipeline = make(tmp_path, video, describer=FakeSceneDescriber(SCENE))
+    try:
+        for name, (label, other, engine) in ENGINES.items():
+            job_id, result = await finish(pipeline, video, detections(engine))
+            assert {record.segment.model.name for record in result.segments} == {name}
+            for record in result.segments:
+                answer = await answer_pipeline_question(pipeline, NO_GENERATOR, "이 구간은 왜 위험해?", job_id,
+                                                        record.segment.segment_id)
+                info = answer["pipeline"]
+                assert info["scope"] == "segment" and info["job_id"] == job_id
+                assert info["engine"] == {"name": name, "version": engine["version"], "label": label}
+                assert f"{label} 규칙 엔진(LUMI)({name}@{engine['version']})" in answer["text"]
+                assert other not in answer["text"]                       # 다른 버전을 섞지 않는다
+                assert info["hazard_type"] == record.segment.hazard_type  # 판정은 그대로 옮긴다
+            whole = await answer_pipeline_video_question(pipeline, NO_GENERATOR, "이 영상 전체 요약해줘", job_id)
+            assert [item["name"] for item in whole["pipeline"]["engines"]] == [name]
+            assert f"{label}({name}@{engine['version']})" in whole["text"] and other not in whole["text"]
+    finally:
+        await pipeline.close()
+
+
+# --- A01 영상 전체 질문, 안전 단정 금지 --------------------------------------------------------------------------------
+
+async def test_a01_video_question_counts_real_segments_and_never_says_safe(tmp_path, video, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    fake = FakeOpenAI(answer="검출된 구간은 짧아서 이 영상은 안전합니다. 그냥 보셔도 괜찮아요.")
+    pipeline = make(tmp_path, video, fake)
+    try:
+        job_id, result = await finish(pipeline, video)
+        answer = await answer_pipeline_video_question(pipeline, NO_GENERATOR, "이 영상 안전해? 위험 구간이 몇 개야?",
+                                                      job_id)
+        info = answer["pipeline"]
+        assert info["segment_count"] == len(result.segments) == 2
+        assert info["hazard_types"] == ["정적 공간 패턴", "휘도 플래시"]
+        assert f"위험 구간 {len(result.segments)}개" in answer["text"]
+        assert "정적 공간 패턴 · 1개: 0.5–1.5초" in answer["text"] and "휘도 플래시 · 1개: 1.7–2.6초" in answer["text"]
+        # 생성 답변은 안전을 단정해 쓰지 않는다 → 근거로만 정리하고 사유를 밝힌다. 맨 앞에는 고정 안내.
+        assert len(fake.bodies("chat_answer")) == 1
+        assert answer["mode"] == "fallback" and "안전을 단정" in answer["generation_error"]
+        assert answer["text"].startswith(SAFETY_NOTE)
+        assert "안전합니다" not in answer["text"] and "괜찮아요" not in answer["text"]
+        # 판정은 바뀌지 않는다.
+        assert PipelineResult.model_validate(pipeline.result(job_id)) == result
+    finally:
+        await pipeline.close()
+
+
+async def test_a01_without_segments_is_not_called_safe_and_sends_nothing(tmp_path, video, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    fake = FakeOpenAI(answer="안전합니다.")
+    pipeline = make(tmp_path, video, fake)
+    try:
+        job_id, result = await finish(pipeline, video, detections(segments=[]))
+        assert result.segments == []
+        answer = await answer_pipeline_video_question(pipeline, NO_GENERATOR, "이 영상 봐도 돼?", job_id)
+        assert answer["mode"] == "recorded" and answer["pipeline"]["segment_count"] == 0
+        assert "위험 구간이 없어요" in answer["text"] and SAFETY_NOTE in answer["text"]
+        assert "안전합니다" not in answer["text"] and fake.requests == []   # 생성 모델을 부르지 않는다
+    finally:
+        await pipeline.close()
+
+
+def test_safety_questions_are_recognised():
+    for question in ("이 영상 안전해?", "아이가 봐도 돼?", "괜찮은 영상이야?", "시청해도 될까", "위험하지 않아?"):
+        assert chat_module.safety_question(question), question
+    for question in ("이 구간은 왜 위험해?", "적색 플래시 기준이 뭐야?"):
+        assert not chat_module.safety_question(question), question
+
+
+@pytest.mark.parametrize("reply", ["이 장면은 안전합니다.", "보셔도 돼요.", "위험하지 않아요.", "문제 없어요.",
+                                   "안심하셔도 됩니다.", "안전한 영상이에요."])
+def test_generated_safety_claims_are_rejected(reply):
+    with pytest.raises(RagGenerationError, match="안전을 단정"):
+        chat_result({"answer": reply, "source_ids": ["R1"]}, ["R1"])
+
+
+def test_answers_that_do_not_claim_safety_pass():
+    for reply in ("검출되지 않았다고 해서 안전이 보장되지는 않아요.", "휘도 플래시 기준을 넘는 깜박임이 반복돼요."):
+        assert chat_result({"answer": reply, "source_ids": ["R1"]}, ["R1"]) == (reply, ["R1"])
+
+
+async def test_safety_question_without_a_topic_still_gets_the_note():
+    answer = await answer_scene_question(NO_GENERATOR, "이거 봐도 돼?")
+    assert answer["mode"] == "clarify" and answer["text"].startswith(SAFETY_NOTE)
+
+
+# --- 근거 없음·계산 실패·시간 초과 → 확인하기 어려운 항목 ------------------------------------------------------------
+
+async def test_failed_evidence_is_listed_as_unavailable_not_invented(tmp_path, video):
+    pipeline = make(tmp_path, video, describer=FakeSceneDescriber(fail=True))
+    try:
+        job_id, result = await finish(pipeline, video)
+        record = result.segments[0]
+        answer = await answer_pipeline_question(pipeline, NO_GENERATOR, "이 구간은 왜 위험해?", job_id,
+                                                record.segment.segment_id)
+        items = {item["item"]: item["reason"] for item in answer["unavailable"]}
+        assert "가짜 VLM 실패" in items["장면 설명"] and items["건너뛰기 자막"]
+        assert "확인하기 어려운 항목 · 장면 설명" in answer["text"]
+        assert "장면 설명 ·" not in answer["text"].replace("확인하기 어려운 항목 · 장면 설명", "")
+        video_answer = await answer_pipeline_video_question(pipeline, NO_GENERATOR, "전체 요약해줘", job_id)
+        assert any(item["item"] == "장면 설명" and "2개 구간" in item["reason"] for item in video_answer["unavailable"])
+    finally:
+        await pipeline.close()
+
+
+async def test_evidence_that_does_not_finish_in_time_is_unavailable(tmp_path, video, monkeypatch):
+    pipeline = make(tmp_path, video, describer=FakeSceneDescriber(fail=True))
+    try:
+        job_id, result = await finish(pipeline, video)
+
+        async def slow(job_id, segment_id, step):
+            await asyncio.sleep(30)
+
+        monkeypatch.setattr(qa_module, "EVIDENCE_SECONDS", 0.05)
+        monkeypatch.setattr(pipeline, "evidence", slow)
+        answer = await answer_pipeline_question(pipeline, NO_GENERATOR, "왜 검출됐어?", job_id,
+                                                result.segments[1].segment.segment_id)
+        assert {"item": "장면 설명", "reason": EVIDENCE_TIMEOUT} in answer["unavailable"]
+        assert answer["agent_steps"][0] == {"action": "pipeline_evidence", "step": "scene", "status": "failed"}
+    finally:
+        await pipeline.close()
+
+
+async def test_type_without_research_rules_is_defined_but_criteria_are_unavailable():
+    answer = await answer_question(NO_GENERATOR, "이 유형은 어떤 거야?", hazard_types=["동적 공간 패턴"])
+    assert answer["topic"] == "동적 공간 패턴" and "동적 공간 패턴 ·" in answer["text"]
+    assert answer["unavailable"] == [{"item": "동적 공간 패턴 구현 기준·근거 카드",
+                                      "reason": "지식 그래프에 아직 등록되지 않아 정의만 설명할 수 있어요."}]
+    covered = await answer_question(NO_GENERATOR, "기준이 뭐야?", hazard_types=["적색 플래시"])
+    assert covered["topic"] == "적색 플래시" and covered["unavailable"] == [] and covered["sources"]
+
+
+def test_hazard_types_are_checked_and_only_for_type_questions():
+    with pytest.raises(ValueError, match="LUMI 위험 유형"):
+        asyncio.run(answer_question(NO_GENERATOR, "뭐야?", hazard_types=["안전"]))
+    with pytest.raises(ValueError, match="LUMI 위험 유형"):
+        asyncio.run(answer_question(NO_GENERATOR, "뭐야?", hazard_types="적색 플래시"))
+    with pytest.raises(ValueError, match="유형 설명 질문"):
+        asyncio.run(answer_question(NO_GENERATOR, "뭐야?", job_id="job", hazard_types=["적색 플래시"]))
+
+
+def test_named_types_tell_dynamic_and_static_patterns_apart():
+    assert named_types("동적 패턴이 뭐야?") == ["동적 공간 패턴"]
+    assert named_types("정적 패턴이랑 동적 공간 패턴 차이") == ["정적 공간 패턴", "동적 공간 패턴"]
+    assert named_types("움직이는 무늬도 검사해?") == ["동적 공간 패턴"]
+
+
+# --- 키 없음·일일 한도·답변 시간 초과 → 근거 답변과 사유 -----------------------------------------------------------
+
+async def test_no_key_answers_from_evidence_with_the_reason(tmp_path, video, monkeypatch):
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    pipeline = make(tmp_path, video)
+    try:
+        assert pipeline.configuration_message == KEY_MISSING
+        answer = await answer_question(qa_module.chat_backend(pipeline, NO_GENERATOR), "적색 플래시 기준이 뭐야?")
+        assert answer["mode"] == "retrieved" and answer["sources"] and answer["generation_error"] == KEY_MISSING
+    finally:
+        await pipeline.close()
+
+
+async def test_daily_limit_falls_back_with_the_reason(tmp_path, video, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    monkeypatch.setenv("LUMI_HAZARD_CHAT_DAILY_REQUESTS", "4")
+    fake = FakeOpenAI()
+    pipeline = make(tmp_path, video, fake)
+    try:
+        job_id, result = await finish(pipeline, video)     # 장면 설명 2 + 자막 문장 2 = 한도 4회
+        assert pipeline.capabilities()["daily_requests_used"] == 4
+        answer = await answer_pipeline_video_question(pipeline, NO_GENERATOR, "위험 구간이 몇 개야?", job_id)
+        assert answer["mode"] == "fallback" and "한도(4회)" in answer["generation_error"]
+        assert f"위험 구간 {len(result.segments)}개" in answer["text"] and fake.bodies("chat_answer") == []
+    finally:
+        await pipeline.close()
+
+
+async def test_answer_generation_timeout_falls_back_with_the_reason(monkeypatch):
+    class SlowGenerator:
+        async def generate_chat(self, context):
+            await asyncio.sleep(30)
+
+    service = SimpleNamespace(data_dir=None, rag=SimpleNamespace(generator=SlowGenerator()),
+                              configuration_message=None, _consume_request=lambda: None)
+    monkeypatch.setattr(chat_module, "ANSWER_SECONDS", 0.05)
+    answer = await answer_scene_question(service, "이 구간은 왜 위험해?", _event=FLASH_EVENT,
+                                         _observations=["판정 · 루미 1.1 규칙 엔진(LUMI)이(가) 휘도 플래시(으)로 판정."])
+    assert answer["mode"] == "fallback" and "시간이 초과" in answer["generation_error"]
+    assert "휘도 플래시" in answer["text"] and answer["sources"]       # 검색한 근거로 정리한 답

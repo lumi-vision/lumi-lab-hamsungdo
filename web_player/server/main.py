@@ -24,7 +24,8 @@ from fastapi.staticfiles import StaticFiles
 from server import b2_runtime, integrations, skip_captions
 from server.contracts import B2_HAZARD_TYPES, B2_MODELS, HAZARD_TYPES, JobRequest, ROI_ID, ROI_MODEL
 from server.db import Store, now
-from server.hazard_chat import HazardQuestion, playback_event
+from server import hazard_chat
+from server.hazard_chat import HazardQuestion
 from server.job_progress import job_phases
 from server.pipeline_adapter import PipelineLink, correction_record
 from server.subtitles import normalize
@@ -280,37 +281,33 @@ def create_app(data_dir=None):
     @app.get("/api/config")
     async def config():
         # explanation_notice (V2.5 M7): what the explanation pipeline sends to an outside AI service, or None.
-        return {"explanation_notice": await pipelines.explanation_notice(), "inference_configured": bool(os.getenv("COLAB_API_URL") or b2_runtime.local_python()), "subtitles_configured": bool(os.getenv("SUBTITLE_HANDLER") or os.getenv("SUBTITLE_MCP_URL")), "subtitle_language": "und" if os.getenv("SUBTITLE_HANDLER") == "subtitle_mcp.lecture_stt:transcribe" and not os.getenv("SUBTITLE_MCP_URL") else "ko", "hazard_chat_configured": True, "lumi_analysis_modes": True, "lumi_hazard_types": B2_HAZARD_TYPES, "hazard_types": HAZARD_TYPES,"video_limit_mb": int(os.getenv("LUMI_VIDEO_LIMIT_MB", "300")), "model_limit_mb": int(os.getenv("LUMI_MODEL_LIMIT_MB", "1024"))}
+        return {"explanation_notice": await pipelines.explanation_notice(), "inference_configured": bool(os.getenv("COLAB_API_URL") or b2_runtime.local_python()), "subtitles_configured": bool(os.getenv("SUBTITLE_HANDLER") or os.getenv("SUBTITLE_MCP_URL")), "subtitle_language": "und" if os.getenv("SUBTITLE_HANDLER") == "subtitle_mcp.lecture_stt:transcribe" and not os.getenv("SUBTITLE_MCP_URL") else "ko", "hazard_chat_configured": pipelines.enabled, "lumi_analysis_modes": True, "lumi_hazard_types": B2_HAZARD_TYPES, "hazard_types": HAZARD_TYPES,"video_limit_mb": int(os.getenv("LUMI_VIDEO_LIMIT_MB", "300")), "model_limit_mb": int(os.getenv("LUMI_MODEL_LIMIT_MB", "1024"))}
 
     chat_slots = asyncio.Semaphore(2)
 
     @app.post("/api/hazard-chat")
     async def ask_hazard_chat(body: HazardQuestion):
-        payload = {"question": body.question, "previous_topic": body.previous_topic}
+        """V2.5 M8: ask the root MCP server (`hazard_chat`). Failures come back as `mode: "error"` answers."""
         if body.video_id is not None:
             get_item("videos", body.video_id)
-        if body.at_seconds is not None:
-            if not body.video_id:
-                raise HTTPException(422, "먼저 영상을 선택해 주세요.")
+        if body.at_seconds is not None and not body.video_id:
+            raise HTTPException(422, "먼저 영상을 선택해 주세요.")
+        job = None
+        if body.video_id and body.model_id:
             job = next((job for job in store.all("jobs") if job["video_id"] == body.video_id
                         and job["model_id"] == body.model_id and job["kind"] == "analysis"
-                        and job["status"] == "completed"
+                        and job["status"] == "completed" and isinstance(job.get("result"), dict)
                         and (body.analysis_job_id is None or job["id"] == body.analysis_job_id)), None)
-            event, message = playback_event(
-                job["result"] if job else None, body.at_seconds, body.view,
-            )
-            if message:
-                return {"text": message, "sources": [], "mode": "no_event", "topic": None}
-            payload["event"] = event
+        if job is not None and job["model_id"] not in B2_MODELS:
+            job = None  # experimental models are not LUMI verdicts (V05): type questions only
+        plan = hazard_chat.plan_question(body, job)
         try:
-            async with asyncio.timeout(80):
+            async with asyncio.timeout(hazard_chat.CHAT_SECONDS):
                 async with chat_slots:
-                    return await integrations.hazard_chat(payload, data)
-        except TimeoutError as exc:
-            raise HTTPException(504, "챗봇 응답 시간이 초과됐어요. 다시 시도해 주세요.") from exc
-        except Exception as exc:
-            logger.exception("Hazard MCP failed")
-            raise HTTPException(502, "챗봇에 연결하지 못했어요. 잠시 후 다시 시도해 주세요.") from exc
+                    return await hazard_chat.ask(pipelines.client, plan, pipelines.config_error)
+        except TimeoutError:
+            return hazard_chat.error_response(
+                "timeout", f"챗봇 응답이 {hazard_chat.CHAT_SECONDS}초 안에 오지 않았어요. 잠시 후 다시 물어봐 주세요.", plan)
 
     @app.get("/api/videos")
     async def videos():

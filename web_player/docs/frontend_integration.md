@@ -2,8 +2,8 @@
 
 이 문서는 웹플레이어 UI를 새로 만드는 분을 위한 안내예요. 서버 API가 화면에 주는 값과 화면이 지켜야 할 규칙을 정리했어요.
 
-- 기준 코드: 원본은 `lumi-lab-kim-gwanuk` `d7b1e87`(이 저장소 커밋 `1959eba`로 가져옴)이에요. 그 위에 `feat/lumi-v2` 브랜치에서 V2.5 명세 M3~M7을 반영했어요.
-- 명세: `docs/spec/docs/04_caption_player.md`(화면), `02_e2e_contract.md` §5(`correction`), `07_implementation_validation.md`(수용 테스트 W01~W07, V01~V05).
+- 기준 코드: 원본은 `lumi-lab-kim-gwanuk` `d7b1e87`(이 저장소 커밋 `1959eba`로 가져옴)이에요. 그 위에 `feat/lumi-v2` 브랜치에서 V2.5 명세 M3~M8을 반영했어요.
+- 명세: `docs/spec/docs/04_caption_player.md`(화면), `02_e2e_contract.md` §5(`correction`), `05_agent_harness.md` §1·§4(챗봇), `07_implementation_validation.md`(수용 테스트 W01~W07, V01~V05, A01).
 - 진행 방식: 새 데이터는 **서버 API에 먼저** 넣었어요. 지금 화면에는 최소한만 붙였어요. 화면 문구 규칙은 DOM을 쓰지 않는 **별도 JS 파일**에 모았어요. 새 UI에서도 그 파일을 그대로 불러 쓰거나, 같은 규칙으로 옮기면 돼요.
 
 ## 1. 원본 대비 화면 코드(`web/`) 변경
@@ -11,11 +11,12 @@
 | 파일 | 변경 | 이유 |
 |---|---|---|
 | `web/danger-skip.js` | 건너뛰기 버튼을 누른 뒤 영상이 실제로 목표 시각에 도착(`seeked`, 0.25초 이내)했을 때만 자막을 띄워요. 위험 유형을 먼저 보여주고, `describe(range)`로 저장된 설명을 받으면 `장면 설명 줄` + `건너뛴 이유 줄`로 바꿔요. 다른 결과를 열거나 다시 건너뛰면 늦게 온 응답은 버려요. `engineTitle()`로 자막 툴팁에 엔진 이름을 넣어요. 원본에서 쓰던 구간별 `scene` 합치기는 지웠어요. | 04 §2.1: "건너뛰었어요"는 실제로 건너뛴 경우에만. 설명은 서버 파이프라인이 미리 만든 것만 쓰고, 화면에서 새로 만들지 않아요(M4). 04 §2.3 엔진 표시(M5) |
-| `web/app.js` | `describeSkip`(→ `POST /api/jobs/{id}/skip-scene`) 추가. 처음 불러올 때 `/api/config`의 `explanation_notice`를 `#ai-notice`에 넣어요(없으면 숨김). 결과 상태·작업 목록 제목·위험 타임라인 접두어를 `engine-label.js`로 만들어요. 작업 목록에 진행 줄 하나를 더 넣었어요(`job-progress.js`). 설명이 진행 중이면 작업이 완료돼도 목록을 계속 새로 고쳐요(`jobIsActive`). 원본의 `lumi-partial-1-1` 하드코딩과 `B2` 접두어는 지웠어요. | M4, M5, M6, M7 |
+| `web/app.js` | `describeSkip`(→ `POST /api/jobs/{id}/skip-scene`) 추가. 처음 불러올 때 `/api/config`의 `explanation_notice`를 `#ai-notice`에 넣어요(없으면 숨김). 결과 상태·작업 목록 제목·위험 타임라인 접두어를 `engine-label.js`로 만들어요. 작업 목록에 진행 줄 하나를 더 넣었어요(`job-progress.js`). 설명이 진행 중이면 작업이 완료돼도 목록을 계속 새로 고쳐요(`jobIsActive`). 원본의 `lumi-partial-1-1` 하드코딩과 `B2` 접두어는 지웠어요. 챗봇 답변은 `chat-reply.js`의 `chatReplyView`로 그려요(머리글·안내·답변·확인하기 어려운 항목·fallback 사유·참고 자료). 질문에는 늘 지금 모델(`model_id`)과 작업(`analysis_job_id`)을 함께 보내요. | M4, M5, M6, M7, M8 |
 | `web/engine-label.js` (새 파일) | 엔진 이름, 실험 모델, "검사하지 않음" 문구 규칙 | 04 §2.3, V02, V05 (M5) |
 | `web/job-progress.js` (새 파일) | 두 진행률(보정·장면 설명)과 "재생 가능" 문구 규칙 | 04 §2.2, W04 (M6) |
-| `web/index.html` | `engine-label.js`, `job-progress.js`를 `app.js` 앞에 불러와요. "분석 시작" 버튼 아래에 개인정보 안내 한 줄(`<p id="ai-notice" class="ai-notice" hidden>`)을 넣었어요. | 06 §2.4 (M7) |
-| `web/styles.css` | `.ai-notice` 한 줄(작은 회색 글씨) | M7 |
+| `web/chat-reply.js` (새 파일) | 챗봇 답변 한 개에 보여줄 것: 엔진·범위 머리글, 안내, 확인하기 어려운 항목, fallback 사유, 참고 자료(웹 주소만 링크) | 05 §4.1, A01 (M8) |
+| `web/index.html` | `engine-label.js`, `job-progress.js`, `chat-reply.js`를 `app.js` 앞에 불러와요. "분석 시작" 버튼 아래에 개인정보 안내 한 줄(`<p id="ai-notice" class="ai-notice" hidden>`)을 넣었어요. | 06 §2.4 (M7), M8 |
+| `web/styles.css` | `.ai-notice` 한 줄(작은 회색 글씨). 챗봇의 `.chat-reply-heading`(엔진·범위), `.chat-notice`(안내 상자), `.chat-fallback`(근거로만 정리한 이유), 오류 답변 글씨색 | M7, M8 |
 | `LUMI-preview.html` | `tools/build_preview.py`로 다시 만든 단독 미리보기 파일 (위 스크립트 포함) | |
 
 `web/local.js`는 바꾸지 않았어요(로컬 미리보기에는 안내 문구가 없어요). 작업 목록의 새 진행 줄은 기존 `.job-item small` 스타일을 그대로 써요(클래스 `job-phases`).
@@ -27,6 +28,7 @@
 | `web/engine-label.js` | `engineLabel(model)`, `jobTitle(job, model)`, `resultStatus(job, model, config)` → `{text, title}`, `dangerViewPrefix(model)`, `skipCaptionTitle(model)`, `uncheckedHazardTypes(model, config)` | `node tests/test_engine_label.cjs` |
 | `web/job-progress.js` | `jobProgressSummary(job)`, `jobProgressTitle(job)`, `jobIsActive(job)` | `node tests/test_job_progress.cjs` |
 | `web/danger-skip.js` | `createDangerSkip(...)`의 `skipCaption`(건너뛴 뒤 자막 문구), `mergeDangerSegments` | `node tests/test_danger_skip.cjs` |
+| `web/chat-reply.js` | `chatReplyView(response)` → `{heading, notices, text, error, unavailable, fallback, sources[{title, href}]}`, `chatSafeHref(url)` | `node tests/test_chat_reply.cjs` |
 
 새 UI가 React 같은 프레임워크라면 이 함수들을 그대로 가져가 쓰는 것을 권해요. 문구를 바꾸고 싶으면 함수와 테스트를 함께 고쳐 주세요. 서버 값의 의미는 그대로 두고 문구만 바꾸면 돼요.
 
@@ -160,6 +162,58 @@
 | 결과 상태 툴팁 | `검사한 유형: 휘도 플래시 · …` + `루미 1.0은 동적 공간 패턴 유형을 검사하지 않아요.` / 실험 모델 `판정 권한이 없는 실험 모델의 결과예요. 장면 설명을 만들지 않아요.` |
 | 위험 타임라인 | `루미 1.0 원본 위험 구간 3개`, `루미 1.1 보정본 검출 구간 없음` (실험 모델은 접두어 없음) |
 
+### 3.6 챗봇 `POST /api/hazard-chat` (M8)
+
+웹 서버가 루트 MCP 서버의 `ask_hazard_question`에 묻고 답을 그대로 옮겨요. **웹은 OpenAI를 직접 부르지 않아요**(키도 루트 `.env`에만 있어요). 연결 주소는 장면 설명과 같은 `LUMI_PIPELINE_MCP_URL`(같은 PC만)이에요. 판정은 바뀌지 않고, 챗봇은 설명만 해요.
+
+요청 본문:
+
+| 필드 | 값 | 비고 |
+|---|---|---|
+| `question` | 1~600자(앞뒤 공백 제외) | 넘으면 HTTP 422 |
+| `video_id` | 지금 영상 id 또는 `null` | 없는 영상이면 404 |
+| `model_id`, `analysis_job_id` | 지금 모델과 고른 작업 id | 늘 함께 보내 주세요. 답은 **이 작업의 엔진(루미 1.0/1.1) 기준**이에요 |
+| `at_seconds` | 재생 위치(원본 시각, 초). 위험 타임라인을 눌러 물을 때만 | `video_id` 없이 보내면 422 |
+| `view` | `original`, `result`, `compare` | 보정본도 원본 시각을 그대로 써요 |
+| `previous_topic` | 앞 답변의 `topic` | 이어지는 질문용 |
+
+서버가 질문 범위를 정해요(`scope`):
+
+| `scope` | 언제 | 루미 MCP에 넘기는 것 |
+|---|---|---|
+| `segment` | `at_seconds`가 이 작업의 위험 구간 안이고, 그 구간의 장면 설명이 끝남 | 이 작업의 `pipeline_job_id` + 그 구간의 `segment_id`. 구간이 겹치면 질문에 적힌 유형, 없으면 가장 짧은 구간 |
+| `video` | "이 영상", "전체", "몇 개" 같은 영상 전체 질문(A01)이고 장면 설명이 끝남 | `pipeline_job_id`만. 루미 MCP가 실제 구간 기록으로 세요 |
+| `type` | 그 밖(구간 밖, 장면 설명 없음·진행 중·실패, 분석 전, 실험 모델) | 아무 id도 넘기지 않아요. 구간 안이면 그 구간의 유형(`hazard_types`)만 |
+
+응답(HTTP 200, 실패도 200):
+
+| 필드 | 값 | 화면 (`chat-reply.js`) |
+|---|---|---|
+| `text` | 답변 본문(줄바꿈 포함) | 그대로 |
+| `mode` | `generated`(AI 답변), `fallback`(AI 답변을 못 만들어 근거로만 정리), `retrieved`(근거 카드 답변), `recorded`(기록 그대로, 예: 위험 구간 없음), `clarify`(유형을 되물음), `error` | `fallback`이면 이유 한 줄 |
+| `scope` | `segment`, `video`, `type` (오류면 질문 범위 또는 `null`) | 머리글 `루미 1.1 · 이 구간` / `영상 전체` / `위험 유형 설명` |
+| `engine` | `루미 1.0`, `루미 1.1` 또는 `null`(분석 전·실험 모델) | 머리글 |
+| `topic` | 답변의 위험 유형 또는 `null` | 다음 질문의 `previous_topic` |
+| `segment` | `{segment_id, start, end, risk}`(초) 또는 `null` | 필요하면 타임라인 강조 |
+| `notices[]` | 서버가 붙인 안내 문장. 예: `1.5초 위치에는 루미 1.1이(가) 검출한 위험 구간이 없어요. 검출되지 않았다고 해서 안전이 보장되지는 않아요.`, `루미 1.0은(는) 동적 공간 패턴을(를) 검사하지 않아요. …`, 겹친 구간·보정본 화면·장면 설명 없음 안내 | 답변 위에 그대로 |
+| `sources[]` | `{title, url}`. 근거 카드·구현 기준·PDF 구절. `url`은 `http(s)` 주소일 때만, 아니면 `null` | "참고 자료". 링크는 새 탭. 지금은 Notion 링크일 수 있고 K-1에서 논문 링크로 바뀌어요. 화면은 그대로 두면 돼요 |
+| `unavailable[]` | `{item, reason}`. 근거가 없거나 계산에 실패·시간 초과한 항목(예: `장면 설명: …`, `동적 공간 패턴 구현 기준·근거 카드: 지식 그래프에 아직 등록되지 않아 …`) | "확인하기 어려운 항목" 목록. **값을 채워 넣지 마세요** |
+| `generation_error` | AI 답변을 만들지 않았거나 실패한 이유(키 없음, 일일 한도 초과, 55초 초과, 안전 단정 문장 거절 등) 또는 `null` | `AI 답변을 만들지 못해 검색한 근거로만 정리했어요 (이유).` |
+| `agent_steps[]` | 루미 MCP가 질문 중에 한 일. 예: `{action: "pipeline_evidence", step: "scene", status: "ok"}`, `{action: "search_evidence", card_id, title, new_source_ids}`, `{action: "answer"}` | 지금 화면은 쓰지 않아요(디버그·발표용) |
+| `error` | 성공이면 `null`. 실패면 `{code, message}` | 오류 답변. `text`는 `message` + `재생·건너뛰기·자막은 그대로 쓸 수 있어요.` |
+
+`error.code`:
+
+| 코드 | 의미 |
+|---|---|
+| `not_connected` | `LUMI_PIPELINE_MCP_URL`이 없거나 같은 PC 주소가 아님 |
+| `unreachable` | 루미 MCP 서버가 꺼져 있음 |
+| `timeout` | 120초 안에 답이 오지 않음(웹 전체 한도. 루미 MCP는 답변 생성을 55초에서 멈추고 근거 답변으로 마무리해요) |
+| `server_error` | 루미 MCP가 오류를 돌려줌 또는 응답 형식이 틀림 |
+| `mismatch` | 답이 다른 엔진·다른 작업의 기록이라 보여주지 않음 |
+
+OpenAI 실패·시간 초과·일일 한도 초과·키 없음은 **오류가 아니에요.** 루미 MCP가 검색한 근거로 정리한 답(`fallback` 또는 `retrieved`)과 `generation_error`를 돌려줘요. `/api/config`의 `hazard_chat_configured`가 `false`면 챗봇 입력을 막고 안내만 보여주세요.
+
 ## 4. 화면이 지켜야 할 규칙
 
 1. **건너뛰기 버튼은 아무것도 기다리지 않아요.** 위험 3초 전부터 루미 원본 검사 결과(`danger_segments`)만으로 동작해요. 장면 설명·MCP·LLM 상태와 상관없어요.
@@ -171,6 +225,9 @@
 7. **원본 위험 프레임을 자동으로 보여주지 마세요**(04 §5). 썸네일·미리보기도 위험 구간을 피하세요.
 8. **늦게 끝난 이전 영상·이전 작업의 응답은 버려요**(지금은 `state.version`으로 확인).
 9. **개인정보 안내 문구를 화면에서 새로 쓰지 마세요**(06 §2.4). `explanation_notice`를 그대로 보여주세요. 외부 서비스의 데이터 보관 방식을 단정하는 문구(예: "저장하지 않아요")를 덧붙이지 마세요. 우리가 확인한 내용이 아니에요.
+10. **챗봇 실패는 챗봇 안에서만 보여주세요**(M8). MCP 꺼짐·시간 초과·한도 초과여도 재생·보정본·건너뛰기·자막은 그대로예요. 챗봇이 답을 기다리는 동안에도 다른 조작을 막지 마세요.
+11. **"안전하다"는 말을 화면에서 만들지 마세요**(M8). 위험 구간이 없어도 "안전한 영상", "봐도 돼요" 같은 문구를 덧붙이지 말고 서버의 `notices`·`text`를 그대로 보여주세요. 미검출은 안전 보증이 아니에요.
+12. **출처를 숨기지 마세요**(M8). `sources`가 있으면 제목을 모두 보여주고, `url`이 있을 때만 링크로 만드세요. `unavailable`은 빈 값으로 두거나 추측으로 채우지 마세요.
 
 ## 5. 확인 방법
 
@@ -181,8 +238,9 @@ cd web_player
 node tests\test_engine_label.cjs
 node tests\test_job_progress.cjs
 node tests\test_danger_skip.cjs
+node tests\test_chat_reply.cjs
 node tests\test_local_preview.cjs
-.\.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider tests\test_job_progress.py tests\test_correction.py tests\test_skip_scene.py tests\test_explanation_openai.py
+.\.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider tests\test_job_progress.py tests\test_correction.py tests\test_skip_scene.py tests\test_explanation_openai.py tests\test_hazard_chat.py
 ```
 
-서버 쪽 계산은 `server/job_progress.py`(`phases`), `server/pipeline_adapter.py`(`correction_record`, `describe_skip`, `explanation_notice`), `server/contracts.py`(`DangerSegment`, `Correction`)에 있어요.
+서버 쪽 계산은 `server/job_progress.py`(`phases`), `server/pipeline_adapter.py`(`correction_record`, `describe_skip`, `explanation_notice`), `server/contracts.py`(`DangerSegment`, `Correction`), `server/hazard_chat.py`(챗봇 범위·응답 모양)에 있어요.

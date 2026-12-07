@@ -407,61 +407,15 @@ def test_frontend_loads_without_embedded_fake_data(client):
     response = client.get("/")
     assert response.status_code == 200
     assert "model-dialog" in response.text
-    for script in ("danger-skip.js", "engine-label.js", "job-progress.js", "app.js"):
+    for script in ("danger-skip.js", "engine-label.js", "job-progress.js", "chat-reply.js", "app.js"):
         assert f'<script defer src="/assets/{script}"></script>' in response.text
         assert client.get(f"/assets/{script}").status_code == 200
     assert response.text.index("engine-label.js") < response.text.index("app.js")
     assert response.text.index("job-progress.js") < response.text.index("app.js")
+    assert response.text.index("chat-reply.js") < response.text.index("app.js")
     assert client.get("/assets/styles.css").status_code == 200
     models = client.get("/api/models").json()
     assert [(model["name"], model["runnable"]) for model in models] == [("루미 1.0", False), ("루미 1.1", False)]
-
-
-def test_hazard_chat_uses_current_model_and_view_with_real_mcp(client, monkeypatch, tmp_path):
-    monkeypatch.delenv("LUMI_OPENAI_ENV_FILE", raising=False)
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    monkeypatch.setenv("LUMI_PDF_RAG_DIR", str(tmp_path / "no-pdf-index"))
-    item = video(client)
-    store = client.app.state.store
-    for model_id, label in (("lumi-partial-b2", "적색 플래시"), ("lumi-partial-1-1", "동적 공간 패턴")):
-        store.put("jobs", {
-            "id": model_id, "video_id": item["id"], "model_id": model_id,
-            "kind": "analysis", "status": "completed",
-            "result": {
-                "danger_segments": [{"start": 2, "end": 3, "risk": label}],
-                "processed_danger_segments": [],
-            },
-        })
-    url = "/api/hazard-chat"
-    general = client.post(url, json={"question": "적색 플래시 기준이 뭐야?"})
-    assert general.status_code == 200
-    assert general.json()["topic"] == "적색 플래시"
-    assert any(source["url"].startswith("https://www.itu.int/") for source in general.json()["sources"])
-    payload = {"video_id": item["id"], "model_id": "lumi-partial-b2", "at_seconds": 2.5,
-               "question": "이 장면은 왜 위험해요?"}
-    original = client.post(url, json={**payload, "view": "compare"})
-    assert original.status_code == 200
-    assert "원본 2–3초 · 적색 플래시" in original.json()["text"]
-    assert original.json()["sources"]
-    for patch in ({"view": "result"}, {"at_seconds": 3}):
-        no_event = client.post(url, json={**payload, **patch}).json()
-        assert no_event["mode"] == "no_event" and not no_event["sources"]
-    dynamic = client.post(url, json={**payload, "model_id": "lumi-partial-1-1"}).json()
-    assert "동적 공간 패턴" in dynamic["text"] and not dynamic["sources"]
-    assert "정적 공간 패턴" not in dynamic["text"]
-
-    other = video(client, "other.mp4")
-    unrelated = client.post(url, json={**payload, "video_id": other["id"]}).json()
-    assert unrelated["mode"] == "no_event" and not unrelated["sources"]
-    store.put("jobs", {
-        "id": "detect-only", "video_id": item["id"], "model_id": "lumi-partial-b2",
-        "kind": "analysis", "status": "completed", "analysis_mode": "detect",
-        "result": {"danger_segments": [{"start": 2, "end": 3, "risk": "휘도 플래시"}]},
-    })
-    attached = client.post(url, json={**payload, "analysis_job_id": "lumi-partial-b2"}).json()
-    assert "원본 2–3초 · 적색 플래시" in attached["text"]
-    wrong_job = client.post(url, json={**payload, "analysis_job_id": "lumi-partial-1-1"}).json()
-    assert wrong_job["mode"] == "no_event"
 
 
 def test_skip_scene_validates_saved_range_and_never_describes_frames(client):

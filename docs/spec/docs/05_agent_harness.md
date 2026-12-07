@@ -72,7 +72,15 @@
 - 건너뛰기 자막 문장(`scene_line`, `reason_line`)도 같은 모델이 쓴다(`lumi_pipeline/vlm/openai_backend.py` `write_lines`, 글만 보냄). `warning_line`은 유형 템플릿이고 프롬프트에 넣지 않는다.
 - 일일 한도: `LUMI_HAZARD_CHAT_DAILY_REQUESTS`(기본 30, 1~10000). 루트 데이터 폴더의 `openai_usage.sqlite3` 카운터 하나를 장면 설명·전후 장면·자막 문장·챗봇 답변이 함께 센다. 날짜는 UTC 기준(한국 시간 오전 9시에 초기화). 한도를 넘으면 자동 재시도하지 않는다.
 - Gemini 생성기(`GeminiRagGenerator`)는 지우지 않았다. `vlm.backend: gemini`이면 기존 위험 자막 서비스의 Gemini 설정을 그대로 쓴다.
-- **[미구현, M8]** 웹 챗봇 연결: 현재 kim-gwanuk `hazard_chat.py`는 hamsungdo 옛 리비전(`3e41168`)의 계약(`start_ms`, `end_ms`, `risk_types`, `scenes`)을 쓴다. 파이프라인 결과가 있으면 `pipeline_job_id`·`segment_id`로 호출하고, 없으면(파이프라인 실패 등) 현행 방식으로 호출한다.
+
+구현(M8, 웹 챗봇 연결):
+
+- 웹 `server/hazard_chat.py`가 M3 어댑터와 같은 연결(`LUMI_PIPELINE_MCP_URL`)로 루트 `ask_hazard_question`을 부른다. 옛 `hazard_mcp`(`../MCP`, `../RAG`) 경로와 웹의 OpenAI·PDF 설정은 지웠다.
+- 질문 범위: 재생 위치가 그 작업의 설명된 구간 안이면 `pipeline_job_id`+`segment_id`(구간 질문), 영상 전체 질문이면 `pipeline_job_id`만(A01, 실제 구간 기록으로 집계), 그 밖(구간 밖·파이프라인 없음·실험 모델)은 id 없이 유형 설명 질문(구간 안이면 `hazard_types`로 그 유형만).
+- 엔진 분리: 구간 답변의 판정 줄에 엔진 이름·버전(`루미 1.1 규칙 엔진(LUMI)(lumi-1.1@…)`)을 쓰고 `pipeline.engine`(영상 전체는 `engines`)을 돌려준다. 웹은 그 작업의 엔진·파이프라인 작업과 다른 답을 보여주지 않는다.
+- 안전 단정 금지: 안전 질문에는 고정 안내(미검출은 안전 보증이 아님)를 맨 앞에 넣고, 생성 답변이 안전을 단정하면 쓰지 않고 근거 답변으로 바꾼다. 구간 밖 질문에도 웹이 같은 뜻의 안내를 붙인다.
+- 응답에 `unavailable`(확인하기 어려운 항목 `{item, reason}`)과 `generation_error`(근거로만 정리한 이유: 키 없음, 한도 초과, 55초 초과, 안전 단정 거절)를 넣는다. 지식 그래프에 규칙이 없는 유형(`동적 공간 패턴`, K-1 전)은 정의만 쓰고 기준·근거 카드는 `unavailable`로 둔다.
+- 시간 한도: 비어 있는 근거 계산 50초, 답변 생성 55초(루트), 웹 요청 전체 120초. MCP 꺼짐·시간 초과·도구 오류는 웹 챗봇에만 오류 답변으로 보이고 재생·건너뛰기·자막은 그대로다. 웹 API 필드는 `web_player/docs/frontend_integration.md` §3.6.
 
 - 판정은 탐지 결과를 그대로 옮긴다. 질의응답과 LLM은 판정·게이트 사유를 바꾸지 않는다.
 - 근거가 없거나 계산에 실패한 항목은 지어내지 않고 "확인하기 어려운 항목"으로 사유와 함께 적는다.

@@ -19,9 +19,38 @@ ALIASES = {
     "휘도 연장": ("휘도연장", "밝기연장"),
     "적색 연장": ("적색연장",),
     "정적 공간 패턴": ("공간패턴", "공간무늬", "줄무늬", "정적패턴"),
+    "동적 공간 패턴": ("동적공간패턴", "동적패턴", "움직이는패턴", "움직이는무늬"),
 }
 DEFAULT_SOURCE = {"O01": "ITU-1", "O02": "ITU-7", "O03": "ITU-7", "O04": "W3C-1",
                   "O05": "IRIS-1", "O06": "IRIS-1", "O07": "ITU-4"}
+ANSWER_SECONDS = 55  # 답변 생성 한도. 플레이어·웹은 MCP 요청 전체에 120초를 준다(V2.5 M8).
+# 안전 여부를 묻는 질문(V2.5 M8). "안전 간격" 같은 기술 용어는 걸리지 않게 "안전해/하/한/성"만 본다.
+SAFETY_QUESTION = re.compile(r"안전(?:해|하|한|성)|괜찮|봐도|볼\s*수\s*있|시청해도|시청할\s*수|위험하지\s*않|"
+                             r"위험이?\s*없|문제\s*없|무해|안심")
+SAFETY_NOTE = ("LUMI는 검사한 위험 유형의 기준에 맞는 구간만 표시해요. 위험이 검출되지 않았다고 해서 안전이 "
+               "보장되지는 않으며, LUMI는 영상이 안전한지 판단하지 않아요.")
+
+
+def named_types(question):
+    """질문에 이름이 나온 위험 유형. 다른 유형의 더 긴 별칭 안에 든 짧은 별칭은 세지 않는다
+    (예: "동적공간패턴" 안의 "공간패턴"은 정적 공간 패턴이 아니다)."""
+    compact = re.sub(r"\s+", "", question)
+    found = []
+    for key, aliases in ALIASES.items():
+        text = compact
+        for other, longer_aliases in ALIASES.items():
+            if other == key:
+                continue
+            for longer in longer_aliases:
+                if any(alias != longer and alias in longer for alias in aliases):
+                    text = text.replace(longer, " ")
+        if any(term in text for term in aliases):
+            found.append(key)
+    return found
+
+
+def safety_question(question):
+    return bool(SAFETY_QUESTION.search(question))
 
 
 def measurement_lines(event):
@@ -57,8 +86,17 @@ def source_score(question, card, default):
     return (sum(term in content for term in terms), card["id"] == default)
 
 
-async def answer_question(service, question, job_id=None, event_id=None, previous_topic=None, event_ids=None):
+async def answer_question(service, question, job_id=None, event_id=None, previous_topic=None, event_ids=None,
+                          hazard_types=None):
+    """hazard_types(V2.5 M8): 유형 설명 질문에서 먼저 설명할 유형(웹이 재생 위치의 구간 유형을 넘긴다). 장면 선택과 함께 쓰지 않는다."""
     from .video_chat import answer_video_question
+
+    if hazard_types is not None:
+        if job_id or event_id or event_ids:
+            raise ValueError("hazard_types는 장면을 고르지 않은 유형 설명 질문에만 씁니다.")
+        if (not isinstance(hazard_types, list) or len(hazard_types) > 8
+                or any(not isinstance(name, str) or name not in ALIASES for name in hazard_types)):
+            raise ValueError("hazard_types에는 LUMI 위험 유형 이름을 8개까지 넣으세요.")
 
     question = unicodedata.normalize("NFC", question).strip()
     if len(question) > 600 or not question and not (event_id or event_ids):
@@ -74,18 +112,22 @@ async def answer_question(service, question, job_id=None, event_id=None, previou
     if job_id and getattr(service.rag.generator, "choose_video_action", None) and not service.configuration_message:
         return await answer_video_question(service, question or "선택한 장면은 왜 검출됐나요?",
                                            job_id, selected, previous_topic)
-    named_type = any(term in re.sub(r"\s+", "", question) for aliases in ALIASES.values() for term in aliases)
+    named_type = bool(named_types(question))
     video_scope = any(term in question for term in ("영상", "전체", "가장", "처음", "마지막", "비교", "차이"))
     if job_id and (len(selected) > 1 or not selected and (video_scope or not named_type)):
         from .video_chat import recorded_answer
         return recorded_answer(service, job_id, selected)
     return await answer_scene_question(service, question, job_id, event_id or next(iter(selected), None),
-                                       previous_topic)
+                                       previous_topic, _types=hazard_types)
 
 
 async def answer_scene_question(service, question, job_id=None, event_id=None, previous_topic=None,
-                                *, _context_only=False, _risk_type=None, _event=None, _observations=None):
+                                *, _context_only=False, _risk_type=None, _event=None, _observations=None,
+                                _scope="event", _types=None):
     # _event·_observations: 게이트형 파이프라인 질의응답(lumi_pipeline/qa.py)이 구간과 관찰 문장을 직접 넘길 때 쓴다.
+    # _scope: "event"(구간 하나) 또는 "video"(영상 전체 집계, _event는 검출된 유형을 모은 것).
+    # 응답의 generation_error: 답변 생성을 하지 않았거나 실패해 근거로만 정리한 이유(키 없음·한도·시간 초과 등).
+    # unavailable: 근거가 없어 답에 쓰지 못한 항목 [{"item", "reason"}]. 지어내지 않는다(설계 원칙 6).
     question = unicodedata.normalize("NFC", question).strip()
     if len(question) > 600 or not question and not (event_id or _event):
         raise ValueError("질문은 1~600자로 입력하세요.")
@@ -98,9 +140,8 @@ async def answer_scene_question(service, question, job_id=None, event_id=None, p
         event = next((e for e in result["events"] if e["event_id"] == event_id), None)
         if event is None:
             raise ValueError("이 분석 결과에서 선택한 장면을 찾지 못했습니다.")
-    compact = re.sub(r"\s+", "", question)
-    named = [key for key, aliases in ALIASES.items() if any(term in compact for term in aliases)]
-    labels = list(dict.fromkeys((event["risk_types"] if event else []) + named))
+    named = named_types(question)
+    labels = list(dict.fromkeys((event["risk_types"] if event else []) + list(_types or []) + named))
     if _risk_type is not None:
         labels = [_risk_type]
     research = load_research_graph()
@@ -117,12 +158,21 @@ async def answer_scene_question(service, question, job_id=None, event_id=None, p
         labels = [previous_topic]
         if directory is not None:
             pdf = await asyncio.to_thread(retrieve, directory, question, labels, research)
+    safety = safety_question(question)
     if not labels and not (pdf and pdf["hits"]):
-        return {"text": "어떤 위험 유형이 궁금한가요? " + ", ".join(ALIASES)
-                + " 중 하나를 묻거나 @장면을 선택해 주세요.", "sources": [], "topic": None, "mode": "clarify"}
+        text = ("어떤 위험 유형이 궁금한가요? " + ", ".join(ALIASES)
+                + " 중 하나를 묻거나 @장면을 선택해 주세요.")
+        return {"text": (SAFETY_NOTE + "\n\n" + text) if safety else text, "sources": [], "topic": None,
+                "mode": "clarify", "evidence_paths": [], "agent_steps": [], "generation_error": None,
+                "unavailable": []}
     graph = load_graph()
     cards, rules = research.cards, research.rules
-    walks = list(research.walk_rules(labels))
+    # 지식 그래프에 구현 규칙이 아직 없는 유형(예: 루미 1.1의 동적 공간 패턴)은 정의만 쓰고, 기준·근거 카드는
+    # "확인하기 어려운 항목"으로 남긴다(K-1에서 채움).
+    unavailable = [{"item": f"{label} 구현 기준·근거 카드",
+                    "reason": "지식 그래프에 아직 등록되지 않아 정의만 설명할 수 있어요."}
+                   for label in labels if label not in rules]
+    walks = list(research.walk_rules([label for label in labels if label in rules]))
     expanded = list(dict.fromkeys(research.rules_by_id[path[-1]]["label"] for _, path in walks))
     facts = {}
     links = {}
@@ -160,10 +210,11 @@ async def answer_scene_question(service, question, job_id=None, event_id=None, p
         add_passage(passage)
     observations = list(_observations) if _observations is not None else measurement_lines(event) if event else []
     context = {"question": question, "sources": facts, "detected_types": event["risk_types"] if event else [],
-               "event_observations": observations, "selected_event": bool(event)}
+               "event_observations": observations, "selected_event": bool(event) and _scope == "event",
+               "whole_video": _scope == "video"}
     if _context_only:
         return {"sources": facts, "links": links, "paths": evidence_paths}
-    selected = [rules[label]["id"] for label in labels]
+    selected = [rules[label]["id"] for label in labels if label in rules]
     text = "\n".join(f"{label} · {graph.lookup(label).description}" for label in labels)
     if not labels:
         text = "질문과 관련된 원문을 찾았어요. 특정 장면의 판정 이유는 장면을 선택하면 함께 확인할 수 있어요."
@@ -185,10 +236,16 @@ async def answer_scene_question(service, question, job_id=None, event_id=None, p
         selected.extend(p["id"] for p in passages)
     mode = "retrieved"
     agent_steps = []
+    generation_error = None
     generator = service.rag.generator
-    if getattr(generator, "generate_chat", None) and not service.configuration_message:
+    configuration_message = getattr(service, "configuration_message", None)
+    if configuration_message:
+        generation_error = configuration_message
+    elif getattr(generator, "generate_chat", None) and not facts:
+        generation_error = "답변에 인용할 근거가 없어 등록된 설명만 보여줘요."
+    elif getattr(generator, "generate_chat", None):
         try:
-            async with asyncio.timeout(55):  # The player allows 120 seconds for the whole MCP request.
+            async with asyncio.timeout(ANSWER_SECONDS):  # The player allows 120 seconds for the whole MCP request.
                 service._consume_request()
                 options = {cid: cards[cid]["title"] for label in expanded for cid in rules[label]["sources"]}
                 review = getattr(generator, "review_chat", None)
@@ -221,17 +278,27 @@ async def answer_scene_question(service, question, job_id=None, event_id=None, p
                 selected, text, mode = citations, reply, "generated"
                 if review and options:
                     agent_steps.append({"action": "answer"})
-        except (CaptionError, RagGenerationError, TimeoutError):
+        except TimeoutError:
             mode = "fallback"
+            generation_error = f"답변 생성 시간이 초과되었습니다({ANSWER_SECONDS}초). 자동 재시도하지 않습니다."
+        except (CaptionError, RagGenerationError) as exc:
+            mode = "fallback"
+            generation_error = str(exc) or "답변 생성에 실패했습니다."
     if directory is not None and pdf is None and not evidence_paths:
         text += "\nPDF 유사도 검색을 사용할 수 없어 등록된 근거 카드로 답했어요."
-    if event:
+    if event and _scope == "video":
+        heading = "영상 전체 · " + " / ".join(event["risk_types"])
+        text = heading + "\n" + text + "\n\n이 영상의 검출 기록\n" + "\n".join(observations)
+    elif event:
         heading = f"{event['start_ms']/1000:g}–{event['end_ms']/1000:g}초 · " + " / ".join(event["risk_types"])
         if observations:
             text = heading + "\n" + text + "\n\n이 장면의 검출 기록\n" + "\n".join(observations)
         else:
             text = heading + "\n이 구간에는 유형·시간만 저장돼 있어 실제 측정값은 확인할 수 없어요. " \
                    "원본 영상에서 로컬 위험 분석을 다시 실행하면 측정 기록을 조회할 수 있어요.\n\n" + text
+    if safety:
+        text = SAFETY_NOTE + "\n\n" + text
     return {"text": text, "mode": mode, "topic": next(iter(named or labels), None),
-            "sources": [links[k] for k in dict.fromkeys(selected)],
-            "evidence_paths": evidence_paths, "agent_steps": agent_steps}
+            "sources": [links[k] for k in dict.fromkeys(selected) if k in links],
+            "evidence_paths": evidence_paths, "agent_steps": agent_steps,
+            "generation_error": generation_error, "unavailable": unavailable}

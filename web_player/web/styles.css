@@ -249,6 +249,10 @@ input[type=range]:disabled { opacity: .35; cursor: not-allowed; }
 .chat-reply ul { margin: 4px 0 0; padding-left: 19px; font-size: 12px; }
 .chat-reply li + li { margin-top: 4px; }
 .chat-source-page { display: block; color: var(--muted); font-size: 11px; }
+.chat-reply .chat-reply-heading { color: var(--muted); font-size: 11px; font-weight: 650; margin-bottom: 4px; }
+.chat-reply .chat-notice { margin-bottom: 6px; padding: 6px 8px; border-radius: 6px; background: var(--subtle); font-size: 12px; }
+.chat-reply .chat-fallback { margin-top: 8px; color: var(--muted); font-size: 12px; }
+.chat-reply.chat-error > p:last-child { color: var(--accent-ink); }
 .chat-reply a { color: var(--accent-ink); text-underline-offset: 2px; }
 .chat-form { display: grid; gap: 8px; padding-top: 10px; border-top: 1px solid var(--border); }
 .analysis-mode { min-width: 0; margin: 12px 0; padding: 0; border: 0; }
