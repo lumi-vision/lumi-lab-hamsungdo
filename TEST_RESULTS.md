@@ -3,6 +3,21 @@
 > 최신 변경 검증: **영상 전체·복수 장면 에이전틱 RAG — 2026-12-02** 절입니다. 아래 이전 단계 기록은 당시 구현에 대한 기록입니다.
 > 현재 구현 범위와 실행 방법은 `TEAM_HANDOFF.md`에서 확인합니다.
 
+## PDF 색인 재생성과 실제 색인 테스트 — 2026-12-07 (미해결 기록)
+
+FLA(Binnie 2002)·HAR(Harding 2010) PDF를 등록한 뒤(`config/pdf_evidence.json`, 커밋 `0b54d48`) 색인을 다시 만들었다.
+
+- 원문 확인: 두 PDF의 sha256이 `pdf_evidence.json`의 값(`4d6202d3fc48…`, `a0cc6a5d317f…`)과 일치.
+- 결과: **구절 10개, 위험 유형 7종 모두 연결.** `PDF-FLA-1-1`·`FLA-2-1`(빠른 장면 전환·교집합), `PDF-HAR-1-1`·`HAR-2-1`(정적 공간 패턴), 기존 `PDF-ITU-1~6`.
+
+실제 색인으로 `tests/test_pdf_rag.py`를 실행한 결과(`LUMI_TEST_PDF_RAG_DIR=data/hazard_subtitles/pdf_rag`): **4 passed, 1 failed.**
+
+- 실패: `test_agent_adds_missing_definition_from_the_real_pdf_index`
+  (`tests/test_pdf_rag.py:144`, `assert required not in context["sources"]`).
+  이 테스트는 첫 검색 결과에 `PDF-ITU-1-1`이 없고 에이전트가 추가 검색으로 가져오는 흐름을 가정하는데, 첫 검색 결과에 이미 `PDF-ITU-1-1`이 들어 있다.
+- **원래 있던 문제다.** FLA·HAR 추가 전 커밋(`251e6f5`)의 `pdf_evidence.json`으로 ITU 구절 6개만 색인해 같은 테스트를 돌려도 똑같이 실패했다. 이번 PDF 추가로 생긴 문제가 아니다.
+- 지금은 고치지 않았다. 이 테스트는 `LUMI_TEST_PDF_RAG_DIR`가 없으면 건너뛰므로 기본 `pytest -q` 결과에는 나타나지 않는다.
+
 ## 영상 전체·복수 장면 에이전틱 RAG — 2026-12-02
 
 현재 분석 ID를 채팅에 전달하고, Gemini가 질문과 도구 반환값을 보고 `summarize_video`, `read_scenes`, `search_evidence`, `finish` 중 다음 동작을 선택합니다. 각 읽기 전용 도구는 MCP의 `ask_hazard_question` 내부에서 실행합니다. 도구 선택·인자·결과 요약을 채팅에 표시하고, 반환값 전체는 `agent_steps`에 포함합니다.
