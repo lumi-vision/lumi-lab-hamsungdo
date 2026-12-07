@@ -1,9 +1,11 @@
 """Adapt the upstream B2 detector and its correction to browser-ready video."""
 from contextlib import contextmanager, redirect_stdout
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from fractions import Fraction
 from functools import lru_cache
+import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import shutil
@@ -49,6 +51,160 @@ def intervals(result):
     # B2's end frame is inclusive, while the player uses an exclusive end time.
     return [{"start": item.start_frame / result.fps, "end": (item.end_frame + 1) / result.fps,
              "risk": item.label} for item in result.intervals]
+
+
+# M2b: 엔진이 이미 계산한 프레임 측정·기준값·마스크 요약을 원본 검사 직후 파일로 남긴다.
+# 판정·보정은 바꾸지 않고, 실패해도 분석 결과를 막지 않는다(실패는 파일에 기록).
+MEASUREMENTS_FILE = "lumi-measurements.json"
+MEASUREMENTS_FORMAT = "lumi-measurements/1"
+ENGINES = {  # server/contracts.py B2_VERSIONS와 같은 대응
+    "1.0": {"model_id": "lumi-partial-b2", "name": "lumi-1.0",
+            "upstream": "lumi-vision/lumi-lab-rockrovks@8f70d41 Partial/B2"},
+    "1.1": {"model_id": "lumi-partial-1-1", "name": "lumi-1.1",
+            "upstream": "lumi-vision/lumi-lab-kim-gwanuk@d7b1e87 웹플레이어/colab/lumi11/vdcoreps"},
+}
+PATTERN_TYPES = ("정적 공간 패턴", "동적 공간 패턴")
+
+
+def engine_version(source, settings):
+    """Fingerprint the engine source and run settings until the model team names versions."""
+    digest = hashlib.sha256()
+    for item in sorted(source.rglob("*.py")):
+        digest.update(item.relative_to(source).as_posix().encode() + b"\0")
+        # Hash LF text so Windows and Linux checkouts of the same engine agree.
+        digest.update(hashlib.sha256(item.read_bytes().replace(b"\r\n", b"\n")).digest())
+    digest.update(json.dumps(settings, sort_keys=True, ensure_ascii=False).encode())
+    return digest.hexdigest()[:12]
+
+
+def measurement_values(values):
+    import numpy as np
+
+    if values.dtype.kind == "f":
+        return [round(value, 6) if math.isfinite(value) else None for value in values.astype(np.float64).tolist()]
+    if values.dtype.kind in "biu":
+        return values.tolist()
+    return [str(value) for value in values.tolist()]
+
+
+def frame_measurements(result, checked):
+    """Copy `frame_metrics_df` column by column; times become integer ms."""
+    import numpy as np
+
+    table = result.frame_metrics_df
+    columns = {}
+    for name in table:
+        values = np.asarray(table[name])
+        if values.shape != (result.total_frames,):
+            raise ValueError(f"프레임 측정 {name} 열의 길이가 프레임 수와 다릅니다.")
+        if name == "timestamp_ms":
+            frame_ms = np.rint(values.astype(np.float64)).astype(np.int64)
+            if frame_ms[0] < 0 or np.any(np.diff(frame_ms) <= 0):
+                raise ValueError("프레임 시각이 0 이상으로 증가하지 않습니다.")
+            columns = {"frame_ms": frame_ms.tolist(), **columns}
+        elif name != "frame":
+            columns[name] = measurement_values(values)
+    if "frame_ms" not in columns:
+        raise ValueError("프레임 측정에 시각(timestamp_ms)이 없습니다.")
+    # The engine skips the pattern detector and writes 0 when no pattern type is checked.
+    unmeasured = [] if any(label in PATTERN_TYPES for label in checked) else [
+        name for name in columns if name.startswith("pattern_")
+    ]
+    for name in unmeasured:
+        columns[name] = [None] * result.total_frames
+    return columns, unmeasured
+
+
+def mask_summaries(result, spans):
+    """Summarize the confirmed correction mask (all checked types together) per segment."""
+    import numpy as np
+
+    packed = getattr(result, "packed_hazards", None)
+    core = None if packed is None else packed.confirmed_core_packed
+    if core is None:
+        return None
+    width = result.analysis_width
+    if core.ndim != 3 or len(core) != result.total_frames or core.shape[2] != (width + 7) // 8:
+        raise ValueError("루미 마스크 크기가 분석 결과와 다릅니다.")
+    height = core.shape[1]
+    valid = np.packbits(np.ones(width, dtype=bool))
+    popcount = np.unpackbits(np.arange(256, dtype=np.uint8)[:, None], axis=1).sum(axis=1)
+    summaries = []
+    for start, stop in spans:
+        union = np.zeros_like(core[0])
+        pixels = []
+        for frame in core[start:stop]:
+            frame = frame & valid
+            union |= frame
+            pixels.append(int(popcount[frame].sum()))
+        bits = np.unpackbits(union, axis=-1)[:, :width].astype(bool)
+        rows, cols = np.flatnonzero(bits.any(axis=1)), np.flatnonzero(bits.any(axis=0))
+        box = None
+        if rows.size:
+            box = {"x": round(int(cols[0]) / width, 4), "y": round(int(rows[0]) / height, 4),
+                   "width": round(int(cols[-1] + 1 - cols[0]) / width, 4),
+                   "height": round(int(rows[-1] + 1 - rows[0]) / height, 4)}
+        summaries.append({
+            "frames_with_mask": sum(1 for count in pixels if count),
+            "area_mean": round(sum(pixels) / len(pixels) / (width * height), 4),
+            "area_max": round(max(pixels) / (width * height), 4),
+            "bbox": box,
+        })
+    return summaries
+
+
+def measurement_record(result, version, options, source, supported, checked):
+    engine = ENGINES[version]
+    settings = {key: asdict(options[key]) for key in ("viewing", "pse", "mask_config")}
+    measurements, unmeasured = frame_measurements(result, checked)
+    masks = mask_summaries(result, [(item.start_frame, item.end_frame + 1) for item in result.intervals])
+    segments = []
+    for index, (item, segment) in enumerate(zip(result.intervals, intervals(result))):
+        peak_risk = {"calibrated": item.peak_risk_calibrated, "ppr_pct": item.peak_risk_ppr_pct,
+                     "nomura": item.peak_risk_nomura, "vfm_weibull": item.peak_risk_vfm_weibull}
+        segments.append({
+            "hazard_type": item.label, "start": segment["start"], "end": segment["end"],
+            # Frame range of the original video, end excluded (the engine's end_frame + 1).
+            "start_frame": int(item.start_frame), "end_frame": int(item.end_frame) + 1,
+            "peak_risk": {key: float(value) for key, value in peak_risk.items() if math.isfinite(value)},
+            "mask": None if masks is None else masks[index],
+        })
+    return {
+        "format": MEASUREMENTS_FORMAT, "status": "completed",
+        "engine": {
+            "model_id": engine["model_id"], "name": engine["name"],
+            "version": engine_version(source, settings),
+            "hazard_types_supported": list(supported),
+            "viewing": {key: value for key, value in settings["viewing"].items() if value is not None},
+        },
+        "engine_source": engine["upstream"],
+        "hazard_types_checked": list(checked),
+        "device": str(result.device), "fps": float(result.fps), "frames": int(result.total_frames),
+        "analysis_size": [int(result.analysis_width), int(result.analysis_height)],
+        "original_size": [int(result.orig_width), int(result.orig_height)],
+        "criteria": settings["pse"],
+        "mask_config": settings["mask_config"],
+        "measurements": measurements,
+        "unmeasured": unmeasured,
+        "masks": None if masks is None else "confirmed_core",
+        "segments": segments,
+    }
+
+
+def export_measurements(result, path, version, options, source, supported, checked):
+    try:
+        record = measurement_record(result, version, options, source, supported, checked)
+        text = json.dumps(record, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    except Exception as exc:  # 측정 저장 실패가 탐지·보정을 멈추지 않게 한다.
+        error = f"{type(exc).__name__}: {exc}"[:500]
+        print(f"루미 측정 저장 실패 · {error}", file=sys.stderr)
+        text = json.dumps({"format": MEASUREMENTS_FORMAT, "status": "failed", "error": error}, ensure_ascii=False)
+    temporary = path.with_name(path.name + ".tmp")
+    try:
+        temporary.write_text(text, encoding="utf-8")
+        temporary.replace(path)
+    except OSError as exc:
+        print(f"루미 측정 파일을 쓰지 못했습니다 · {type(exc).__name__}", file=sys.stderr)
 
 
 STRENGTHS = range(0, 91, 10)
@@ -259,9 +415,10 @@ def process_b2(source, destination, version="1.0", analysis_mode="verify", hazar
     timing = source_timing(source) if verify else None
     device = os.getenv("LUMI_B2_DEVICE", "auto")
     if version == "1.1":
-        from lumi11.lumi11_masks import load_engine, save_masks
+        from lumi11.lumi11_masks import SOURCE as engine_source, load_engine, save_masks
         analyze_video, options, hazard_labels = load_engine(device)
     elif version == "1.0":
+        engine_source = SOURCE
         if str(SOURCE) not in sys.path:
             sys.path.insert(0, str(SOURCE))
         import torch
@@ -280,6 +437,7 @@ def process_b2(source, destination, version="1.0", analysis_mode="verify", hazar
         hazard_labels = ALL_HAZARD_LABELS
     else:
         raise ValueError("지원하지 않는 루미 모델 버전입니다.")
+    supported = tuple(hazard_labels)
     scope = {}
     if hazard_types is not None:
         if not isinstance(hazard_types, (list, tuple)) or not hazard_types or not set(hazard_types).issubset(hazard_labels):
@@ -299,6 +457,8 @@ def process_b2(source, destination, version="1.0", analysis_mode="verify", hazar
         temporary = preview.with_suffix(".tmp")
         temporary.write_text(json.dumps(original_segments, ensure_ascii=False), encoding="utf-8")
         temporary.replace(preview)
+    export_measurements(original, destination.parent / MEASUREMENTS_FILE, version, options,
+                        engine_source, supported, hazard_labels)
     if not verify:
         progress.update(97, "원본 검사 결과 정리 중")
         return {"kind": "detection", "danger_segments": original_segments, "verified_strengths": [], **scope}
