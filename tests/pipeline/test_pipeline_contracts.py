@@ -9,13 +9,14 @@ from pydantic import ValidationError
 from lumi_pipeline.contracts import (
     HAZARD_TYPES, DetectedSegment, GateDecision, PipelineResult, SegmentEvidence, SegmentRecord, SkipSubtitle,
 )
-from server.hazard_subtitles.contracts import DescribedHazard, Hazard, SubtitleResult, build_cues
+from server.hazard_subtitles.contracts import HAZARD_LABELS, DescribedHazard, Hazard, SubtitleResult, build_cues
 from shared.schemas import MediaMetadata
 
 MEDIA = "0123456789abcdef" * 4
 PREFIX = MEDIA[:12]
 CREATED = datetime(2026, 12, 3, 7, 0, tzinfo=timezone.utc)
-SCHEMA_MD = Path(__file__).resolve().parents[2] / "lumi_pipeline" / "docs" / "SCHEMA.md"
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+SCHEMA_MD = PROJECT_ROOT / "lumi_pipeline" / "docs" / "SCHEMA.md"
 
 
 def cnn_segment(**changes) -> dict:
@@ -76,13 +77,18 @@ def full_result() -> PipelineResult:
 
 # --- 라벨 -----------------------------------------------------------------------------------
 
-def test_hazard_types_are_the_existing_seven_labels():
-    assert len(HAZARD_TYPES) == 7
+def test_hazard_types_are_the_eight_lumi_labels():
+    # V2.5 M1: 8종(루미 1.1의 동적 공간 패턴 추가). 기존 Hazard 계약·웹플레이어 계약과 이름·순서가 같다.
+    assert len(HAZARD_TYPES) == 8 and HAZARD_TYPES == HAZARD_LABELS
     assert Hazard(start_ms=0, end_ms=1, risk_types=list(HAZARD_TYPES)).risk_types == sorted(HAZARD_TYPES)
+    web = (PROJECT_ROOT / "web_player/server/contracts.py").read_text(encoding="utf-8")
+    assert ", ".join(f'"{label}"' for label in HAZARD_TYPES[4:]) in web   # 웹 HazardType 후반 4종(동적 포함)
+    segment = DetectedSegment.model_validate(vendor_segment(hazard_type="동적 공간 패턴"))
+    assert segment.to_hazard().risk_types == ["동적 공간 패턴"]
 
 
-@pytest.mark.parametrize("label", ["안전", "unknown", "정적공간패턴", ""])
-def test_rejects_labels_outside_lumi_seven(label):
+@pytest.mark.parametrize("label", ["안전", "unknown", "정적공간패턴", "동적공간패턴", ""])
+def test_rejects_labels_outside_lumi_eight(label):
     with pytest.raises(ValidationError):
         DetectedSegment.model_validate(cnn_segment(hazard_type=label))
 

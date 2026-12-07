@@ -15,9 +15,10 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
+from cnn_profile import cnn_profile_data, load_cnn_config
 from lumi_pipeline import orchestrator as orchestrator_module
 from lumi_pipeline.agent import AgentError, AgentState, SegmentAgent
-from lumi_pipeline.config import DEFAULT_CONFIG_PATH, load_config
+from lumi_pipeline.config import load_config
 from lumi_pipeline.contracts import (
     AdjacentScenes, AgentAction, AgentRun, DetectedSegment, GateDecision, GradcamRegion, PatternMeasurement,
     PipelineResult, SceneDescription, SegmentEvidence, SegmentRecord, SkipSubtitle,
@@ -34,7 +35,8 @@ from lumi_pipeline.vlm.fake_backend import FakeSceneDescriber
 from server.hazard_subtitles.detector import REVISION
 from shared.config import Settings
 
-CONFIG = load_config()
+# Phase 8 흐름은 CNN 정적 패턴 구간(SCORE_MARGIN)까지 다루므로 CNN 설정을 쓴다(V2.5 기본값에서는 꺼져 있음).
+CONFIG = load_cnn_config()
 MEDIA = "ab" * 32
 LOW_SCENE = SceneDescription(text="화면이 어두워 내용을 알 수 없음", backend="fake", model="fake-vlm", low_info=True)
 GOOD_SCENE = SceneDescription(text="무대 위에서 가수가 노래한다.", backend="fake", model="fake-vlm", low_info=False)
@@ -42,7 +44,7 @@ LINES = ("무대에서 노래하는 가수", "노래하는 가수")
 
 
 def agent_config(tmp_path, **agent):
-    data = yaml.safe_load(DEFAULT_CONFIG_PATH.read_text(encoding="utf-8"))
+    data = cnn_profile_data()
     data["agent"].update(agent)
     path = tmp_path / "pipeline_agent.yaml"
     path.write_text(yaml.safe_dump(data, allow_unicode=True, sort_keys=False), encoding="utf-8")

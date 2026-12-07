@@ -1,6 +1,6 @@
 # 파이프라인 데이터 계약
 
-시간은 원본 영상 기준 정수 ms, 구간은 `[start_ms, end_ms)`. 위험 유형은 `server/hazard_subtitles/contracts.py`의 7종 라벨을 쓴다.
+시간은 원본 영상 기준 정수 ms, 구간은 `[start_ms, end_ms)`. 위험 유형은 `server/hazard_subtitles/contracts.py` `HAZARD_LABELS`의 8종 라벨을 쓴다(V2.5 M1에서 `동적 공간 패턴` 추가, 루미 1.1만 검사).
 상위 계층(게이트·자막·에이전트)은 **공통 필드만** 읽는다. 모델마다 다른 정보는 `model_extra`에 넣는다.
 
 ## DetectedSegment (탐지기 공통 출력)
@@ -52,6 +52,7 @@
 ```
 
 사유 코드: `SCORE_MARGIN`, `VLM_LOW_INFO`, `TEMPORAL_FLIP`, `EXPLANATION_MISMATCH`, `OOD`.
+V2.5 기본 설정에서는 `VLM_LOW_INFO`만 켜져 있다. 나머지는 CNN 구간 전용이라 꺼 둔다(`docs/spec/docs/08_confidence_gate_policy.md` §1).
 
 ## SkipSubtitle
 

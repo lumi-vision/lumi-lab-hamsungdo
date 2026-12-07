@@ -11,6 +11,7 @@ import yaml
 from lumi_pipeline.calibration import export_signals, suggest_thresholds
 from lumi_pipeline.calibration.export_signals import SIGNAL_COLUMNS, result_rows, store_results, write_signals
 from lumi_pipeline.calibration.suggest_thresholds import build_report, read_signals, render_report
+from cnn_profile import cnn_profile_data, load_cnn_config
 from lumi_pipeline.config import DEFAULT_CONFIG_PATH, load_config
 from lumi_pipeline.contracts import (
     DetectedSegment, GateDecision, GradcamRegion, KeyframeQuality, PatternMeasurement, PipelineResult,
@@ -27,14 +28,15 @@ from shared.schemas import MediaMetadata
 
 MEDIA = "0123456789abcdef" * 4
 PREFIX = MEDIA[:12]
-CONFIG = load_config()
+# 캘리브레이션(Phase 7)은 CNN 점수·트리거를 다루므로 CNN 설정을 쓴다(V2.5 기본값에서는 꺼져 있음).
+CONFIG = load_cnn_config()
 METADATA = MediaMetadata(duration_ms=60000, width=640, height=360, fps=25.0)
 CLASS_MEANS = {"안전": 0.05, "휘도 플래시": 0.1, "교집합": 0.05, "빠른 장면 전환": 0.05, "적색 플래시": 0.05,
                "휘도 연장": 0.05, "적색 연장": 0.05, "정적 공간 패턴": 0.6}
 
 
 def config_with(tmp_path, **gate):
-    data = yaml.safe_load(DEFAULT_CONFIG_PATH.read_text(encoding="utf-8"))
+    data = cnn_profile_data()
     data["uncertainty_gate"].update(gate)
     path = tmp_path / "pipeline.yaml"
     path.write_text(yaml.safe_dump(data, allow_unicode=True, sort_keys=False), encoding="utf-8")

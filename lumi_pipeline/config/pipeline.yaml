@@ -4,15 +4,17 @@
 pipeline_version: gated-v1
 
 detector_sources:            # 유형별 판정 소스: cnn | vendor
-  정적 공간 패턴: cnn
+  # V2.5(docs/spec 02 §3): 판정은 규칙 엔진만 한다. 8종 모두 vendor. 여기에 cnn이 없으면 CNN 워커는 실행되지 않는다.
   휘도 플래시: vendor
   교집합: vendor
   빠른 장면 전환: vendor
   적색 플래시: vendor
   휘도 연장: vendor
   적색 연장: vendor
+  정적 공간 패턴: vendor
+  동적 공간 패턴: vendor
 
-cnn:
+cnn:                         # CNN 확장(V3)용. 코드는 지우지 않고 detector_sources에서 꺼 둔다(docs/spec 11).
   model: resnet18_trunc6      # 어댑터에서 모델 정의를 고르는 키
   weights_env: LUMI_CNN_WEIGHTS
   image_size: 384
@@ -46,7 +48,9 @@ vlm:
   image_max_side: 448
 
 uncertainty_gate:
-  enabled: [SCORE_MARGIN, VLM_LOW_INFO]
+  # V2.5(docs/spec 08 §1): CNN 트리거(SCORE_MARGIN·TEMPORAL_FLIP·EXPLANATION_MISMATCH·OOD)는 꺼 둔다.
+  # 규칙 엔진 구간에는 점수가 없다. 설정과 코드는 CNN 확장 때를 위해 남긴다.
+  enabled: [VLM_LOW_INFO]
   SCORE_MARGIN:
     margin: 0.1              # |score - threshold| <= margin
   VLM_LOW_INFO:

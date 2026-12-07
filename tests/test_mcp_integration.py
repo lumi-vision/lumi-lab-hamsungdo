@@ -178,13 +178,14 @@ async def test_type_meanings_are_available_without_generation_over_mcp(http_serv
     url, _ = http_server
     async with Client(url) as official:
         response = await official.call_tool("get_hazard_type_explanations", {
-            "risk_types": ["적색 플래시", "교집합", "알 수 없는 유형"],
+            "risk_types": ["적색 플래시", "교집합", "알 수 없는 유형", "동적 공간 패턴"],
         })
         assert not response.is_error
         data = response.structured_content
         assert data["scope"] == "type_meaning"
-        assert data["knowledge_version"] == "lumi-hazard-types-v1"
-        red, intersection, unknown = data["explanations"]
+        assert data["knowledge_version"] == "lumi-hazard-types-v2"
+        red, intersection, unknown, dynamic = data["explanations"]
+        assert dynamic["found"] and dynamic["type_id"] == "hazard:dynamic_spatial_pattern"
         assert red["found"] and red["sources"] and "적색" in red["description"]
         assert "휘도 플래시" in intersection["description"]
         assert unknown["found"] is False and unknown["description"] == "등록된 설명이 없습니다."

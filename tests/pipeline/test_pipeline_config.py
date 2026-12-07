@@ -36,10 +36,11 @@ def test_default_config_loads_with_documented_values():
     config = load_config()
     assert config.pipeline_version == "gated-v1"
     assert set(config.detector_sources) == set(HAZARD_TYPES)
-    assert [name for name, source in config.detector_sources.items() if source == "cnn"] == ["정적 공간 패턴"]
+    # V2.5(docs/spec 02 §3, 08 §1): 8종 모두 규칙 엔진 판정, CNN 트리거는 꺼 둔다. CNN 설정 자체는 남긴다.
+    assert set(config.detector_sources.values()) == {"vendor"} and config.cnn_hazard_types() == []
     assert config.cnn.score_class == "정적 공간 패턴" and config.cnn.gradcam_layer == "layer1"
     assert config.cnn.class_names[0] == "안전" and len(config.cnn.class_names) == 8
-    assert config.uncertainty_gate.enabled == ["SCORE_MARGIN", "VLM_LOW_INFO"]
+    assert config.uncertainty_gate.enabled == ["VLM_LOW_INFO"]
     assert config.uncertainty_gate.SCORE_MARGIN.margin == 0.1
     assert config.subtitles.warning_max_chars == 30
     assert config.agent.enabled is False
@@ -107,12 +108,20 @@ def test_invalid_values_stop_at_startup(tmp_path, keys, value, where):
 
 
 def test_only_score_class_can_be_routed_to_cnn(tmp_path):
-    assert load_config().cnn_hazard_types() == ["정적 공간 패턴"]
+    assert load_config().cnn_hazard_types() == []
     with pytest.raises(ConfigError, match="휘도 플래시"):
         load_config(write_config(tmp_path, changed(("detector_sources", "휘도 플래시"), "cnn")))
-    vendor_only = load_config(write_config(tmp_path, changed(("detector_sources", "정적 공간 패턴"), "vendor"),
-                                           "vendor-only.yaml"))
-    assert vendor_only.cnn_hazard_types() == []
+    with pytest.raises(ConfigError, match="동적 공간 패턴"):
+        load_config(write_config(tmp_path, changed(("detector_sources", "동적 공간 패턴"), "cnn"), "dynamic.yaml"))
+    cnn_static = load_config(write_config(tmp_path, changed(("detector_sources", "정적 공간 패턴"), "cnn"),
+                                          "cnn-static.yaml"))
+    assert cnn_static.cnn_hazard_types() == ["정적 공간 패턴"]
+
+
+def test_eight_hazard_types_need_a_source(tmp_path):
+    assert len(HAZARD_TYPES) == 8 and HAZARD_TYPES[-1] == "동적 공간 패턴"
+    with pytest.raises(ConfigError, match="동적 공간 패턴"):
+        load_config(write_config(tmp_path, changed(("detector_sources", "동적 공간 패턴"), DELETE)))
 
 
 def test_duplicate_keys_are_rejected(tmp_path):

@@ -6,8 +6,9 @@ import unicodedata
 import pytest
 import yaml
 
+from cnn_profile import cnn_profile_data, load_cnn_config
 from lumi_pipeline import gate as gate_module
-from lumi_pipeline.config import DEFAULT_CONFIG_PATH, PipelineConfig, load_config
+from lumi_pipeline.config import PipelineConfig, load_config
 from lumi_pipeline.contracts import (
     REASON_CODES, DetectedSegment, GradcamRegion, KeyframeQuality, PatternMeasurement, SceneDescription,
     SegmentEvidence,
@@ -26,8 +27,11 @@ KEYFRAMES = [1100, 1500, 1900]
 
 
 def gate_config(tmp_path, enabled=None, **overrides):
-    """기본 pipeline.yaml을 고쳐 임시 파일로 읽는다(설정 해시도 실제 파일 기준으로 계산된다)."""
-    data = yaml.safe_load(DEFAULT_CONFIG_PATH.read_text(encoding="utf-8"))
+    """CNN 설정(cnn_profile)을 고쳐 임시 파일로 읽는다(설정 해시도 실제 파일 기준으로 계산된다).
+
+    CNN 트리거는 V2.5 기본 설정에서 꺼져 있으므로, 트리거 경계 검사는 CNN 설정을 바탕으로 한다.
+    """
+    data = cnn_profile_data()
     if enabled is not None:
         data["uncertainty_gate"]["enabled"] = list(enabled)
     for trigger, values in overrides.items():
@@ -82,13 +86,15 @@ def reasons(gate, segment, ev=GOOD):
 
 # --- 기본 설정 -------------------------------------------------------------------------------------------
 
-def test_default_gate_enables_only_first_triggers():
+def test_default_gate_enables_only_vlm_low_info():
+    # V2.5(docs/spec 08 §1): CNN 트리거는 꺼 둔다. 점수 경계에 걸린 CNN 구간이 들어와도 SCORE_MARGIN을 붙이지 않는다.
     config = load_config()
-    assert config.uncertainty_gate.enabled == ["SCORE_MARGIN", "VLM_LOW_INFO"]
+    assert config.uncertainty_gate.enabled == ["VLM_LOW_INFO"]
     gate = UncertaintyGate(config)
-    assert gate.enabled == ("SCORE_MARGIN", "VLM_LOW_INFO") and math.isnan(gate.ood_cutoff)
-    decision = gate.evaluate(cnn(0.9), GOOD)
+    assert gate.enabled == ("VLM_LOW_INFO",) and math.isnan(gate.ood_cutoff)
+    decision = gate.evaluate(cnn(0.55), GOOD)
     assert decision.uncertain is False and decision.reasons == [] and decision.config_hash == config.config_hash
+    assert UncertaintyGate(load_cnn_config()).evaluate(cnn(0.55), GOOD).reasons == ["SCORE_MARGIN"]
 
 
 def test_trigger_registry_covers_every_reason_code():
@@ -107,7 +113,7 @@ def test_trigger_registry_covers_every_reason_code():
     (0.95, 0.5, False),
 ])
 def test_score_margin_boundary(score, threshold, expected):
-    gate = UncertaintyGate(load_config())
+    gate = UncertaintyGate(load_cnn_config())
     assert (reasons(gate, cnn(score, threshold=threshold)) == ["SCORE_MARGIN"]) is expected
 
 
@@ -117,7 +123,7 @@ def test_score_margin_follows_config(tmp_path):
 
 
 def test_vendor_segments_are_not_score_margin_targets():
-    gate = UncertaintyGate(load_config())
+    gate = UncertaintyGate(load_cnn_config())
     for hazard in ("휘도 플래시", "정적 공간 패턴"):
         assert reasons(gate, vendor(hazard)) == []
 
@@ -288,7 +294,11 @@ def test_disabled_triggers_are_never_called(monkeypatch, tmp_path):
             return True
         monkeypatch.setitem(gate_module.TRIGGERS, code, recorder)
     segment, ev = worst_case()
-    assert UncertaintyGate(load_config()).evaluate(segment, ev).reasons == ["SCORE_MARGIN", "VLM_LOW_INFO"]
+    # V2.5 기본 설정: 모든 트리거가 걸릴 만한 구간이어도 CNN 트리거는 호출조차 하지 않는다.
+    assert UncertaintyGate(load_config()).evaluate(segment, ev).reasons == ["VLM_LOW_INFO"]
+    assert called == ["VLM_LOW_INFO"]
+    called.clear()
+    assert UncertaintyGate(load_cnn_config()).evaluate(segment, ev).reasons == ["SCORE_MARGIN", "VLM_LOW_INFO"]
     assert called == ["SCORE_MARGIN", "VLM_LOW_INFO"]
     called.clear()
     assert UncertaintyGate(gate_config(tmp_path, [])).evaluate(segment, ev).uncertain is False
@@ -303,10 +313,10 @@ def test_disabled_trigger_errors_cannot_surface(monkeypatch):
     def broken(gate, segment, ev):
         raise AssertionError("꺼진 트리거가 실행되었습니다.")
 
-    for code in ("TEMPORAL_FLIP", "EXPLANATION_MISMATCH", "OOD"):
+    for code in ("SCORE_MARGIN", "TEMPORAL_FLIP", "EXPLANATION_MISMATCH", "OOD"):
         monkeypatch.setitem(gate_module.TRIGGERS, code, broken)
     segment, ev = worst_case()
-    assert UncertaintyGate(load_config()).evaluate(segment, ev).reasons == ["SCORE_MARGIN", "VLM_LOW_INFO"]
+    assert UncertaintyGate(load_config()).evaluate(segment, ev).reasons == ["VLM_LOW_INFO"]
 
 
 def test_all_triggers_on_worst_case(tmp_path):

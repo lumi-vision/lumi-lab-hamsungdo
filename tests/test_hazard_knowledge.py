@@ -6,20 +6,19 @@ import pytest
 from pydantic import ValidationError
 
 from server.hazard_subtitles import knowledge
-from server.hazard_subtitles.contracts import DescribedHazard, SubtitleResult, build_cues
+from server.hazard_subtitles.contracts import HAZARD_LABELS, DescribedHazard, SubtitleResult, build_cues
 from server.hazard_subtitles.service import LocalSubtitleService
-from shared.config import Settings
+from shared.config import PROJECT_ROOT, Settings
 from shared.media_identity import identify_media
 from shared.schemas import MediaMetadata
 
 
-def test_all_seven_types_have_definition_and_pinned_sources():
+def test_all_eight_types_have_definition_and_pinned_sources():
     data = knowledge.explain_types()
-    assert data["scope"] == "type_meaning"
-    assert len(data["explanations"]) == 7
-    assert {item["risk_type"] for item in data["explanations"]} == {
-        "휘도 플래시", "교집합", "빠른 장면 전환", "적색 플래시", "휘도 연장", "적색 연장", "정적 공간 패턴",
-    }
+    assert data["scope"] == "type_meaning" and data["knowledge_version"] == "lumi-hazard-types-v2"
+    assert len(data["explanations"]) == 8
+    # 지식그래프 유형 = 계약의 8종(V2.5 M1). 다르면 설명을 못 찾는 유형이 생긴다.
+    assert [item["risk_type"] for item in data["explanations"]] == list(HAZARD_LABELS)
     for item in data["explanations"]:
         assert item["found"] and item["type_id"] and item["description"]
         assert item["scope"] == "type_meaning" and item["sources"]
@@ -27,6 +26,18 @@ def test_all_seven_types_have_definition_and_pinned_sources():
             assert source["revision"] in source["url"] and source["section"]
     intersection = knowledge.load_graph().lookup("교집합")
     assert "휘도 플래시" in intersection.description and "빠른 장면 전환" in intersection.description
+
+
+def test_dynamic_spatial_pattern_node_points_to_lumi_11_source():
+    dynamic = knowledge.load_graph().lookup("동적 공간 패턴")
+    assert dynamic.found and dynamic.type_id == "hazard:dynamic_spatial_pattern"
+    assert "움직이" in dynamic.description and "루미 1.1" in dynamic.description
+    (source,) = dynamic.sources
+    assert source.revision == "d7b1e8783e96f77acc97c384ec9035110a48a298"
+    assert source.url.endswith("/웹플레이어/colab/lumi11/vdcoreps/spatial_stft.py")
+    # 출처로 적은 파일은 이 저장소의 web_player/ 사본(같은 커밋)에도 있고, 그 안에 동적 판정 코드가 있다.
+    copy = PROJECT_ROOT / "web_player/colab/lumi11/vdcoreps/spatial_stft.py"
+    assert "is_dynamic = bool(has_dyn_area and is_moving)" in copy.read_text(encoding="utf-8")
 
 
 def test_unknown_empty_and_duplicate_types_are_explicit():

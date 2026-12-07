@@ -4,6 +4,7 @@ import os
 
 import pytest
 
+from cnn_profile import load_cnn_config
 from lumi_pipeline.config import load_config
 from lumi_pipeline.contracts import DetectedSegment
 from lumi_pipeline.detectors.base import Detector, DetectorError
@@ -14,7 +15,6 @@ from lumi_pipeline.detectors.merge import merge_detections, to_hazards
 from lumi_pipeline.detectors.vendor_adapter import VendorDetector, segments_from_vendor
 from server.hazard_subtitles.contracts import Hazard
 from server.hazard_subtitles.detector import REVISION
-from shared.config import PROJECT_ROOT
 
 MEDIA = "0123456789abcdef" * 4
 PREFIX = MEDIA[:12]
@@ -85,7 +85,7 @@ def test_summaries():
 
 
 def test_cnn_segments_use_target_class_probability_not_argmax():
-    config = load_config()
+    config = load_cnn_config()
     config = config.model_copy(update={"cnn": config.cnn.model_copy(update={"threshold": 0.4})})
     static = [0.1, 0.45, 0.45, 0.45, 0.9, 0.1]
     flash = [0.0, 0.50, 0.50, 0.50, 0.0, 0.0]       # 1~3번 프레임의 argmax는 휘도 플래시
@@ -103,17 +103,17 @@ def test_cnn_segments_use_target_class_probability_not_argmax():
 
 def test_merged_gap_frames_count_toward_segment_score():
     frames, _ = frames_of([0.9, 0.9, 0.2, 0.9, 0.9])
-    [segment] = segments_from_probabilities(MEDIA, frames, load_config())
+    [segment] = segments_from_probabilities(MEDIA, frames, load_cnn_config())
     assert segment.extra["frame_probs"]["values"] == [0.9, 0.9, 0.2, 0.9, 0.9]
     assert segment.score == pytest.approx(0.9) and (segment.start_ms, segment.end_ms) == (0, 1000)
 
 
-def test_no_cnn_segments_when_cnn_is_not_a_source(tmp_path):
-    text = (PROJECT_ROOT / "lumi_pipeline/config/pipeline.yaml").read_text(encoding="utf-8")
-    path = tmp_path / "vendor-only.yaml"
-    path.write_text(text.replace("정적 공간 패턴: cnn", "정적 공간 패턴: vendor"), encoding="utf-8")
+def test_no_cnn_segments_when_cnn_is_not_a_source():
+    # V2.5 기본 설정은 CNN을 판정 소스로 쓰지 않는다. 같은 확률이라도 CNN 설정에서만 구간이 생긴다.
     frames, _ = frames_of([0.9] * 5)
-    assert segments_from_probabilities(MEDIA, frames, load_config(path)) == []
+    assert load_config().cnn_hazard_types() == []
+    assert segments_from_probabilities(MEDIA, frames, load_config()) == []
+    assert len(segments_from_probabilities(MEDIA, frames, load_cnn_config())) == 1
 
 
 @pytest.mark.parametrize("change", [
@@ -136,7 +136,7 @@ def test_rejects_malformed_worker_output(change):
 def test_sample_fps_must_match_config():
     frames, _ = frames_of([0.9] * 6, fps=10.0)
     with pytest.raises(DetectorError, match="샘플링"):
-        segments_from_probabilities(MEDIA, frames, load_config())
+        segments_from_probabilities(MEDIA, frames, load_cnn_config())
 
 
 def test_weights_path_comes_from_environment(monkeypatch, tmp_path):
@@ -201,7 +201,7 @@ def cnn_static(start, end, index=1):
 
 
 def test_merge_selects_source_per_hazard_type_and_renumbers():
-    sources = load_config().detector_sources
+    sources = load_cnn_config().detector_sources
     vendor = segments_from_vendor(MEDIA, VENDOR_HAZARDS, VENDOR_INFO)
     merged = merge_detections({"cnn": [cnn_static(1000, 2000)], "vendor": vendor}, sources, MEDIA)
     assert [(s.start_ms, s.hazard_type, s.source) for s in merged] == [
@@ -211,15 +211,27 @@ def test_merge_selects_source_per_hazard_type_and_renumbers():
     assert all(not (s.source == "vendor" and s.hazard_type == "정적 공간 패턴") for s in merged)
 
 
-def test_merge_requires_every_configured_source():
+def test_default_sources_take_every_type_from_vendor():
+    # V2.5: 8종 모두 규칙 엔진 판정. 정적 공간 패턴도 vendor 구간을 쓰고, cnn 결과는 필요 없다.
     sources = load_config().detector_sources
+    assert set(sources.values()) == {"vendor"} and "동적 공간 패턴" in sources
+    vendor = segments_from_vendor(MEDIA, VENDOR_HAZARDS, VENDOR_INFO)
+    merged = merge_detections({"vendor": vendor}, sources, MEDIA)
+    assert [(s.start_ms, s.hazard_type, s.source) for s in merged] == [
+        (300, "정적 공간 패턴", "vendor"), (1000, "휘도 플래시", "vendor"), (1000, "교집합", "vendor")]
+    # cnn 결과가 섞여 들어와도 판정 소스가 아니므로 쓰지 않는다.
+    assert merge_detections({"vendor": vendor, "cnn": [cnn_static(1000, 2000)]}, sources, MEDIA) == merged
+
+
+def test_merge_requires_every_configured_source():
+    sources = load_cnn_config().detector_sources
     with pytest.raises(ValueError, match="cnn"):
         merge_detections({"vendor": []}, sources, MEDIA)
     assert merge_detections({"vendor": [], "cnn": []}, sources, MEDIA) == []
 
 
 def test_merge_rejects_mislabelled_or_foreign_segments():
-    sources = load_config().detector_sources
+    sources = load_cnn_config().detector_sources
     with pytest.raises(ValueError, match="섞여"):
         merge_detections({"cnn": [], "vendor": [cnn_static(0, 1000)]}, sources, MEDIA)
     foreign = cnn_static(0, 1000).model_copy(update={"segment_id": "ffffffffffff-s001"})
@@ -228,7 +240,7 @@ def test_merge_rejects_mislabelled_or_foreign_segments():
 
 
 def test_to_hazards_groups_identical_intervals_only():
-    sources = load_config().detector_sources
+    sources = load_cnn_config().detector_sources
     vendor = segments_from_vendor(MEDIA, VENDOR_HAZARDS, VENDOR_INFO)
     merged = merge_detections({"cnn": [cnn_static(1000, 2000), cnn_static(1500, 3000, 2)], "vendor": vendor},
                               sources, MEDIA)
@@ -242,7 +254,7 @@ def test_to_hazards_groups_identical_intervals_only():
 
 async def test_worker_with_random_init_model(monkeypatch, synthetic_video, random_checkpoint):
     monkeypatch.setenv("LUMI_CNN_WEIGHTS", str(random_checkpoint))
-    config = load_config()
+    config = load_cnn_config()
     detector = CnnDetector(config)
     async with asyncio.timeout(300):
         frames = await detector.infer(synthetic_video)
@@ -265,7 +277,7 @@ async def test_worker_reports_checkpoint_mismatch(monkeypatch, synthetic_video, 
 
 @pytest.mark.skipif(not os.getenv("LUMI_CNN_WEIGHTS"), reason="실제 가중치 테스트는 LUMI_CNN_WEIGHTS가 있을 때만 실행")
 async def test_worker_with_real_weights(detector_env, synthetic_video):
-    config = load_config()
+    config = load_cnn_config()
     detector = CnnDetector(config)
     async with asyncio.timeout(300):
         frames = await detector.infer(synthetic_video)

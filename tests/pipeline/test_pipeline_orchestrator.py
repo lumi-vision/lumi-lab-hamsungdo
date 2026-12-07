@@ -9,6 +9,7 @@ import os
 
 import pytest
 
+from cnn_profile import load_cnn_config
 from lumi_pipeline import orchestrator as orchestrator_module
 from lumi_pipeline.config import load_config
 from lumi_pipeline.contracts import (
@@ -23,7 +24,9 @@ from server.hazard_subtitles.contracts import build_cues
 from server.hazard_subtitles.detector import REVISION, DetectorError
 from shared.config import Settings
 
-CONFIG = load_config()
+# 이 파일의 흐름 테스트는 CNN 정적 패턴 구간(점수·Grad-CAM)까지 다루므로 CNN 설정을 쓴다.
+# V2.5 기본 설정(CNN 꺼짐)은 test_default_config_never_runs_cnn에서 따로 확인한다.
+CONFIG = load_cnn_config()
 
 
 class FakeDetector:
@@ -44,9 +47,9 @@ class FakeDetector:
         return [segment(media_id, **spec) for spec in self.segments]
 
 
-def segment(media_id, *, hazard, start, end, index=1):
+def segment(media_id, *, hazard, start, end, index=1, source=None):
     common = dict(segment_id=f"{media_id[:12]}-s{index:03d}", start_ms=start, end_ms=end, hazard_type=hazard)
-    if hazard == "정적 공간 패턴":
+    if (source or ("cnn" if hazard == "정적 공간 패턴" else "vendor")) == "cnn":
         return DetectedSegment(**common, source="cnn", model={"name": "resnet18_trunc6", "version": "fake00000001"},
                                score=0.55, score_max=0.9, threshold=0.5,
                                model_extra={"frame_probs": {"fps": 5.0, "start_ms": start, "values": [0.6, 0.9]}})
@@ -93,6 +96,49 @@ async def finish(pipeline, job_id):
     async with asyncio.timeout(120):
         await pipeline.tasks[job_id]
     return pipeline.status(job_id)
+
+
+# --- V2.5 기본 설정: 규칙 엔진만 판정 ----------------------------------------------------------------------------
+
+class ForbiddenCnn:
+    """기본 설정에서 CNN 워커가 실행되면 바로 실패한다."""
+
+    source = "cnn"
+
+    async def detect(self, video_path, media_id):
+        raise AssertionError("V2.5 기본 설정에서 CNN 탐지기가 실행되었습니다.")
+
+    async def gradcam(self, video_path, keyframes_ms):
+        raise AssertionError("V2.5 기본 설정에서 Grad-CAM이 실행되었습니다.")
+
+    def model_info(self):
+        raise AssertionError("V2.5 기본 설정에서 CNN 가중치를 읽었습니다.")
+
+
+async def test_default_config_never_runs_cnn(tmp_path, pipeline_video, calls):
+    # V2.5: 정적 공간 패턴도 규칙 엔진(vendor) 구간이고, 동적 공간 패턴도 계약에 들어간다.
+    vendor = FakeDetector("vendor", [{**STATIC, "source": "vendor"}, {**FLASH, "index": 2},
+                                     {"hazard": "동적 공간 패턴", "start": 2600, "end": 2900, "index": 3}])
+    pipeline = make(tmp_path, pipeline_video, config=load_config(),
+                    detectors={"cnn": ForbiddenCnn(), "vendor": vendor})
+    try:
+        assert "cnn=" not in pipeline.model_version()
+        assert pipeline.capabilities()["detector_sources"] == {name: "vendor" for name in CONFIG.detector_sources}
+        assert pipeline.capabilities()["gate_triggers"] == ["VLM_LOW_INFO"]
+        started = await pipeline.start(str(pipeline_video))
+        status = await finish(pipeline, started["job_id"])
+        assert status["status"] == "completed", status
+        result = PipelineResult.model_validate(pipeline.result(started["job_id"]))
+        assert [(r.segment.hazard_type, r.segment.source) for r in result.segments] == [
+            ("정적 공간 패턴", "vendor"), ("휘도 플래시", "vendor"), ("동적 공간 패턴", "vendor")]
+        # Grad-CAM은 CNN 구간에만 하므로 한 번도 부르지 않는다. 측정은 정적 공간 패턴에만 한다.
+        assert [call[0] for call in calls] == ["measure_pattern"]
+        assert all(r.evidence.gradcam is None and r.gate.reasons == [] for r in result.segments)
+        dynamic = result.segments[2]
+        assert dynamic.subtitle.reason_line == REASON_TEMPLATES["동적 공간 패턴"]
+        assert ["동적 공간 패턴"] in [event.risk_types for event in result.warning.events]
+    finally:
+        await pipeline.close()
 
 
 # --- 고정 순서 실행 ------------------------------------------------------------------------------------------

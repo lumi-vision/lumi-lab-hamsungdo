@@ -4,7 +4,8 @@
 - 상위 계층(게이트·자막·에이전트)은 공통 필드만 읽고, 모델 전용 정보는 JSON의 ``model_extra``에 둔다.
   pydantic의 ``BaseModel.model_extra`` 속성과 이름이 겹치므로 파이썬 속성 이름은 ``extra``다.
 - 수집하지 못한 근거는 null로 둔다. 빈 문자열·빈 목록으로 채우지 않는다.
-- 기존 ``server.hazard_subtitles.contracts``는 수정하지 않고 포함(``SubtitleResult``)·변환(``Hazard``)만 한다.
+- 기존 ``server.hazard_subtitles.contracts``는 포함(``SubtitleResult``)·변환(``Hazard``)만 한다.
+  위험 유형 8종은 그쪽 ``HAZARD_LABELS``와 같아야 한다(V2.5 M1, 테스트로 확인).
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ from server.hazard_subtitles.contracts import Contract, Hazard, SubtitleResult
 
 HazardType = Literal[
     "휘도 플래시", "교집합", "빠른 장면 전환", "적색 플래시",
-    "휘도 연장", "적색 연장", "정적 공간 패턴",
+    "휘도 연장", "적색 연장", "정적 공간 패턴", "동적 공간 패턴",
 ]
 HAZARD_TYPES: tuple[str, ...] = get_args(HazardType)
 

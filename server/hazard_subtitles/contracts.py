@@ -15,21 +15,25 @@ class Contract(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+# LUMI 위험 유형 8종(V2.5 docs/spec 02 §3). 루미 1.0은 앞 7종만, 루미 1.1은 동적 공간 패턴까지 8종을 검사한다.
+# 순서는 웹플레이어 web_player/server/contracts.py HazardType과 같다.
+HAZARD_LABELS: tuple[str, ...] = (
+    "휘도 플래시", "교집합", "빠른 장면 전환", "적색 플래시",
+    "휘도 연장", "적색 연장", "정적 공간 패턴", "동적 공간 패턴",
+)
+
+
 class Hazard(Contract):
     start_ms: int = Field(ge=0, strict=True)
     end_ms: int = Field(gt=0, strict=True)
-    risk_types: list[str] = Field(min_length=1, max_length=7)
+    risk_types: list[str] = Field(min_length=1, max_length=len(HAZARD_LABELS))
 
     @model_validator(mode="after")
     def validate_hazard(self) -> Hazard:
         if self.end_ms <= self.start_ms:
             raise ValueError("end_ms must be greater than start_ms")
-        allowed = {
-            "휘도 플래시", "교집합", "빠른 장면 전환", "적색 플래시",
-            "휘도 연장", "적색 연장", "정적 공간 패턴",
-        }
-        if any(label not in allowed for label in self.risk_types):
-            raise ValueError("risk_types must use LUMI's seven hazard labels")
+        if any(label not in HAZARD_LABELS for label in self.risk_types):
+            raise ValueError("risk_types must use LUMI's eight hazard labels")
         self.risk_types = sorted(set(self.risk_types))
         return self
 
