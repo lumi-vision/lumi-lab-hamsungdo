@@ -8,9 +8,11 @@ from pathlib import Path
 import signal
 import subprocess
 
-from server.contracts import B2_ID, B2_VERSIONS, PIPELINE_FIELDS, Prediction
+from server.contracts import B2_ID, LUMI12_ID, PIPELINE_FIELDS, Prediction, RUNNER_VERSIONS
 
-RUNNER = Path(__file__).resolve().parents[1] / "colab" / "b2_video.py"
+ROOT = Path(__file__).resolve().parents[1]
+RUNNER = ROOT / "colab" / "b2_video.py"
+LUMI12_LOCAL_DEPS = ROOT / ".venv" / "lumi12-deps"
 logger = logging.getLogger(__name__)
 
 
@@ -63,9 +65,12 @@ async def run_prediction(python, source, destination, model_id, *, analysis_mode
     env["LUMI_ANALYSIS_PROGRESS"] = "1" if on_progress is not None else "0"
     if deps := env.get("LUMI_B2_DEPS"):
         env["PYTHONPATH"] = deps + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    if model_id == LUMI12_ID and LUMI12_LOCAL_DEPS.is_dir():
+        paths = [env.get("PYTHONPATH"), str(LUMI12_LOCAL_DEPS)]
+        env["PYTHONPATH"] = os.pathsep.join(path for path in paths if path)
     if bin_dir := env.get("LUMI_B2_FFMPEG_DIR"):
         env["PATH"] = bin_dir + os.pathsep + env.get("PATH", "")
-    arguments = [python, str(RUNNER), str(source), str(destination), B2_VERSIONS[model_id], analysis_mode]
+    arguments = [python, str(RUNNER), str(source), str(destination), RUNNER_VERSIONS[model_id], analysis_mode]
     if hazard_types is not None:
         arguments.append(json.dumps(hazard_types))
     process = await asyncio.create_subprocess_exec(
@@ -115,7 +120,11 @@ async def infer(source, destination, model_id=B2_ID, *, analysis_mode="verify", 
     segments = [segment.model_dump(exclude=set(PIPELINE_FIELDS)) for segment in result.danger_segments or []]
     data = {"kind": result.kind, "danger_segments": segments,
             "verified_strengths": strengths}
+    if result.risk_curve is not None:
+        data["risk_curve"] = result.risk_curve
     if result.kind == "video":
+        if result.processed_risk_curve is not None:
+            data["processed_risk_curve"] = result.processed_risk_curve
         data["filename"] = destination.name
         data["processed_danger_segments"] = []
     return data

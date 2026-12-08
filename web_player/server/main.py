@@ -7,6 +7,7 @@ import mimetypes
 import os
 import secrets
 import shutil
+import sqlite3
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -17,12 +18,12 @@ from time import monotonic
 from urllib.parse import urlparse
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from server import b2_runtime, integrations, skip_captions
-from server.contracts import B2_HAZARD_TYPES, B2_MODELS, HAZARD_TYPES, JobRequest, ROI_ID, ROI_MODEL
+from server.contracts import HAZARD_TYPES, JobRequest, LUMI12_ID, ROI_ID, ROI_MODEL, RUNNER_HAZARD_TYPES, RUNNER_MODELS
 from server.db import Store, now
 from server import hazard_chat, hazard_display
 from server.hazard_chat import HazardQuestion
@@ -67,7 +68,7 @@ def create_app(data_dir=None):
         analysis_mode = job.get("analysis_mode", "verify")
         hazard_types = job.get("hazard_types")
         is_analysis = job["kind"] == "analysis"
-        lumi = B2_MODELS.get(job.get("model_id")) if is_analysis else None
+        lumi = RUNNER_MODELS.get(job.get("model_id")) if is_analysis else None
         local_lumi = bool(lumi and b2_runtime.local_python())
         stage = "모델 분석 중" if is_analysis else "자막 생성 중"
         if lumi:
@@ -80,7 +81,8 @@ def create_app(data_dir=None):
 
         def correction(status, result=None):
             """`correction` (spec 02 §5) follows a LUMI job from here on; other models have none."""
-            return {"correction": correction_record(job["model_id"], analysis_mode, status, result)} if lumi else {}
+            record = correction_record(job["model_id"], analysis_mode, status, result) if lumi else None
+            return {"correction": record} if record else {}
 
         store.patch("jobs", job_id, status="running", progress=progress, stage=stage,
                     started_at=started_at, updated_at=started_at, estimated_finish_at=None, **correction("running"))
@@ -136,9 +138,11 @@ def create_app(data_dir=None):
             stage = "완료"
             if analysis_mode == "detect":
                 stage = f'원본 검사 완료 · 위험 구간 {len(result.get("danger_segments", []))}개'
-            elif job.get("model_id") in B2_MODELS:
+            elif lumi and lumi["format"] == "reference":
+                stage = "보정본 재검사 통과" if result["kind"] == "video" else "보정본에 점멸 남음"
+            elif job.get("model_id") in RUNNER_MODELS:
                 choices = result.get("verified_strengths", [])
-                stage = f'완료 · 미검출 후보 {len(choices)}개' if choices else "완료 · 미검출 후보 없음"
+                stage = f'재검사 통과 · 보정본 {len(choices)}개' if choices else "검사 완료 · 재검사를 통과한 보정본 없음"
             if hazard_types:
                 stage += f" · 선택 {len(hazard_types)}유형"
             # No await between these two: a pipeline that finished first is attached exactly once.
@@ -198,10 +202,17 @@ def create_app(data_dir=None):
         await pipelines.close()
         task.cancel()
         await asyncio.gather(task, *active.values(), return_exceptions=True)
-        store.close()
 
     app = FastAPI(title="LUMI", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.store = store
+
+    @app.exception_handler(sqlite3.OperationalError)
+    async def database_error(request: Request, exc: sqlite3.OperationalError):
+        logger.error("Database operation failed", exc_info=exc)
+        code = getattr(exc, "sqlite_errorcode", 0) & 255
+        if code in (sqlite3.SQLITE_IOERR, sqlite3.SQLITE_CANTOPEN):
+            return JSONResponse({"detail": "영상 저장소에 접근할 수 없습니다. 드라이브 연결을 확인한 뒤 다시 시도해 주세요."}, status_code=503)
+        return JSONResponse({"detail": "영상 데이터베이스 요청을 처리하지 못했습니다."}, status_code=500)
 
     @app.middleware("http")
     async def protect(request: Request, call_next):
@@ -230,6 +241,8 @@ def create_app(data_dir=None):
         response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self'; font-src 'self'; frame-ancestors 'none'"
         if path.startswith(("/api/", "/worker-media/")):
             response.headers["Cache-Control"] = "no-store"
+        elif path == "/" or (path.startswith("/assets/") and path.endswith((".js", ".css"))):
+            response.headers["Cache-Control"] = "no-cache"
         return response
 
     def public_job(job):
@@ -244,8 +257,8 @@ def create_app(data_dir=None):
         return item
 
     def analysis_model(model_id):
-        if model_id in B2_MODELS:
-            return B2_MODELS[model_id]
+        if model_id in RUNNER_MODELS:
+            return RUNNER_MODELS[model_id]
         return ROI_MODEL if model_id == ROI_ID else get_item("models", model_id)
 
     def asset_path(collection, item):
@@ -281,7 +294,7 @@ def create_app(data_dir=None):
     @app.get("/api/config")
     async def config():
         # explanation_notice (V2.5 M7): what the explanation pipeline sends to an outside AI service, or None.
-        return {"explanation_notice": await pipelines.explanation_notice(), "inference_configured": bool(os.getenv("COLAB_API_URL") or b2_runtime.local_python()), "subtitles_configured": bool(os.getenv("SUBTITLE_HANDLER") or os.getenv("SUBTITLE_MCP_URL")), "subtitle_language": "und" if os.getenv("SUBTITLE_HANDLER") == "subtitle_mcp.lecture_stt:transcribe" and not os.getenv("SUBTITLE_MCP_URL") else "ko", "hazard_chat_configured": pipelines.enabled, "lumi_analysis_modes": True, "lumi_hazard_types": B2_HAZARD_TYPES, "hazard_types": HAZARD_TYPES, "hazard_display": hazard_display.tables(),"video_limit_mb": int(os.getenv("LUMI_VIDEO_LIMIT_MB", "300")), "model_limit_mb": int(os.getenv("LUMI_MODEL_LIMIT_MB", "1024"))}
+        return {"explanation_notice": await pipelines.explanation_notice(), "inference_configured": bool(os.getenv("COLAB_API_URL") or b2_runtime.local_python()), "subtitles_configured": bool(os.getenv("SUBTITLE_HANDLER") or os.getenv("SUBTITLE_MCP_URL")), "subtitle_language": "und" if os.getenv("SUBTITLE_HANDLER") == "subtitle_mcp.lecture_stt:transcribe" and not os.getenv("SUBTITLE_MCP_URL") else "ko", "hazard_chat_configured": pipelines.enabled, "lumi_analysis_modes": True, "lumi_hazard_types": RUNNER_HAZARD_TYPES, "hazard_types": HAZARD_TYPES, "hazard_display": hazard_display.tables(), "video_limit_mb": int(os.getenv("LUMI_VIDEO_LIMIT_MB", "300"))}
 
     chat_slots = asyncio.Semaphore(2)
 
@@ -298,7 +311,7 @@ def create_app(data_dir=None):
                         and job["model_id"] == body.model_id and job["kind"] == "analysis"
                         and job["status"] == "completed" and isinstance(job.get("result"), dict)
                         and (body.analysis_job_id is None or job["id"] == body.analysis_job_id)), None)
-        if job is not None and job["model_id"] not in B2_MODELS:
+        if job is not None and job["model_id"] not in RUNNER_MODELS:
             job = None  # experimental models are not LUMI verdicts (V05): type questions only
         plan = hazard_chat.plan_question(body, job)
         try:
@@ -324,18 +337,22 @@ def create_app(data_dir=None):
         item = get_item("videos", video_id)
         return FileResponse(asset_path("videos", item), media_type=mimetypes.guess_type(item["name"])[0] or "video/mp4")
 
-    @app.delete("/api/videos/{video_id}")
-    async def delete_video(video_id: str):
-        item = store.get("videos", video_id)
-        if item is None:
-            return {"deleted": True}
-        jobs = [job for job in store.all("jobs") if job["video_id"] == video_id]
+    async def remove_saved_videos(video_ids):
+        selected = set(video_ids)
+        items = [item for item in store.all("videos") if item["id"] in selected]
+        if not items:
+            return 0
+        jobs = [job for job in store.all("jobs") if job["video_id"] in selected]
+        await remove_saved_files(items, jobs)
+        return len(items)
+
+    async def remove_saved_files(items, jobs):
         if any(job["status"] in ("queued", "running") or job["id"] in active for job in jobs):
             raise HTTPException(409, "진행 중인 분석이나 자막 생성이 끝난 뒤 삭제해 주세요.")
-        for job in jobs:  # an explanation still being prepared must not write into the removed folder
+        for job in jobs:  # an explanation still being prepared must not write into the removed folder (M3)
             await pipelines.stop(job["id"])
-
-        paths = [asset_path("videos", item), *(data / "results" / job["id"] for job in jobs)]
+        paths = [asset_path("videos", item) for item in items]
+        paths.extend(data / "results" / job["id"] for job in jobs)
         if any(path.parent not in (data / "videos", data / "results")
                or not path.resolve().is_relative_to(data) for path in paths):
             raise RuntimeError("삭제할 파일의 저장 경로가 올바르지 않습니다.")
@@ -348,7 +365,7 @@ def create_app(data_dir=None):
                     staged = staging / str(index)
                     original.rename(staged)
                     moved.append((original, staged))
-            store.remove_video(video_id, [job["id"] for job in jobs])
+            store.remove_saved_items([item["id"] for item in items], [job["id"] for job in jobs])
         except Exception as error:
             for original, staged in reversed(moved):
                 staged.rename(original)
@@ -359,8 +376,16 @@ def create_app(data_dir=None):
         try:
             shutil.rmtree(staging)
         except OSError:
-            logger.warning("Could not clean up staged files for deleted video %s", video_id)
+            logger.warning("Could not clean up staged files in %s", staging)
+
+    @app.delete("/api/videos/{video_id}")
+    async def delete_video(video_id: str):
+        await remove_saved_videos([video_id])
         return {"deleted": True}
+
+    @app.post("/api/videos/bulk-delete")
+    async def delete_library_videos(video_ids: list[str]):
+        return {"removed": await remove_saved_videos(video_ids)}
 
     @app.get("/api/models")
     async def models():
@@ -371,19 +396,8 @@ def create_app(data_dir=None):
             item["runnable"] = configured and (item["format"] == "onnx" or custom)
         if configured:
             items.append({**ROI_MODEL, "runnable": True})
-        builtins = [{**entry, "runnable": b2_runtime.available()} for entry in B2_MODELS.values()]
+        builtins = [{**entry, "runnable": b2_runtime.available()} for entry in RUNNER_MODELS.values()]
         return [*builtins, *items]
-
-    @app.post("/api/models", status_code=201)
-    async def upload_model(file: UploadFile = File(...), name: str = Form(""), input_range: str = Form("0_1")):
-        if input_range not in {"0_1", "minus1_1"}:
-            raise HTTPException(422, "입력 범위가 올바르지 않습니다.")
-        item = await save_upload("models", file, int(os.getenv("LUMI_MODEL_LIMIT_MB", "1024")) * 1024 * 1024, {".onnx", ".pt", ".pth", ".keras", ".h5"})
-        item["filename"] = item["name"]
-        item["name"] = name.strip()[:80] or Path(item["name"]).stem
-        item["format"] = item["extension"][1:]
-        item["input_range"] = input_range
-        return store.put("models", item)
 
     @app.get("/worker-media/{collection}/{item_id}")
     async def worker_media(collection: str, item_id: str, expires: int, sig: str):
@@ -408,27 +422,44 @@ def create_app(data_dir=None):
         (out / "subtitles.vtt").write_text(vtt, encoding="utf-8", newline="\n")
         return public_job(store.put("jobs", {"id": job_id, "video_id": video_id, "model_id": None, "kind": "subtitles", "status": "completed", "stage": "완료", "created_at": now(), "result": {"kind": "subtitles", "url": f"/api/results/{job_id}/subtitles.vtt"}}))
 
+    @app.post("/api/videos/{video_id}/history/clear")
+    async def clear_job_history(video_id: str, job_ids: list[str]):
+        get_item("videos", video_id)
+        selected = set(job_ids)
+        jobs = [job for job in store.all("jobs")
+                if job["id"] in selected and job.get("video_id") == video_id
+                and job["status"] in ("completed", "failed", "cancelled")]
+        if jobs:
+            await remove_saved_files([], jobs)
+        return {"removed": len(jobs)}
+
     @app.get("/api/jobs")
     async def jobs(video_id: str | None = None):
-        return [public_job(job) for job in store.all("jobs") if video_id is None or job["video_id"] == video_id]
+        rows = [job for job in store.all("jobs") if video_id is None or job["video_id"] == video_id]
+        for job in rows:
+            if job.get("model_id") == LUMI12_ID:
+                for field in ("stage", "error"):
+                    if job.get(field):
+                        job[field] = job[field].replace("루미 2.0", RUNNER_MODELS[LUMI12_ID]["name"])
+        return [public_job(job) for job in rows]
 
     @app.post("/api/jobs", status_code=202)
     async def create_job(body: JobRequest):
         get_item("videos", body.video_id)
         hazard_types = None
         if body.hazard_types is not None:
-            supported = B2_HAZARD_TYPES.get(body.model_id, ())
+            supported = RUNNER_HAZARD_TYPES.get(body.model_id, ())
             if body.kind != "analysis" or not set(body.hazard_types).issubset(supported):
                 raise HTTPException(422, "선택한 위험 유형을 검사할 수 있는 루미 모델을 선택해 주세요.")
             unique = [label for label in supported if label in body.hazard_types]
             hazard_types = unique if len(unique) < len(supported) else None
-        if body.analysis_mode == "detect" and (body.kind != "analysis" or body.model_id not in B2_MODELS):
-            raise HTTPException(422, "원본만 검사는 루미 1.0 또는 1.1 모델에서 선택할 수 있어요.")
+        if body.analysis_mode == "detect" and (body.kind != "analysis" or body.model_id not in RUNNER_MODELS):
+            raise HTTPException(422, "원본만 검사는 내장 루미 판별기에서 선택할 수 있어요.")
         if body.kind == "analysis":
             if not body.model_id:
                 raise HTTPException(422, "모델을 선택해 주세요.")
             model = analysis_model(body.model_id)
-            if model["id"] in B2_MODELS:
+            if model["id"] in RUNNER_MODELS:
                 if not b2_runtime.available():
                     raise HTTPException(503, "B2 실행 환경이 아직 연결되지 않았습니다.")
             else:

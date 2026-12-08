@@ -1,4 +1,5 @@
 import asyncio
+import re
 import time
 from urllib.parse import urlsplit
 
@@ -25,9 +26,11 @@ def video(client, name="clip.mp4"):
 
 
 def model(client, name="first.onnx"):
-    response = client.post("/api/models", files={"file": (name, b"test-weights")}, data={"name": name})
-    assert response.status_code == 201
-    return response.json()
+    # Simulate an existing model provisioned on the server.
+    return client.app.state.store.put("models", {
+        "id": name.split(".")[0], "name": name, "filename": name, "extension": ".onnx",
+        "format": "onnx", "input_range": "0_1", "created_at": "2026-01-01T00:00:00Z",
+    })
 
 
 def wait_for(client, job_id, states=("completed", "failed")):
@@ -46,6 +49,30 @@ def test_upload_media_and_reject_bad_files(client):
     assert client.post("/api/videos", files={"file": ("payload.exe", b"x")}).status_code == 415
     assert client.post("/api/videos", files={"file": ("empty.mp4", b"")}).status_code == 400
     assert client.get("/api/videos/missing/media").status_code == 404
+
+
+def test_clear_history_deletes_only_selected_finished_results(client, tmp_path):
+    original, other = video(client), video(client, "other.mp4")
+
+    def add_caption(item):
+        response = client.post(f"/api/videos/{item['id']}/subtitles", files={
+            "file": ("clip.srt", b"1\n00:00:00,100 --> 00:00:01,000\nHello\n"),
+        })
+        assert response.status_code == 201
+        return response.json()
+
+    gone, kept, unrelated = add_caption(original), add_caption(original), add_caption(other)
+    client.app.state.store.put("jobs", {"id": "active-test", "video_id": original["id"], "status": "running"})
+    path = f"/api/videos/{original['id']}/history/clear"
+    ids = [gone["id"], unrelated["id"], "active-test"]
+    assert client.post(path, json=ids).json() == {"removed": 1}
+    assert client.post(path, json=ids).json() == {"removed": 0}
+    assert client.get(gone["result"]["url"]).status_code == 404
+    assert not (tmp_path / "results" / gone["id"]).exists()
+    assert gone["id"] not in {job["id"] for job in client.get("/api/jobs").json()}
+    assert client.get(original["url"]).status_code == 200
+    assert all(client.get(job["result"]["url"]).status_code == 200 for job in (kept, unrelated))
+    assert client.app.state.store.get("jobs", "active-test")["status"] == "running"
 
 
 def test_delete_video_removes_only_its_saved_files_and_jobs(client, tmp_path):
@@ -165,7 +192,31 @@ def test_lumi_candidate_preserves_aac_tail(tmp_path):
     assert audio_packets(target) == audio_packets(source)
 
 
-def test_lumi_original_only_runs_one_detection_pass(monkeypatch, tmp_path):
+def test_vfr_preserves_midstream_changes_and_last_duration(monkeypatch):
+    import json
+    from types import SimpleNamespace
+    from colab import b2_video
+
+    pts = [0, .033, .066, .071, .121, .18]
+    stream = {"avg_frame_rate": "30", "duration": ".201"}
+    frames = [{"best_effort_timestamp_time": t} for t in pts]
+    monkeypatch.setattr(b2_video.shutil, "which", lambda name: name)
+    monkeypatch.setattr(b2_video.subprocess, "run", lambda *a, **kw: SimpleNamespace(
+        returncode=0, stdout=json.dumps({"streams": [stream], "frames": frames})))
+    count, fps, bounds = b2_video.probe_timeline("vfr.mp4", allow_vfr=True)
+    assert count == len(pts) and bounds == [*pts, .201]
+    assert fps == pytest.approx(count / .201)
+    with pytest.raises(ValueError):
+        b2_video.probe("vfr.mp4")
+
+    # The candidate must match every timestamp even when count, duration and mean FPS match.
+    frames[2]["best_effort_timestamp_time"] += .004
+    with pytest.raises(ValueError, match="표시 시각"):
+        b2_video.recheck("output.mp4", None, {"frame_boundaries": bounds}, count, fps)
+
+
+@pytest.mark.parametrize("short_lead", [False, True])
+def test_lumi_original_only_runs_one_detection_pass(monkeypatch, tmp_path, short_lead):
     from pathlib import Path
     from types import SimpleNamespace
 
@@ -178,7 +229,7 @@ def test_lumi_original_only_runs_one_detection_pass(monkeypatch, tmp_path):
 
     def analyze(source, **options):
         calls.append((source, options))
-        return SimpleNamespace(total_frames=30, fps=30, intervals=[
+        return SimpleNamespace(total_frames=30, fps=30, frame_metrics_df={"timestamp_ms": [0, 100], "risk_calibrated": [0, 75]}, intervals=[
             SimpleNamespace(start_frame=3, end_frame=8, label="적색 플래시"),
         ])
 
@@ -186,16 +237,28 @@ def test_lumi_original_only_runs_one_detection_pass(monkeypatch, tmp_path):
         pytest.fail("Original-only mode reached the candidate renderer")
 
     monkeypatch.setattr(lumi11_masks, "load_engine", lambda device: (analyze, {}, ("적색 플래시", "휘도 플래시")))
-    monkeypatch.setattr(b2_video, "probe", lambda source: (30, 30))
+    boundaries = [0.0] + [.002 + i / 30 for i in range(30)] if short_lead else None
+
+    monkeypatch.setattr(b2_video, "source_timing", lambda source: SimpleNamespace(video_delay=0))
+
+    def probe(source, *, allow_vfr):
+        assert allow_vfr
+        return 30, 30, boundaries
+
+    monkeypatch.setattr(b2_video, "probe_timeline", probe)
     monkeypatch.setattr(b2_video, "render_candidate", reject_render)
     source = tmp_path / "input.mp4"
     destination = tmp_path / "processed.mp4"
     result = b2_video.process_b2(source, destination, "1.1", "detect", ["적색 플래시"])
-    assert calls == [(source, {"collect_physical_stats": False, "collect_masks": False,
-                                "hazard_types": ("적색 플래시",)})]
+    expected_options = {"collect_physical_stats": False, "collect_masks": False, "hazard_types": ("적색 플래시",)}
+    if short_lead:
+        expected_options["frame_boundaries"] = boundaries
+    assert calls == [(source, expected_options)]
     assert result == {
         "kind": "detection", "verified_strengths": [], "hazard_types": ["적색 플래시"],
-        "danger_segments": [{"start": 0.1, "end": 0.3, "risk": "적색 플래시"}],
+        "risk_curve": [(0., 0.), (.1, 75.)],
+        "danger_segments": [{"start": boundaries[3] if short_lead else 0.1,
+                             "end": boundaries[9] if short_lead else 0.3, "risk": "적색 플래시"}],
     }
     assert not destination.exists()
 
@@ -229,6 +292,7 @@ def test_lumi_original_only_job_reports_risk_segments(client, monkeypatch):
     # V02: the player names the types an engine never checks from the full list ("검사하지 않음").
     assert config["hazard_types"] == types["lumi-partial-1-1"]
     assert [name for name in config["hazard_types"] if name not in types["lumi-partial-b2"]] == ["동적 공간 패턴"]
+    assert types["lumi-grid-1-2"] == types["lumi-partial-1-1"]
     assert job["result"]["kind"] == "detection"
     assert "url" not in job["result"] and not job["result"]["verified_strengths"]
     assert client.post("/api/jobs", json={**body, "model_id": model(client)["id"]}).status_code == 422
@@ -294,7 +358,9 @@ def test_lumi11_keeps_time_for_residuals_when_masked_candidates_slow_down(monkey
     assert list(b2_video.dimming_schedule(True, "1.1", 1800)) == [0, 10, 20, 60, 90]
 
 
-@pytest.mark.parametrize(("model_index", "model_id"), [(0, "lumi-partial-b2"), (1, "lumi-partial-1-1")])
+@pytest.mark.parametrize(("model_index", "model_id"), [
+    (0, "lumi-partial-b2"), (1, "lumi-partial-1-1"), (2, "lumi-grid-1-2"),
+])
 def test_b2_exposes_only_verified_strength_files(client, monkeypatch, model_index, model_id):
     from server import b2_runtime
 
@@ -406,16 +472,21 @@ def test_unfinished_jobs_are_marked_interrupted(tmp_path, monkeypatch):
 def test_frontend_loads_without_embedded_fake_data(client):
     response = client.get("/")
     assert response.status_code == 200
-    assert "model-dialog" in response.text
-    for script in ("danger-skip.js", "engine-label.js", "job-progress.js", "chat-reply.js", "app.js"):
-        assert f'<script defer src="/assets/{script}"></script>' in response.text
+    assert 'id="model-dialog"' not in response.text
+    assert 'id="result-status"' not in response.text
+    assert client.post("/api/models").status_code == 405
+    for script in ("hazard-display.js", "danger-skip.js", "engine-label.js", "job-progress.js", "chat-reply.js", "app.js"):
+        assert re.search(rf'<script defer src="/assets/{re.escape(script)}(\?v=[0-9a-f]+)?"></script>', response.text)
         assert client.get(f"/assets/{script}").status_code == 200
     assert response.text.index("engine-label.js") < response.text.index("app.js")
     assert response.text.index("job-progress.js") < response.text.index("app.js")
     assert response.text.index("chat-reply.js") < response.text.index("app.js")
+    assert 'id="ai-notice"' in response.text
     assert client.get("/assets/styles.css").status_code == 200
     models = client.get("/api/models").json()
-    assert [(model["name"], model["runnable"]) for model in models] == [("루미 1.0", False), ("루미 1.1", False)]
+    assert [(model["name"], model["runnable"]) for model in models] == [
+        ("루미 1.0", False), ("루미 1.1", False), ("루미 1.2", False),
+    ]  # the upstream reference models (APPLE, D&C) are not part of this repository (SOURCE.md)
 
 
 def test_skip_scene_validates_saved_range_and_never_describes_frames(client):

@@ -8,7 +8,7 @@ unreachable explanation only shows as `failed`/`off` and never touches the LUMI 
 Nothing here is stored: `job_phases` is computed from the job record for every API response. The values are
 codes and numbers; the player turns them into text (`web/job-progress.js`).
 """
-from server.contracts import B2_MODELS
+from server.contracts import PIPELINE_MODELS
 from server.pipeline_adapter import ACTIVE
 
 JOB_STATES = ("queued", "running", "completed", "failed", "cancelled")
@@ -54,7 +54,7 @@ def playable(job):
 
 def job_phases(job, explanation_expected=False):
     """`phases` of a LUMI 1.0/1.1 analysis job, or None for subtitles and experimental models (V05)."""
-    if job.get("kind") != "analysis" or job.get("model_id") not in B2_MODELS:
+    if job.get("kind") != "analysis" or job.get("model_id") not in PIPELINE_MODELS:
         return None
     return {"playable": playable(job), "lumi": lumi_phase(job),
             "explanation": explanation_phase(job, explanation_expected)}

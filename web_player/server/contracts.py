@@ -7,20 +7,34 @@ B2_ID = "lumi-partial-b2"
 B2_MODEL = {"id": B2_ID, "name": "루미 1.0", "format": "b2", "input_range": "0_1", "builtin": True}
 LUMI11_ID = "lumi-partial-1-1"
 LUMI11_MODEL = {**B2_MODEL, "id": LUMI11_ID, "name": "루미 1.1"}
-B2_MODELS = {B2_ID: B2_MODEL, LUMI11_ID: LUMI11_MODEL}
-B2_VERSIONS = {B2_ID: "1.0", LUMI11_ID: "1.1"}
+# 저장된 작업과 기존 API 클라이언트가 사용하는 영구 식별자.
+LUMI12_ID = "lumi-grid-1-2"
+LUMI12_MODEL = {**B2_MODEL, "id": LUMI12_ID, "name": "루미 1.2"}
+B2_MODELS = {B2_ID: B2_MODEL, LUMI11_ID: LUMI11_MODEL, LUMI12_ID: LUMI12_MODEL}
+B2_VERSIONS = {B2_ID: "1.0", LUMI11_ID: "1.1", LUMI12_ID: "1.2"}
+# The upstream reference models (APPLE, D&C) are not part of this repository (SOURCE.md): their ids stay only so
+# saved jobs and the upstream code paths read the same, and no runner, chat or paper route accepts them.
+APPLE_ID = "reference-apple"
+DC_ID = "reference-dc"
+REFERENCE_MODELS = {}
+RUNNER_MODELS = {**B2_MODELS, **REFERENCE_MODELS}
+RUNNER_VERSIONS = dict(B2_VERSIONS)
+# V2.5: only LUMI 1.0/1.1 results are explained by the gated pipeline (M3/M4/M8). LUMI 1.2 runs and shows its
+# own result, and the player says its scenes are not explained yet.
+PIPELINE_MODELS = {B2_ID: B2_MODEL, LUMI11_ID: LUMI11_MODEL}
 HazardType = Literal[
     "휘도 플래시", "교집합", "빠른 장면 전환", "적색 플래시",
     "휘도 연장", "적색 연장", "정적 공간 패턴", "동적 공간 패턴",
 ]
 HAZARD_TYPES = get_args(HazardType)
-B2_HAZARD_TYPES = {B2_ID: HAZARD_TYPES[:-1], LUMI11_ID: HAZARD_TYPES}
+B2_HAZARD_TYPES = {B2_ID: HAZARD_TYPES[:-1], LUMI11_ID: HAZARD_TYPES, LUMI12_ID: HAZARD_TYPES}
+RUNNER_HAZARD_TYPES = dict(B2_HAZARD_TYPES)
 HazardSelection = Annotated[list[HazardType], Field(min_length=1, max_length=len(HAZARD_TYPES))]
-B2_ENGINE_NAMES = {model_id: f"lumi-{version}" for model_id, version in B2_VERSIONS.items()}  # pipeline names
+B2_ENGINE_NAMES = {model_id: f"lumi-{version}" for model_id, version in B2_VERSIONS.items()}  # engine names
 SEGMENT_ID_PATTERN = r"^[0-9a-f]{12}-s[0-9]{3,}$"  # pipeline segment ids: media id prefix + index
 PIPELINE_FIELDS = frozenset({"reason", "low_info", "segment_id"})  # never part of a LUMI engine result
 ROI_ID = "lumi-spectral-roi-1-2"
-ROI_MODEL = {"id": ROI_ID, "name": "루미 부분 감광 · ROI 1.2", "format": "roi", "input_range": "0_1", "builtin": True}
+ROI_MODEL = {"id": ROI_ID, "name": "루미 부분 감광 · ROI", "format": "roi", "input_range": "0_1", "builtin": True}
 
 
 class Region(BaseModel):
@@ -67,21 +81,28 @@ class SavedSubtitle(BaseModel):
     scene: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=SCENE_MAX_CHARS)]
     reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=REASON_MAX_CHARS)]
     low_info: StrictBool
+RiskCurve = Annotated[list[tuple[Annotated[float, Field(allow_inf_nan=False)],
+                                 Annotated[float, Field(ge=0, le=100)]]], Field(max_length=1024)]
 
 
 class VerifiedStrength(BaseModel):
+    risk_curve: RiskCurve | None = None
     reduction_percent: int = Field(ge=0, le=90)
     output_path: str
     corrections: list[Literal["red_chroma", "temporal", "pattern"]] = Field(default_factory=list, max_length=3)
 
     def metadata(self, filename: str):
         payload = {"reduction_percent": self.reduction_percent, "filename": filename}
+        if self.risk_curve is not None:
+            payload["risk_curve"] = self.risk_curve
         if self.corrections:
             payload["corrections"] = self.corrections
         return payload
 
 
 class Prediction(BaseModel):
+    processed_risk_curve: RiskCurve | None = None
+    risk_curve: RiskCurve | None = None
     kind: Literal["regions", "video", "detection"]
     regions: list[Region] = Field(default_factory=list, max_length=100000)
     output_path: str | None = None

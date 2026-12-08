@@ -21,7 +21,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, StringConstraints, ValidationError
 
-from server.contracts import B2_ENGINE_NAMES, B2_HAZARD_TYPES, B2_MODELS, HAZARD_TYPES, DangerSegment
+from server.contracts import B2_ENGINE_NAMES, B2_HAZARD_TYPES, B2_MODELS, HAZARD_TYPES, PIPELINE_MODELS, DangerSegment
 from server.hazard_display import display_types, grouped_types, user_text
 from server.pipeline_adapter import NoResponse, PipelineError, unreachable
 
@@ -108,6 +108,8 @@ def pipeline_job(job):
 
 
 def missing_explanation(job):
+    if job.get("model_id") not in PIPELINE_MODELS:  # LUMI 1.2: its result is shown, its scenes are not explained
+        return f"{engine_label(job.get('model_id'))}은(는) 장면 설명을 아직 지원하지 않아"
     status = job.get("pipeline_status")
     if status in ("waiting", "queued", "running"):
         return "장면 설명을 아직 준비하고 있어"
