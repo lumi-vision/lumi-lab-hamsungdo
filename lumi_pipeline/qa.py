@@ -322,7 +322,8 @@ async def answer_pipeline_video_question(pipeline: PipelineOrchestrator, service
     event = {"event_id": job_id, "start_ms": records[0].segment.start_ms,
              "end_ms": max(r.segment.end_ms for r in records), "risk_types": types}
     answer = await answer_scene_question(chat_backend(pipeline, service), question, previous_topic=previous_topic,
-                                         _event=event, _observations=video_summary_lines(records), _scope="video")
+                                         _event=event, _observations=video_summary_lines(records), _scope="video",
+                                         _segment_count=len(records))
     answer["unavailable"] = unavailable + list(answer.get("unavailable", []))
     answer["pipeline"] = pipeline_info
     return answer

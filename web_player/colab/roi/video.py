@@ -9,7 +9,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from colab.roi_core import ANALYSIS_WIDTH, CausalAnalyzer, correct_frame
+from .core import ANALYSIS_WIDTH, CausalAnalyzer, correct_frame
 
 
 def process_roi(source: Path, output_dir: Path):

@@ -15,8 +15,8 @@ from server.db import Store
 from server.main import create_app
 from server.pipeline_adapter import correction_record
 from tests.test_pipeline_adapter import (  # noqa: F401  (environment is a fixture)
-    LUMI10, LUMI11, PIPELINE_JOB, PIPELINE_JOBS, SEGMENTS, FakeMcp, connect, environment, job, measurement_record,
-    pipeline_record, segment_id, settled, upload, wait,
+    LUMI10, LUMI11, LUMI12, PIPELINE_JOB, PIPELINE_JOBS, SEGMENTS, FakeMcp, analyse, connect, environment, job,
+    lumi_run, measurement_record, pipeline_record, segment_id, settled, upload, wait,
 )
 
 ID1, ID2 = segment_id(1), segment_id(2)
@@ -192,21 +192,14 @@ def test_cancelled_and_detect_jobs(environment, tmp_path):
     assert done["correction"]["status"] == "not_requested"
 
 
-def test_experimental_models_have_no_correction_record(environment, tmp_path):
-    environment.setenv("COLAB_API_URL", "https://example.invalid")
-
-    async def remote(payload, output):
-        return {"kind": "detection", "verified_strengths": [], "danger_segments": SEGMENTS}
-
-    from server import integrations
-    environment.setattr(integrations, "infer", remote)
+def test_lumi12_has_no_correction_record(environment, tmp_path):
+    # Model upload is gone in the new player; LUMI 1.2 is the engine without a pipeline, so without a record.
+    lumi_run(environment, record=False)
     with TestClient(create_app(tmp_path)) as client:
-        video = upload(client)
-        model = client.post("/api/models", files={"file": ("m.onnx", b"weights")}, data={"name": "m"}).json()
-        job_id = client.post("/api/jobs", json={"kind": "analysis", "video_id": video["id"],
-                                                "model_id": model["id"]}).json()["id"]
+        _, job_id = analyse(client, LUMI12)
         done = wait(client, job_id, lambda item: item["status"] == "completed")
     assert "correction" not in done
+    assert correction_record(LUMI12, "verify", "completed", {"kind": "detection"}) is None
 
 
 def test_restart_fails_an_interrupted_correction(environment, tmp_path):
@@ -215,7 +208,6 @@ def test_restart_fails_an_interrupted_correction(environment, tmp_path):
     store.put("jobs", {"id": "interrupted", "video_id": "v", "kind": "analysis", "model_id": LUMI11,
                        "analysis_mode": "verify", "status": "running", "correction": running})
     store.put("jobs", {"id": "old", "video_id": "v", "kind": "analysis", "model_id": LUMI11, "status": "running"})
-    store.close()
     with TestClient(create_app(tmp_path)) as client:
         interrupted, old = job(client, "interrupted"), job(client, "old")
     assert (interrupted["status"], interrupted["correction"]["status"]) == ("failed", "failed")

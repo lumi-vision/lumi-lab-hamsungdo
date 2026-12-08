@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from server import hazard_chat, hazard_display
 from server.contracts import B2_HAZARD_TYPES, DangerSegment
 from server.main import create_app
-from tests.test_pipeline_adapter import LUMI10, LUMI11, environment  # noqa: F401  (fixture)
+from tests.test_pipeline_adapter import LUMI10, LUMI11, LUMI12, environment  # noqa: F401  (fixture)
 
 
 def test_the_table_is_the_roots_one_file():
@@ -37,7 +37,8 @@ def test_a_missing_table_keeps_engine_names(tmp_path, monkeypatch):
 def test_config_sends_the_table_per_engine(environment, tmp_path):
     with TestClient(create_app(tmp_path)) as client:
         config = client.get("/api/config").json()
-    assert set(config["hazard_display"]) == {LUMI10, LUMI11}
+    assert set(config["hazard_display"]) == {LUMI10, LUMI11, LUMI12}  # 1.2 shows the same names
+    assert config["hazard_display"][LUMI12]["동적 공간 패턴"]["display"] == ["공간 패턴"]
     assert config["hazard_display"][LUMI10]["교집합"]["display"] == ["휘도 플래시", "빠른 장면 전환"]
     # Analysis still runs on the engine's own types.
     assert "교집합" in config["lumi_hazard_types"][LUMI10]

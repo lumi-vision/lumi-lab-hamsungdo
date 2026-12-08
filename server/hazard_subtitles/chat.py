@@ -30,6 +30,43 @@ SAFETY_QUESTION = re.compile(r"안전(?:해|하|한|성)|괜찮|봐도|볼\s*수
                              r"위험이?\s*없|문제\s*없|무해|안심")
 SAFETY_NOTE = ("LUMI는 검사한 위험 유형의 기준에 맞는 구간만 표시해요. 위험이 검출되지 않았다고 해서 안전이 "
                "보장되지는 않으며, LUMI는 영상이 안전한지 판단하지 않아요.")
+# 생성 답변의 "검출 없음" 단정(2026-12-08 리허설). "검출 없음"은 실제 구간 기록이 0개일 때만 기록 그대로 말한다
+# (answer_pipeline_video_question, 생성 모델을 부르지 않음). 그 밖의 생성 답변이 말하면 쓰지 않고 근거로만 정리한다.
+_NONE = r"(?:이|가|은|는)?\s*(?:하나도\s*|전혀\s*|아무것도\s*)?없"
+ABSENCE = (r"(?:(?:검출|관측|탐지|감지|발견)되지\s*않"
+           rf"|(?:검출|관측|탐지|감지|발견)된\s*(?:것|게|위험|구간|유형|장면)?\s*{_NONE}"
+           rf"|위험\s*(?:요소|장면|구간|유형|한\s*(?:장면|구간|부분))?\s*{_NONE}"
+           r"|문제\s*(?:가|는)?\s*없|괜찮)")
+ABSENCE_CLAIM = re.compile(ABSENCE)
+# 단서 예외는 답이 쓰는 결과의 구간이 0개일 때(유형 설명 포함)만 둔다. 구간이 1개 이상이면 같은 문장에 단서가
+# 있어도 부재 표현 자체를 쓰지 않는다(2026-12-08). 0개일 때 통과하는 것: 같은 문장에 안전 보증이 아니라는 단서가
+# 있는 문장(예: "검출되지 않았다고 해서 안전이 보장되지는 않아요"), 조건·일반 문장("괜찮은지 판단하지 않아요").
+ABSENCE_CAVEAT = re.compile(r"보장되지(?:는|도)?\s*않|보장하지(?:는)?\s*않|보장(?:되는|하는)\s*(?:것은|건)\s*아니|"
+                            r"뜻(?:은|이)\s*아니|의미(?:하지\s*않|는\s*아니)|(?:다|라)고\s*해서|더라도|검사하지\s*않")
+GENERIC_ABSENCE = re.compile(ABSENCE + r"(?:았|었)?(?:다고|더라도|어도|다는\s*(?:뜻|의미|것(?:은|만으로))"
+                                       r"|은지|는지|은\s*것(?:은|이|만으로))")
+ABSENCE_REJECTED = "생성된 답변이 구간 기록으로 확인되지 않은 '검출 없음'을 말해 쓰지 않았습니다."
+NATIVE_COUNTS = {1: "한", 2: "두", 3: "세", 4: "네", 5: "다섯", 6: "여섯", 7: "일곱", 8: "여덟", 9: "아홉", 10: "열"}
+
+
+def absence_claim(text, segments=0):
+    """답이 이 영상에 위험이 없다고(검출되지 않았다고) 말하면 True. segments: 답이 쓰는 결과의 구간 수."""
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+", text or ""):
+        if not segments:
+            if ABSENCE_CAVEAT.search(sentence):
+                continue
+            sentence = GENERIC_ABSENCE.sub(" ", sentence)
+        if ABSENCE_CLAIM.search(sentence):
+            return True
+    return False
+
+
+def mentions_count(text, count):
+    """영상 전체 답이 실제 구간 수를 말하는지("8개", "8 구간", "여덟 개")."""
+    words = rf"(?<![\d.]){count}"
+    if count in NATIVE_COUNTS:   # "검출한 구간"의 "한"은 수가 아니다: 앞에 한글이 붙으면 세지 않는다
+        words += rf"|(?<![가-힣]){NATIVE_COUNTS[count]}"
+    return bool(re.search(rf"(?:{words})\s*(?:개|구간|곳|군데|건)", text or ""))
 
 
 def named_types(question):
@@ -133,9 +170,10 @@ async def answer_question(service, question, job_id=None, event_id=None, previou
 
 async def answer_scene_question(service, question, job_id=None, event_id=None, previous_topic=None,
                                 *, _context_only=False, _risk_type=None, _event=None, _observations=None,
-                                _scope="event", _types=None):
+                                _scope="event", _types=None, _segment_count=None):
     # _event·_observations: 게이트형 파이프라인 질의응답(lumi_pipeline/qa.py)이 구간과 관찰 문장을 직접 넘길 때 쓴다.
     # _scope: "event"(구간 하나) 또는 "video"(영상 전체 집계, _event는 검출된 유형을 모은 것).
+    # _segment_count: 영상 전체 답이 쓰는 결과의 실제 구간 수. 생성 답변에 이 수가 없으면 쓰지 않는다.
     # 응답의 generation_error: 답변 생성을 하지 않았거나 실패해 근거로만 정리한 이유(키 없음·한도·시간 초과 등).
     # unavailable: 근거가 없어 답에 쓰지 못한 항목 [{"item", "reason"}]. 지어내지 않는다(설계 원칙 6).
     question = unicodedata.normalize("NFC", question).strip()
@@ -285,6 +323,13 @@ async def answer_scene_question(service, question, job_id=None, event_id=None, p
                     service._consume_request()
                     decision = await generator.generate_chat(context)
                 reply, citations = decision
+                # 구간 기록이 있는 답(구간·영상 전체)은 구간이 1개 이상이라 부재 표현을 단서와 함께여도 쓰지 않는다.
+                # 유형 설명에는 이 영상의 기록이 없어 조건·일반 문장만 통과한다.
+                records = (_segment_count or 1) if event else 0
+                if absence_claim(reply, records):
+                    raise RagGenerationError(ABSENCE_REJECTED)
+                if _scope == "video" and _segment_count and not mentions_count(reply, _segment_count):
+                    raise RagGenerationError(f"생성된 답변에 실제 위험 구간 수({_segment_count}개)가 없어 쓰지 않았습니다.")
                 selected, text, mode = citations, reply, "generated"
                 if review and options:
                     agent_steps.append({"action": "answer"})

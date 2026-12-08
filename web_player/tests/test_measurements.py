@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 
 from colab import b2_video
-from server.contracts import B2_HAZARD_TYPES, B2_VERSIONS, HAZARD_TYPES
+from server.contracts import B2_HAZARD_TYPES, B2_VERSIONS, HAZARD_TYPES, PIPELINE_MODELS
 
 COLAB = Path(b2_video.__file__).resolve().parent
 ENGINE_IDS = {version: model_id for model_id, version in B2_VERSIONS.items()}
@@ -90,7 +90,9 @@ def install_engine(monkeypatch, version, result):
         return result
 
     monkeypatch.delenv("LUMI_B2_DEVICE", raising=False)
-    monkeypatch.setattr(b2_video, "probe", lambda source: (result.total_frames, result.fps))
+    # The 1.1 time axis (260f170) reads frame times and start offsets with ffprobe: constant frames, no offset here.
+    monkeypatch.setattr(b2_video, "probe_timeline", lambda source, **options: (result.total_frames, result.fps, None))
+    monkeypatch.setattr(b2_video, "source_timing", lambda source: b2_video.MediaTiming(0.0, 0.0, "aac"))
     if version == "1.1":
         monkeypatch.syspath_prepend(str(COLAB))
         from lumi11 import lumi11_masks
@@ -124,6 +126,8 @@ def test_original_check_saves_measurements_for_each_engine(monkeypatch, tmp_path
     # The analysis call and its result are unchanged; the measurements are one more file.
     assert not (tmp_path / "original-intervals.json").exists()
     assert [(call["collect_physical_stats"], call["collect_masks"]) for call in calls] == [(False, False)]
+    curve = payload.pop("risk_curve")  # the risk graph (260f170): one point per frame of risk_calibrated
+    assert curve == [(round(index / 30, 6), 0.0) for index in range(6)]
     assert payload == {"kind": "detection", "verified_strengths": [],
                        "danger_segments": [{"start": 1 / 30, "end": 4 / 30, "risk": "휘도 플래시"}]}
     record = read(tmp_path / b2_video.MEASUREMENTS_FILE)
@@ -222,7 +226,8 @@ def test_masks_are_summarized_per_segment(tmp_path):
 
 
 def test_export_failure_is_recorded_without_stopping_the_analysis(monkeypatch, tmp_path):
-    broken = fake_result(table={"timestamp_ms": np.arange(6) * 33.3, "pattern_area": np.zeros(5)})
+    broken = fake_result(table={"timestamp_ms": np.arange(6) * 33.3, "risk_calibrated": np.zeros(6),
+                                "pattern_area": np.zeros(5)})
     install_engine(monkeypatch, "1.1", broken)
     payload = b2_video.process_b2(tmp_path / "input.mp4", tmp_path / "processed.mp4", "1.1", "detect")
     assert payload["danger_segments"] == [{"start": 1 / 30, "end": 4 / 30, "risk": "휘도 플래시"}]
@@ -257,7 +262,9 @@ def test_engine_version_follows_code_and_settings_but_not_line_endings(tmp_path)
 
 
 def test_engine_names_match_the_web_models():
-    assert {version: engine["model_id"] for version, engine in b2_video.ENGINES.items()} == ENGINE_IDS
+    # LUMI 1.2 is not connected to the explanation pipeline, so it writes no measurement file (SOURCE.md).
+    assert {version: engine["model_id"] for version, engine in b2_video.ENGINES.items()} == {
+        version: model_id for version, model_id in ENGINE_IDS.items() if model_id in PIPELINE_MODELS}
     assert set(b2_video.PATTERN_TYPES) <= set(HAZARD_TYPES)
 
 
@@ -292,7 +299,8 @@ DRIVER = textwrap.dedent('''
     for index in range(frames):  # 1.5 s of full-frame flashes, then 0.5 s of black
         writer.write(np.full((180, 320, 3), 255 if index < 45 and index % 2 else 0, dtype=np.uint8))
     writer.release()
-    b2_video.probe = lambda path: (frames, fps)
+    b2_video.probe_timeline = lambda path, **options: (frames, fps, None)
+    b2_video.source_timing = lambda path: b2_video.MediaTiming(0.0, 0.0, "aac")
 
     class BeforeCandidates(Exception):
         pass
@@ -302,7 +310,6 @@ DRIVER = textwrap.dedent('''
 
     if mode == "verify":  # no FFmpeg here: stop where the dimming candidates would start
         shutil.which = lambda name: "ffmpeg"
-        b2_video.source_timing = lambda path: None
         b2_video.render_candidate = stop
     try:
         payload = b2_video.process_b2(source, work / "processed.mp4", version, mode, hazard_types)

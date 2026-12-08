@@ -145,6 +145,8 @@ def test_a01_position_becomes_this_jobs_segment_and_video_questions_count_its_se
     assert inside["unavailable"] == UNAVAILABLE and inside["generation_error"] is None
     assert inside["agent_steps"] == [{"action": "pipeline_evidence", "step": "adjacent", "status": "failed"}]
     assert inside["notices"] == [] and inside["mode"] == "retrieved"
+    shown = {"job_id": job["id"], "analysis_mode": "detect", "label": "원본 검사 결과"}
+    assert inside["result"] == whole["result"] == outside["result"] == shown and general["result"] is None
     # A01: the whole video is the pipeline job only; the root counts the real segment records.
     assert second == {"question": "이 영상 안전해? 위험 구간이 몇 개야?", "pipeline_job_id": PIPELINE_JOB}
     assert third == {"question": "이 영상 전체에서 위험 구간이 몇 개야?", "pipeline_job_id": PIPELINE_JOB}
@@ -200,6 +202,8 @@ def test_lumi_10_and_11_answers_never_mix(environment, tmp_path):
     asked = fake.questions()
     assert [item["pipeline_job_id"] for item in asked[:3]] == [LUMI10_JOB, PIPELINE_JOB, LUMI10_JOB]
     assert answer10["engine"] == latest10["engine"] == "루미 1.0" and "루미 1.0 규칙 엔진" in answer10["text"]
+    # Without the shown result the chatbot does not pick one itself (2026-12-08): the root is not asked.
+    assert latest10["scope"] == "no_result" and latest10["text"] == hazard_chat.NO_RESULT
     assert answer11["engine"] == "루미 1.1" and "루미 1.1 규칙 엔진" in answer11["text"]
     assert "루미 1.1" not in json.dumps(answer10, ensure_ascii=False)
     assert "루미 1.0" not in json.dumps(answer11, ensure_ascii=False)
@@ -216,12 +220,12 @@ def test_lumi_10_and_11_answers_never_mix(environment, tmp_path):
 # --- positions without a described segment ------------------------------------------------------------------------
 
 def stored_job(store, video_id, *, model_id=LUMI11, pipeline_status="completed", segments=None, processed=(),
-               engine=None, job_id="saved"):
+               engine=None, job_id="saved", analysis_mode="detect"):
     segments = segments if segments is not None else [{"start": 2, "end": 3, "risk": "휘도 플래시",
                                                        "segment_id": segment_id(1)}]
     store.put("jobs", {
         "id": job_id, "video_id": video_id, "model_id": model_id, "kind": "analysis", "status": "completed",
-        "pipeline_status": pipeline_status, "pipeline_job_id": PIPELINE_JOB,
+        "analysis_mode": analysis_mode, "pipeline_status": pipeline_status, "pipeline_job_id": PIPELINE_JOB,
         "result": {"danger_segments": segments, "processed_danger_segments": list(processed),
                    "pipeline_job_id": PIPELINE_JOB, "pipeline_engine": engine or ("lumi-1.1" if model_id == LUMI11
                                                                                   else "lumi-1.0")},
@@ -235,7 +239,7 @@ def test_undescribed_positions_ask_about_the_segment_types(environment, tmp_path
     with TestClient(create_app(tmp_path)) as client:
         store = client.app.state.store
         video = upload(client)
-        base = {"video_id": video["id"], "model_id": LUMI11}
+        base = {"video_id": video["id"], "model_id": LUMI11, "analysis_job_id": "saved"}
         two = [{"start": 2, "end": 3, "risk": "휘도 플래시", "segment_id": segment_id(1)},
                {"start": 2.5, "end": 4, "risk": "적색 플래시", "segment_id": segment_id(2)}]
         stored_job(store, video["id"], pipeline_status="failed", segments=two)
@@ -280,10 +284,82 @@ def test_undescribed_positions_ask_about_the_segment_types(environment, tmp_path
                                    "구간 기록이 없어 위험 유형 설명으로 답했어요."]
     assert residual_original["notices"] == [f"5.5초 위치에는 루미 1.1이(가) 검출한 위험 구간이 없어요. {NOT_SAFE}"]
     assert asked[8] == {"question": "이 영상 봐도 돼?", "pipeline_job_id": PIPELINE_JOB}
-    assert empty_video["scope"] == "video"
-    # Experimental models are not LUMI verdicts (V05): type questions only.
-    assert asked[9] == {"question": "이 장면은 왜 위험해?"} and experimental["engine"] is None
-    assert experimental["notices"] == ["이 영상은 아직 이 모델로 분석을 마치지 않아 위험 유형 설명으로 답했어요."]
+    assert empty_video["scope"] == "video" and empty_video["result"]["label"] == "원본 검사 결과"
+    # Experimental models are not LUMI verdicts (V05): a question about their result is not sent to the root.
+    assert len(asked) == 9 and experimental["scope"] == "no_result" and experimental["engine"] is None
+    assert experimental["text"] == hazard_chat.NO_RESULT
+    assert experimental["notices"] == ["이 모델의 결과는 LUMI 판정이 아니라서 챗봇이 쓰지 않아요. 루미 1.0 또는 1.1 결과를 열어 주세요."]
+
+
+def eight_segments():
+    return [{"start": 2 * index, "end": 2 * index + 1, "risk": "휘도 플래시", "segment_id": segment_id(index)}
+            for index in range(1, 9)]
+
+
+def test_rehearsal_range_mismatch_never_turns_a_video_question_into_a_type_answer(environment, tmp_path):
+    # 2026-12-08 rehearsal: 포켓몬.mp4 had one 루미 1.0 보정 검증 result (8 segments, pipeline done) while the screen
+    # showed the other analysis range, and "현재 영상에서 검출된 위험" became a type explanation ("no hazard
+    # detected"). "현재" made the whole-video question a scene question, and the type answer had no records.
+    records = [pipeline_record(2000 * index, 2000 * index + 1000, index=index, engine="lumi-1.0")
+               for index in range(1, 9)]
+    fake = ChatMcp(records={PIPELINE_JOB: records})
+    connect(environment, fake)
+    question = "현재 영상에서 검출된 위험"
+    with TestClient(create_app(tmp_path)) as client:
+        video = upload(client)
+        stored_job(client.app.state.store, video["id"], model_id=LUMI10, segments=eight_segments(),
+                   engine="lumi-1.0", analysis_mode="verify", job_id="pokemon")
+        base = {"video_id": video["id"], "model_id": LUMI10}
+        # The screen shows no result (its analysis range differs): app.js sends analysis_job_id null.
+        unselected = ask(client, question, **base, analysis_job_id=None)
+        scene_unselected = ask(client, "이 장면은 왜 위험해?", **base, analysis_job_id=None, at_seconds=2.5)
+        assert fake.questions() == []                          # neither the root nor any LLM is asked
+        # The result is opened from 처리 내역 ('보기'): the same question counts this result's real segments.
+        selected = ask(client, question, **base, analysis_job_id="pokemon")
+
+    for answer in (unselected, scene_unselected):
+        assert answer["scope"] == "no_result" and answer["mode"] == "clarify" and answer["error"] is None
+        assert answer["text"] == hazard_chat.NO_RESULT and answer["engine"] == "루미 1.0" and answer["result"] is None
+        assert answer["notices"] == ["이 영상에는 루미 1.0 보정 검증 결과(위험 구간 8개)이(가) 있어요. "
+                                     "처리 내역에서 그 결과의 '보기'를 누르면 그 결과로 답해요."]
+        assert answer["sources"] == [] and "검출되지 않" not in answer["text"]
+    assert fake.questions() == [{"question": question, "pipeline_job_id": PIPELINE_JOB}]
+    assert selected["scope"] == "video" and selected["engine"] == "루미 1.0" and "위험 구간 8개" in selected["text"]
+    assert selected["result"] == {"job_id": "pokemon", "analysis_mode": "verify", "label": "보정 검증 결과"}
+
+
+def test_video_questions_without_a_result_are_answered_without_the_root(environment, tmp_path):
+    fake = ChatMcp()
+    connect(environment, fake)
+    video_questions = ("현재 영상에서 검출된 위험", "검출된 위험 알려줘", "위험 구간 몇 개야?", "이 영상 봐도 돼?",
+                       "지금 이 영상에 뭐가 나왔어?")
+    with TestClient(create_app(tmp_path)) as client:
+        video = upload(client)
+        base = {"video_id": video["id"], "model_id": LUMI11, "analysis_job_id": None}
+        unanalysed = [ask(client, question, **base) for question in video_questions]
+        at_position = ask(client, "왜 위험해?", **base, at_seconds=1.0)
+        stale = ask(client, "이 영상 위험 구간 몇 개야?", **{**base, "analysis_job_id": "deleted-job"})
+        no_video = ask(client, "현재 영상에서 검출된 위험")
+        # A question about a hazard type still gets a type explanation.
+        typed = ask(client, "휘도 플래시는 어떻게 검출해?", **base)
+        typed_alone = ask(client, "몇 번 깜빡이면 위험해?")
+
+    for answer in (*unanalysed, at_position, stale):
+        assert answer["scope"] == "no_result" and answer["text"] == hazard_chat.NO_RESULT
+        assert answer["notices"] == ["이 영상은 아직 루미 1.1(으)로 분석을 마치지 않았어요."]
+    assert no_video["scope"] == "no_result" and no_video["engine"] is None
+    assert no_video["notices"] == ["열린 영상이 없어요. 영상을 열고 분석 결과를 연 뒤 물어봐 주세요."]
+    assert typed["scope"] == typed_alone["scope"] == "type"
+    assert fake.questions() == [{"question": "휘도 플래시는 어떻게 검출해?"}, {"question": "몇 번 깜빡이면 위험해?"}]
+
+
+def test_video_and_scene_words_are_told_apart():
+    for question in ("현재 영상에서 검출된 위험", "지금 이 영상에 위험 구간이 몇 개야?", "이 영상 안전해?", "영상 전체 요약해줘"):
+        assert hazard_chat.is_video_question(question) and hazard_chat.refers_to_video(question), question
+    for question in ("이 장면은 왜 위험해?", "현재 구간 기준은?", "여기 왜 위험해?", "검출된 위험 알려줘", "위험 구간 알려줘"):
+        assert not hazard_chat.is_video_question(question) and hazard_chat.refers_to_video(question), question
+    for question in ("적색 플래시 기준이 뭐야?", "휘도 플래시는 어떻게 검출해?", "몇 번 깜빡이면 위험해?", "공간 패턴이 뭐야?"):
+        assert not hazard_chat.refers_to_video(question), question
 
 
 def test_analysed_video_without_segments_is_not_called_safe(environment, tmp_path):
@@ -292,7 +368,7 @@ def test_analysed_video_without_segments_is_not_called_safe(environment, tmp_pat
     with TestClient(create_app(tmp_path)) as client:
         video = upload(client)
         stored_job(client.app.state.store, video["id"], pipeline_status="failed", segments=[])
-        answer = ask(client, "이 영상 안전해?", video_id=video["id"], model_id=LUMI11)
+        answer = ask(client, "이 영상 안전해?", video_id=video["id"], model_id=LUMI11, analysis_job_id="saved")
     assert fake.questions() == [{"question": "이 영상 안전해?"}]
     assert answer["notices"] == [f"루미 1.1 검사 결과 위험 구간이 없어요. {NOT_SAFE}"]
 
@@ -309,7 +385,8 @@ def test_root_fallback_answers_keep_their_reason(environment, tmp_path, reason):
 
     fake.answer = fallback
     with finished(environment, tmp_path, fake, LUMI11) as (client, video, jobs):
-        answer = ask(client, "이 장면은 왜 위험해?", video_id=video["id"], model_id=LUMI11, at_seconds=0.05)
+        answer = ask(client, "이 장면은 왜 위험해?", video_id=video["id"], model_id=LUMI11, at_seconds=0.05,
+                     analysis_job_id=jobs[LUMI11]["id"])
     assert answer["mode"] == "fallback" and answer["generation_error"] == reason and answer["error"] is None
     assert answer["sources"] == SHOWN_SOURCES and answer["unavailable"] == UNAVAILABLE
 
@@ -341,7 +418,7 @@ def test_mcp_failures_answer_only_in_the_chat(environment, tmp_path, monkeypatch
     }
     with finished(environment, tmp_path, fake, LUMI11) as (client, video, jobs):
         job = jobs[LUMI11]
-        body = {"video_id": video["id"], "model_id": LUMI11, "at_seconds": 0.05}
+        body = {"video_id": video["id"], "model_id": LUMI11, "at_seconds": 0.05, "analysis_job_id": job["id"]}
         fake.down = True
         down = ask(client, "이 장면은 왜 위험해?", **body)
         other_parts_work(client, video, job)

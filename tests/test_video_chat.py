@@ -172,6 +172,31 @@ async def test_evidence_tool_keeps_explicit_type_and_invalid_selection_is_recove
     assert phases == [0, 1, 2] and reply["mode"] == "generated"
 
 
+@pytest.mark.asyncio
+async def test_nothing_detected_only_for_videos_without_segments_and_never_without_the_note():
+    # 2026-12-08: "검출 없음"은 실제 구간 기록이 0개일 때만, 안전 보증이 아니라는 안내와 함께 말한다.
+    from server.hazard_subtitles.chat import ABSENCE_REJECTED, SAFETY_NOTE
+
+    def scripted(answer):
+        def handler(request):
+            context = json.loads(json.loads(request.content)["contents"][0]["parts"][0]["text"])
+            if not context["results"]:
+                return response(choice("summarize_video"))
+            return response(choice("finish", answer=answer, source_ids=["video-summary"]))
+        return GeminiRagGenerator("fake", "gemini-3.5-flash-lite", httpx2.MockTransport(handler))
+
+    with_segments = await answer_question(backend(EVENTS, scripted("적색 플래시는 검출되지 않았어요.")), "영상 전체", "job")
+    assert with_segments["mode"] == "fallback" and ABSENCE_REJECTED in with_segments["text"]
+    assert "검출되지 않았어요" not in with_segments["text"] and "휘도 플래시 · 2구간" in with_segments["text"]
+    # 구간이 있으면 안전 보증이 아니라는 단서가 같은 문장에 있어도, 표현을 바꿔도 쓰지 않는다.
+    for answer in ("적색 플래시는 검출되지 않았지만 안전이 보장되지는 않아요.", "다른 위험은 탐지된 것이 없어요."):
+        hedged = await answer_question(backend(EVENTS, scripted(answer)), "영상 전체", "job")
+        assert hedged["mode"] == "fallback" and ABSENCE_REJECTED in hedged["text"] and answer not in hedged["text"]
+    empty = await answer_question(backend([], scripted("이 영상에서 위험은 검출되지 않았어요.")), "영상 전체", "job")
+    assert empty["mode"] == "generated" and empty["text"].startswith(SAFETY_NOTE)
+    assert "검출되지 않았어요" in empty["text"] and "저장된 검출 구간이 없어요" in empty["text"]
+
+
 def test_player_sends_current_analysis_for_whole_video_and_multiple_scenes():
     from PySide6.QtWidgets import QApplication
     from player.hazard_chat import HazardChat

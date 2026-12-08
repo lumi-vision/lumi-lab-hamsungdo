@@ -2,13 +2,85 @@
 
 | 항목 | 값 |
 | --- | --- |
-| 원본 저장소 | `lumi-vision/lumi-lab-kim-gwanuk` (https://github.com/lumi-vision/lumi-lab-kim-gwanuk) |
+| 원본 저장소 | `lumi-vision/lumi` (https://github.com/lumi-vision/lumi) |
 | 원본 경로 | `웹플레이어/` |
-| 커밋 | `d7b1e8783e96f77acc97c384ec9035110a48a298` (2026-12-01, "Add the LUMI web player and analysis pipeline") |
-| 가져온 날짜 | 2026-12-07 |
-| 가져온 파일 | 73개, 원본과 SHA-256 동일 |
+| 커밋 | `260f170d66b916633f1df1e352bdd1b66d8964f6` (2026-12-08, "LUMI 웹플레이어 · 2026.12.08") |
+| 교체한 날짜 | 2026-12-08 (브랜치 `feat/lumi-v2-ui`) |
+| 이전 원본 | `lumi-vision/lumi-lab-kim-gwanuk` `d7b1e8783e96f77acc97c384ec9035110a48a298` `웹플레이어/` (2026-12-07에 커밋 `1959eba`로 가져옴) |
 
-## 가져온 방식
+## 새 원본으로 교체 (260f170, 2026-12-08)
+
+3-way 병합으로 바꿨다.
+- 기준: 이전 원본 `d7b1e87`. 이 저장소 커밋 `1959eba`의 `web_player/`다.
+- 새 쪽: `260f170`의 `웹플레이어/`. 이전 원본보다 97개 파일이 바뀌었다(이름 바뀐 파일 포함).
+- 우리 쪽: `feat/lumi-v2` `7d7460d`의 `web_player/`. M2b~M8, K-1, 표시 유형이 들어 있다.
+
+`git merge`(이름 변경 감지 40%)가 대부분을 자동으로 합쳤다. 충돌한 11개 파일은 손으로 풀었다: `LUMI-preview.html`, `SOURCE.md`, `colab/b2_video.py`, `server/b2_runtime.py`, `server/contracts.py`, `server/main.py`, `tests/test_app.py`, `tools/package_project.py`, `web/app.js`, `web/index.html`, `web/styles.css`. `LUMI-preview.html`은 `tools/build_preview.py`로 다시 만들었다.
+
+**새 원본에서 살린 것**
+- 새 화면: `web/theme.js`, 아이콘·로고 PNG, 분석 메뉴(`#menu-analyze`, `#analyze-hint`), 영상별 대화, 답변 타이핑 표시, 자산 버전 쿼리(`?v=`).
+- 위험도 그래프: `risk_curve`, `processed_risk_curve`, `renderSeekCurve`.
+- 삭제 기능: 영상 여러 개 삭제(`POST /api/videos/bulk-delete`), 처리 내역 지우기(`POST /api/videos/{id}/history/clear`).
+- DB: 호출마다 연결한다. `Store.close`는 없다.
+- 모델 업로드 제거: `POST /api/models`는 405를 돌려준다. `#model-dialog`, `#result-status`는 없다.
+- 1.0 엔진 경로가 `colab/lumi10/`으로 바뀌었다. 이전 `colab/b2_source/`와 내용이 같고 `SOURCE.md` 한 줄만 다르다. `colab/onnx/`, `colab/roi/`도 폴더를 옮겼다.
+- 1.1 변경: 가변 프레임 시간축(`probe_timeline`의 `boundaries`), PyAV 인코더(`vfr_encoder`), `tests/test_lumi11_temporal.py`. 엔진에서 바뀐 파일은 `lumi11_masks.py`, `residual_correction.py`, `vdcoreps/`의 `mask_ops.py`·`metrics.py`·`pipeline.py`·`temporal.py`·`temporal_mask.py`다. `vdcoreps/spatial_stft.py`와 `config.py`는 이전 원본과 같아서, 루트 근거 카드 LUMI11-1의 줄 번호(890–968)가 이 사본에서도 맞는다.
+- 1.2 실행 코드: `colab/lumi12/`, `.venv/lumi12-deps`. 새 원본 그대로 두었다.
+- `tools/recheck/`, `tools/check_design_v6.mjs`.
+
+**우리 쪽에서 새 화면 위에 다시 붙인 것**
+
+| 단계 | 붙인 곳 |
+| --- | --- |
+| M2b 측정 | `colab/b2_video.py` `export_measurements`. 출처 표기는 1.0이 `rockrovks@8f70d41 Partial/B2 (colab/lumi10)`, 1.1이 `lumi@260f170 웹플레이어/colab/lumi11/vdcoreps`다. 측정 파일의 구간 시각은 `intervals(result, boundaries)`로 계산한다. 그래서 1.1 가변 프레임 영상에서도 플레이어의 위험 구간과 같다. |
+| M3·M4 파이프라인, 건너뛴 뒤 자막 | `server/pipeline_adapter.py`, `skip-scene`. 장면 사전 처리(`LUMI_SCENE_PREPASS`)는 계속 지운 상태다. `publish_original_intervals`는 1.2 엔진이 `helpers`로 부르기 때문에 이름만 남긴 빈 함수다. |
+| M5 엔진 라벨 | 작업 목록 제목(`jobTitle`), 타임라인 접두어(`dangerViewPrefix`). 새 화면에 `#result-status`가 없어 `resultStatus`(engine-label.js)는 화면에서 쓰지 않는다. 함수와 테스트는 남겼다. |
+| M6 진행률 | `jobIsActive`, 작업 목록의 진행률 줄. 실패한 작업은 새 화면처럼 오류 문구를 보여 준다. |
+| M7 개인정보 안내 | `#ai-notice`. 분석 메뉴의 `#analyze-hint` 아래에 있다. |
+| M8 챗봇 | `/api/hazard-chat`이 루트 `ask_hazard_question`을 부른다. `chat-reply.js`의 내용을 새 대화 구조에 그린다. 제목·알림은 먼저 보이고, 답변 문단(`.chat-answer`)만 타이핑으로 나온다. 질문에는 `analysis_job_id`가 함께 간다. |
+| 표시 유형 | `web/hazard-display.js`와 `/api/config`의 `hazard_display`. 1.2 표도 들어 있다. |
+
+**루미 1.2 (`lumi-grid-1-2`)**
+- 실행과 결과 표시(위험 구간, 위험도 그래프)는 새 원본 그대로다.
+- 설명 파이프라인에는 연결하지 않았다. `contracts.PIPELINE_MODELS`에는 1.0·1.1만 있다.
+- 그래서 건너뛴 뒤 자막은 위험 유형만 보여 준다. 보정 기록(`correction`)과 측정 파일도 없다.
+- 챗봇은 영상·구간 질문에 "루미 1.2은(는) 장면 설명을 아직 지원하지 않아 위험 유형 설명으로 답했어요."라고 안내한다(`hazard_chat.missing_explanation`).
+- 1.2 실행에는 CUDA(`cupy`)와 `.venv/lumi12-deps`가 필요하다.
+
+**가져오지 않은 것 (목록만 기록)**
+
+APPLE·D&C 선행모델에서 지운 것:
+- `colab/reference/`의 8개 파일: `APPLE-LICENSE.md`, `DC-LICENSE`, `README.md`, `apple-kernels.npz`, `apple.py`, `kaya.py`, `kaya_area.py`, `video.py`.
+- 테스트: `tests/test_reference_chat.py`, `tests/test_reference_models.py`.
+- 서버 경로 `GET /api/reference-papers/{model_id}.pdf`. `../RAG`의 논문 PDF를 읽는 경로였다.
+- `colab/b2_video.py`의 `apple`/`dc` 분기와 `web/local.js`의 선행모델 2개.
+
+APPLE·D&C에서 남겨 둔 비활성 코드(선행모델이 모델 목록에 없어서 실행되지 않음):
+- `server/contracts.py`의 `APPLE_ID`, `DC_ID`. `REFERENCE_MODELS = {}`로 두었다.
+- `server/main.py`의 완료 문구 `reference` 분기.
+- `web/app.js`의 모델 설명 문구, 분석 범위 조건, 그래프 제목·임계값, `isSelectableModel`.
+
+새 원본의 `../MCP`·`../RAG` 변경. 이 저장소는 M8부터 이 폴더를 쓰지 않는다. 이전 원본(`d7b1e87`) 대비:
+- 바뀜: `MCP/README.md`, `MCP/hazard_mcp/server.py`, `RAG/README.md`, `RAG/hazard_rag/rag_generator.py`.
+- 추가: `RAG/hazard_rag/reference_papers.py`, `RAG/hazard_rag/config/reference-apple.json`, `RAG/hazard_rag/config/reference-dc.json`, `RAG/hazard_rag/papers/reference-apple.pdf`, `RAG/hazard_rag/papers/reference-dc.pdf`.
+- 그대로: 나머지(`chat.py`, `knowledge.py`, `pdf_rag.py`, `config/hazard_*.json`, `pdf_evidence.json` 등).
+
+그 밖에 가져오지 않은 것:
+- `tools/package_project.py`: 새 원본의 `../MCP`·`../RAG` 묶기는 넣지 않고 우리 쪽을 유지했다.
+- `README.md`: 이번 단계에서는 README를 고치지 않기로 해서 우리 쪽 그대로다. 새 원본의 README 변경(내용을 크게 줄임)은 반영하지 않았다.
+
+**그 밖의 조정**
+- `.env.example`: 새 원본처럼 `LUMI_STT_MODEL`, `LUMI_STT_DEVICE`, `LUMI_STT_PYTHON` 줄이 빠졌다. `subtitle_mcp/lecture_stt.py`는 여전히 이 값을 읽고, 없으면 기본값을 쓴다.
+- `colab/requirements.txt`에 `av`(PyAV)가 추가됐다. 1.1로 가변 프레임 영상을 보정 검증할 때만 쓴다.
+- `server/main.py`: 새 원본의 영상·처리 내역 삭제 함수(`remove_saved_videos`, `remove_saved_files`)를 `async`로 바꿨다. 지우기 전에 진행 중인 장면 설명을 멈추는 M3 동작(`pipelines.stop`)을 그대로 쓰기 위해서다. 처리 내역 지우기도 같은 경로를 탄다.
+- 테스트 조정:
+  - `test_app`: 새 화면의 스크립트 순서와 버전 쿼리, `#ai-notice`, `#model-dialog`·`#result-status`가 없는 것, 업로드 405를 확인한다. 모델 목록은 루미 1.0·1.1·1.2뿐이다(선행모델 없음).
+  - `test_pipeline_adapter`, `test_correction`: 업로드 모델 대신 1.2로 "파이프라인·보정 기록 없음"을 확인하고, `Store.close` 호출을 뺐다.
+  - `test_measurements`: 새 원본이 부르는 `probe_timeline`·`source_timing`(ffprobe)을 대역으로 바꾸고, 결과에 붙는 `risk_curve`를 확인한다. 측정 파일을 쓰는 엔진은 파이프라인에 연결된 1.0·1.1뿐이다.
+  - `test_hazard_display`: `/api/config`의 표에 1.2도 있다.
+  - 새 원본의 `tests/test_lumi11_temporal.py`는 OpenCV(`cv2`)가 없는 웹 가상환경에서는 건너뛴다.
+
+## 이전 원본(`d7b1e87`)을 가져온 방식
 
 - 위 커밋의 `웹플레이어/` 폴더 내용을 그대로 `web_player/`에 복사했다. 가져올 때는 코드를 고치지 않았다. 이후 바꾼 내용은 아래 "변경 내역"에 적는다.
 - 제외 대상(`.git`, 영상·모델 같은 대용량 파일, `.env`)은 이 커밋의 `웹플레이어/`에 없어서 실제로 빠진 파일은 없다. 가장 큰 파일은 `LUMI-preview.html`(97KB)이고, `.env.example`은 값이 모두 비어 있다.
@@ -23,9 +95,9 @@
 - 그래서 `tests/test_app.py::test_hazard_chat_uses_current_model_and_view_with_real_mcp`는 여기서 실패했다(`No module named 'hazard_mcp'`). 원본 폴더 배치에서는 같은 테스트가 통과한다.
 - **M8 이후**: 챗봇은 루트 MCP 서버(`ask_hazard_question`)를 부르고, `../MCP`·`../RAG`는 쓰지도 묶지도 않는다(`integrations.hazard_chat` 삭제, `tools/package_project.py`에서 제외). 위 테스트는 새 연결 테스트로 바꿨다(아래 M8).
 
-## 변경 내역 (원본 `d7b1e87` 대비)
+## 변경 내역 (원본 `d7b1e87` 대비, 교체 전 기록)
 
-명세 `docs/spec` V2.5의 07 §2 단계별로 적는다.
+명세 `docs/spec` V2.5의 07 §2 단계별로 적는다. 260f170으로 교체한 뒤에도 아래 변경은 모두 유지된다(위 "새 원본으로 교체"). 다만 경로 `colab/b2_source/`는 지금 `colab/lumi10/`이다.
 
 ### M2b 측정 내보내기
 
@@ -434,6 +506,8 @@ M3에서 `detections`로 옮길 때는 판정 열을 뺀다. 이런 열은 1.0�
 
 ## 실행 환경
 
+루미 1.0·1.1·1.2 모두 같은 `LUMI_B2_PYTHON`으로 실행한다. 1.2는 CUDA GPU와 CuPy가 필요하다. CuPy는 그 Python에 설치하거나 `web_player/.venv/lumi12-deps`에 넣는다(`server/b2_runtime.py`가 1.2를 실행할 때만 `PYTHONPATH`에 더한다). 1.1로 가변 프레임 영상을 보정 검증하면 같은 Python에 `av`(PyAV)도 필요하다(`colab/requirements.txt`).
+
 루미 분석은 **원본 검사와 보정 검증 모두** FFmpeg·ffprobe가 필요하다(`colab/b2_video.py`의 `probe`가 시작할 때 프레임 시각을 읽는다). 없으면 작업이 `B2 분석에는 FFmpeg와 ffprobe가 필요합니다.`로 실패한다. `winget install Gyan.FFmpeg`로 설치한 뒤, 웹플레이어를 켠 창의 PATH에 없으면 웹 `.env`의 `LUMI_B2_FFMPEG_DIR`에 `ffmpeg.exe`·`ffprobe.exe`가 있는 `bin` 폴더를 넣는다.
 
 ## 테스트 실행
@@ -450,6 +524,7 @@ node tests\test_danger_skip.cjs
 node tests\test_engine_label.cjs
 node tests\test_job_progress.cjs
 node tests\test_chat_reply.cjs
+node tests\test_hazard_display.cjs
 ```
 
 실제 루미 엔진 테스트(`tests/test_measurements.py`의 `test_real_engines_*`)는 `LUMI_B2_PYTHON`에 torch·OpenCV·pandas가 있는 Python을 지정했을 때만 돈다. 합성 영상으로 다음을 실행한다.

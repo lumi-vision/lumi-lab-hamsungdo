@@ -26,7 +26,7 @@ from mcp.shared.exceptions import McpError
 from mcp.types import CONNECTION_CLOSED
 from pydantic import ValidationError
 
-from server.contracts import (B2_ENGINE_NAMES, B2_HAZARD_TYPES, B2_MODELS, CORRECTION_CHECKED, Correction,
+from server.contracts import (B2_ENGINE_NAMES, B2_HAZARD_TYPES, CORRECTION_CHECKED, PIPELINE_MODELS, Correction,
                               DangerSegment, SavedSubtitle)
 
 MEASUREMENTS_FILE = "lumi-measurements.json"  # colab/b2_video.py writes it right after the original check
@@ -220,7 +220,7 @@ def correction_record(model_id, analysis_mode, job_status, result=None):
     passed the same engine's re-check and the processed video has no danger segment of its type over its span.
     Segment ids come from the attached pipeline, so a result without them lists no segments.
     """
-    if model_id not in B2_MODELS:
+    if model_id not in PIPELINE_MODELS:
         return None
     result = result or {}
     if analysis_mode == "detect":
@@ -330,8 +330,9 @@ class PipelineLink:
         return self.client is not None or self.config_error is not None
 
     def applies(self, job):
-        # Only the authoritative LUMI 1.0/1.1 engines; experimental models get no explanation (V05).
-        return self.enabled and job.get("kind") == "analysis" and job.get("model_id") in B2_MODELS
+        # Only the authoritative LUMI 1.0/1.1 engines; experimental models get no explanation (V05) and
+        # LUMI 1.2 is not connected to the explanation pipeline yet.
+        return self.enabled and job.get("kind") == "analysis" and job.get("model_id") in PIPELINE_MODELS
 
     def patch(self, job_id, **values):
         return self.store.patch("jobs", job_id, preserve_order=True, **values)

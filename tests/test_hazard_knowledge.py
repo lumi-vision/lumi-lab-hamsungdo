@@ -35,7 +35,8 @@ def test_dynamic_spatial_pattern_node_points_to_lumi_11_source():
     (source,) = dynamic.sources
     assert source.revision == "d7b1e8783e96f77acc97c384ec9035110a48a298"
     assert source.url.endswith("/웹플레이어/colab/lumi11/vdcoreps/spatial_stft.py")
-    # 출처로 적은 파일은 이 저장소의 web_player/ 사본(같은 커밋)에도 있고, 그 안에 동적 판정 코드가 있다.
+    # 출처로 적은 파일은 이 저장소의 web_player/ 사본(지금 lumi 260f170, 이 파일은 d7b1e87과 같음)에도 있고,
+    # 그 안에 동적 판정 코드가 있다.
     copy = PROJECT_ROOT / "web_player/colab/lumi11/vdcoreps/spatial_stft.py"
     assert "is_dynamic = bool(has_dyn_area and is_moving)" in copy.read_text(encoding="utf-8")
 
