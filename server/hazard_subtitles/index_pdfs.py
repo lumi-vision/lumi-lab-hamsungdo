@@ -73,7 +73,7 @@ def read_passages(path, doc):
 def build(directory, supplied):
     manifest = json.loads((PROJECT_ROOT / "config/pdf_evidence.json").read_text(encoding="utf8"))
     research = json.loads((PROJECT_ROOT / "config/hazard_research.json").read_text(encoding="utf8"))
-    graph = ResearchGraph(research, manifest["passage_metadata"])
+    graph = ResearchGraph(research, manifest["passage_metadata"], manifest["documents"])
     source_cards = graph.cards
     rules = research["rules"]
     if set(manifest["topics"]) != {r["id"] for r in rules}:
@@ -101,7 +101,7 @@ def build(directory, supplied):
         for p in read_passages(path, doc):
             spec = manifest["passage_metadata"].get(p["id"].rsplit("-", 1)[0], {})
             if not set(p["cards"]) <= source_cards.keys():
-                raise ValueError(f"노션 근거 연결이 없습니다: {p['id']}")
+                raise ValueError(f"근거 카드 연결이 없습니다: {p['id']}")
             p["subject"] = spec.get("subject") or " · ".join(source_cards[c]["title"] for c in p["cards"])
             passages.append(p)
     paths = graph.passage_paths(graph.walk_rules(graph.rules), passages)

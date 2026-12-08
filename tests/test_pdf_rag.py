@@ -26,7 +26,7 @@ def test_every_output_has_a_verified_pdf_scope():
     passages = [{"id": f"PDF-ITU-{i}-1", "cards": p[3]}
                 for i, p in enumerate(required_doc["passages"], 1)]
     paths = graph.passage_paths(graph.walk_rules(graph.rules), passages)
-    assert len(rules) == 7
+    assert len(rules) == 8  # K-1에서 동적 공간 패턴(O08)을 넣었다.
     assert {link["topic"] for links in paths.values() for link in links} == set(graph.rules)
     assert {r["id"] for r in rules} == set(spec["topics"])
 

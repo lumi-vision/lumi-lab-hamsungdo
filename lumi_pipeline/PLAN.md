@@ -35,7 +35,7 @@ lumi_pipeline/
   vlm/
     base.py            # SceneDescriber 프로토콜
     openai_backend.py  # OpenAI Responses API (V2.5 M7 기본값)
-    gemini_backend.py  # 기존 GeminiCaptioner 재사용
+    gemini_backend.py  # 선택 백엔드. 기존 GeminiCaptioner 재사용
     qwen_llama_backend.py  # kim-gwanuk LocalSceneModel 참고, 선택
   gate.py              # 규칙 기반 불확실 판정
   subtitles.py         # 템플릿 + LLM 1회

@@ -180,13 +180,29 @@ async def test_evidence_that_does_not_finish_in_time_is_unavailable(tmp_path, vi
         await pipeline.close()
 
 
-async def test_type_without_research_rules_is_defined_but_criteria_are_unavailable():
+async def test_type_without_research_rules_is_defined_but_criteria_are_unavailable(monkeypatch):
+    # 연구 그래프에 규칙이 없는 유형은 정의만 쓰고 기준·근거 카드는 "확인하기 어려운 항목"으로 남긴다.
+    # 동적 공간 패턴은 K-1에서 O08 규칙을 넣었으므로, 규칙을 뺀 그래프로 이 경로를 확인한다.
+    from server.hazard_subtitles.research_graph import load_research_graph
+
+    graph = load_research_graph()
+    del graph.rules["동적 공간 패턴"]
+    monkeypatch.setattr(chat_module, "load_research_graph", lambda: graph)
     answer = await answer_question(NO_GENERATOR, "이 유형은 어떤 거야?", hazard_types=["동적 공간 패턴"])
     assert answer["topic"] == "동적 공간 패턴" and "동적 공간 패턴 ·" in answer["text"]
     assert answer["unavailable"] == [{"item": "동적 공간 패턴 구현 기준·근거 카드",
                                       "reason": "지식 그래프에 아직 등록되지 않아 정의만 설명할 수 있어요."}]
     covered = await answer_question(NO_GENERATOR, "기준이 뭐야?", hazard_types=["적색 플래시"])
     assert covered["topic"] == "적색 플래시" and covered["unavailable"] == [] and covered["sources"]
+
+
+async def test_dynamic_pattern_criteria_come_from_the_lumi11_rule():
+    # K-1: 동적 공간 패턴은 O08 규칙(루미 1.1)과 ITU-4·LUMI11-1 출처로 기준을 설명한다.
+    answer = await answer_question(NO_GENERATOR, "기준이 뭐야?", hazard_types=["동적 공간 패턴"])
+    assert answer["topic"] == "동적 공간 패턴" and answer["unavailable"] == []
+    assert "동적 공간 패턴 구현 기준 (혼합)" in answer["text"] and "드리프트 ≥0.5 Hz" in answer["text"]
+    titles = [source["title"] for source in answer["sources"]]
+    assert titles[0] == "O08 · 동적 공간 패턴 구현 기준" and any(t.startswith("ITU-4 ·") for t in titles)
 
 
 def test_hazard_types_are_checked_and_only_for_type_questions():

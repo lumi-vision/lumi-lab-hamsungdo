@@ -99,8 +99,7 @@ class VideoTools:
             card = self.graph.cards[card_id]
             context["sources"][card_id] = {k: card[k] for k in
                                            ("title", "claim", "condition", "value", "limit", "location", "kind")}
-            context["links"][card_id] = {"title": card_id + " · " + card["title"],
-                                         "url": card["url"] or card["card"]}
+            context["links"][card_id] = self.graph.source_link(card_id)
             directory = getattr(self.service, "data_dir", None)
             if directory is not None:
                 extra = await asyncio.to_thread(

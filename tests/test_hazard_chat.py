@@ -44,7 +44,10 @@ async def test_real_retrieval_and_generated_answer_have_linked_evidence():
     assert answer["mode"] == "generated"
     assert "30.5%" in answer["text"] and len(answer["sources"]) == 2
     assert answer["agent_steps"] == [{"action": "answer"}]
-    assert all(s["url"].startswith("https://") for s in answer["sources"])
+    # K-1: 구현 규칙(O04)은 원문이 없어 제목만, 근거 카드(W3C-1)는 웹 문서 URL과 조회일. Notion 링크는 없다.
+    rule, card = answer["sources"]
+    assert rule == {"title": "O04 · 적색 플래시 구현 기준", "url": ""}
+    assert card["url"].startswith("https://www.w3.org/") and "조회" in card["title"]
 
 
 @pytest.mark.asyncio

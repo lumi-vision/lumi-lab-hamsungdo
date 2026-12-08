@@ -5,6 +5,8 @@
 업로드 대상: **lumi-vision/lumi-lab-hamsungdo**
 목적: 팀원이 현재 구현 범위와 연결 지점을 이해하고, 자신의 PC에서 실행·검증할 수 있도록 정리한다.
 
+> **V2.5 갱신:** 지금 서비스는 `web_player/` 웹플레이어 + 루트 MCP 서버(설명 파이프라인 `lumi_pipeline/`)다. 위험 구간의 장면 설명·건너뛰기 자막 문장·챗봇 답변은 OpenAI `gpt-4.1-mini`가 기본이고(키는 루트 `.env`의 `OPENAI_API_KEY`), Gemini는 `vlm.backend: gemini`로 고르는 선택 백엔드다. 아래 1~8절은 기준일의 PySide6 플레이어 구조다. PySide6 플레이어의 일반 장면 설명·위험 경고 자막의 장면 설명·유형 설명 생성·장면을 골라 묻는 질문은 아직 Gemini를 쓴다. 진행 단계는 `docs/spec/docs/07_implementation_validation.md` §2, 웹 변경은 `web_player/SOURCE.md`에 있다.
+
 ## 1. 이 저장소에서 확인할 수 있는 것
 
 Windows 로컬 영상 플레이어에 MCP 분석 서버를 연결한 실험 프로젝트다.
@@ -25,8 +27,8 @@ Windows 로컬 영상 플레이어에 MCP 분석 서버를 연결한 실험 프�
 출처와 로컬 확장은 [vendor/lumi/SOURCE.md](vendor/lumi/SOURCE.md)에 기록했다.
 이 원본 저장소에 코드를 푸시하는 구조가 아니라, **함승도 저장소 안의 vendor 복사본을 호출**한다.
 
-FFmpeg·Qt Multimedia·MCP Python SDK·Gemini API·LangChain의 `ChatPromptTemplate`도 활용한다.
-`ChatPromptTemplate`은 메시지 구성에 사용하며, 모델 호출은 Gemini HTTP 어댑터가 수행한다.
+FFmpeg·Qt Multimedia·MCP Python SDK·LangChain의 `ChatPromptTemplate`을 활용한다. 생성 모델은 웹플레이어 경로가 OpenAI Responses API(기본), PySide6 경로가 Gemini API다.
+`ChatPromptTemplate`은 메시지 구성에 사용하며, PySide6 경로의 모델 호출은 Gemini HTTP 어댑터가 수행한다.
 
 ## 2. 전체 연결 구조
 
@@ -78,7 +80,7 @@ python -m venv "$env:USERPROFILE\lumi-venv"
 Copy-Item .env.example .env
 ```
 
-이미 `.env`가 있다면 덮어쓰지 않는다. 파일에서 아래 항목을 자기 환경에 맞게 설정한다.
+이미 `.env`가 있다면 덮어쓰지 않는다. 웹플레이어 서비스는 루트 `.env`에 `OPENAI_API_KEY`를 넣는다. 아래 Gemini 항목은 PySide6 플레이어용이다. 파일에서 아래 항목을 자기 환경에 맞게 설정한다.
 
 ```dotenv
 LUMI_ALLOWED_DIRS=media
@@ -145,7 +147,7 @@ NumPy 2.4.6, pandas 3.0.3이다. 메인 플레이어 환경은 Python 3.13.14다
 | `config/hazard_research.json` | 질문·유형에 맞는 구현 기준·근거 카드 조회 | 유형 질문과 특정 구간 측정값 설명 |
 | 로컬 PDF 색인 | multilingual-e5-small 양자화 ONNX·CPU 임베딩과 SQLite 검색 | 원문 단락·페이지가 있는 문헌 근거 |
 
-정적 JSON 파일만 읽는 조회와, 검색 자료를 Gemini에 전달하는 생성 요청은 다른 경로다.
+정적 JSON 파일만 읽는 조회와, 검색 자료를 생성 모델(웹플레이어는 OpenAI, PySide6 장면 질문은 Gemini)에 전달하는 생성 요청은 다른 경로다.
 장면 질문은 저장된 `job_id`, `event_id`, 측정값을 함께 사용한다.
 검색 자료가 없거나 AI를 사용할 수 없으면 근거가 있는 범위의 조회 결과를 표시한다.
 없는 PDF 페이지를 생성해 붙이지 않는다.
@@ -193,7 +195,7 @@ PDF 검색은 선택 사항이다. PDF·모델·SQLite 색인은 Git에 포함�
 ## 7. 현재 범위와 후속 과제
 
 구현된 위험 검출은 가져온 연구용 엔진과 어댑터의 실행 결과다. 안전 인증이나 의료적 판단을 제공하지 않는다.
-위험 구간을 감지했다고 해서 Gemini가 위험성을 판정한 것은 아니다. Gemini는 주로 장면·유형·근거를 설명한다.
+위험 구간을 감지했다고 해서 생성 모델(OpenAI·Gemini)이 위험성을 판정한 것은 아니다. 생성 모델은 장면·유형·근거를 설명만 한다.
 일반 장면 설명과 위험 장면 설명은 대표 정지 이미지 기반이며 움직임·음성 전체를 이해하는 분석은 아니다.
 
 Shot-by-Shot 맥락 처리, 로컬 Qwen·SmolVLM, Colab, 영상 보정·위험 영역 오버레이는 아직 구현하지 않았다.
@@ -206,7 +208,7 @@ Colab은 사용자가 **“코랩한다!!!”**라고 명시적으로 재개할 
 & "$env:USERPROFILE\lumi-venv\Scripts\python.exe" -m pytest -q
 ```
 
-실제 Gemini 과금 호출 없이 합성 영상·가짜 API 응답·로컬 MCP 테스트 서버로 검증할 수 있다.
+실제 OpenAI·Gemini 과금 호출 없이 합성 영상·가짜 API 응답·로컬 MCP 테스트 서버로 검증할 수 있다.
 별도 검출 Python 환경, Windows 심볼릭 링크 권한, PDF 원문·색인이 필요한 검증은 환경에 따라 건너뛸 수 있다.
 이번 업로드 직전의 실제 실행 결과는 [TEST_RESULTS.md](TEST_RESULTS.md)의 2026-11-29 절에 기록한다.
 과거의 테스트 수와 현재 전체 테스트 수를 구분해서 확인한다.

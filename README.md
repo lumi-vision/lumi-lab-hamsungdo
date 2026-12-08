@@ -3,6 +3,10 @@
 > **팀 공유 · 함승도 작업:** 현재 구조·설치·MCP 도구·위험 검출 엔진 출처·구현 한계는
 > [TEAM_HANDOFF.md](TEAM_HANDOFF.md)에 정리했습니다. 처음 확인하는 팀원은 이 문서부터 읽어주세요.
 
+> **현재 서비스(웹플레이어, V2.5):** `web_player/`의 웹플레이어가 이 저장소의 루트 MCP 서버(`server.main`, 설명 파이프라인 `lumi_pipeline/`)를 씁니다. 위험 구간의 장면 설명, 건너뛰기 자막 문장, 챗봇 답변은 **OpenAI `gpt-4.1-mini`(Responses API)가 기본**입니다. 키는 루트 `.env`의 `OPENAI_API_KEY`에만 넣고, 하루 요청 한도(`LUMI_HAZARD_CHAT_DAILY_REQUESTS`, 기본 30)는 모든 요청을 함께 셉니다. Gemini는 `lumi_pipeline/config/pipeline.yaml`의 `vlm.backend: gemini`로 고를 수 있는 선택 백엔드입니다. 웹플레이어 변경과 실행 환경은 [web_player/SOURCE.md](web_player/SOURCE.md)에 있습니다.
+>
+> 아래 내용은 대부분 **옛 PySide6 플레이어** 안내입니다. PySide6 플레이어의 일반 장면 설명, 위험 경고 자막의 장면 설명, 위험 유형 설명 생성, 장면을 골라 묻는 질문(`job_id`·`event_id`)은 아직 Gemini(`LUMI_CAPTION_BACKEND=gemini`)를 씁니다. 장면을 고르지 않은 유형 질문은 웹 챗봇과 같은 설정(OpenAI 기본)을 따릅니다.
+
 플레이어 상단의 **위험 유형 채팅**에서 “적색 플래시는 뭔가요?”처럼 일반 질문을 입력할 수 있습니다.
 위험 분석 후에는 **이 장면 질문하기**, `@장면` 자동완성, “1번 장면은 왜 잡혔어?” 중 편한 방식으로 구간을 지정하세요.
 장면 태그는 전송 전까지 편집할 수 있고 ×를 누르면 입력한 글은 유지됩니다. 태그만 보내면 기본 검출 이유를 설명합니다.
@@ -13,7 +17,7 @@
 위험 시작 3초 전부터 표시합니다. [실행·설정 안내](LOCAL_HAZARD_SUBTITLES.md)를 참고하세요.
 MCP는 이 PC의 `http://127.0.0.1:8000/mcp`에서 실행하며 영상 업로드가 필요하지 않습니다.
 
-**위험 유형 설명 RAG:** [JSON 지식그래프](config/hazard_knowledge.json)에서 정의·출처를 검색해 Gemini에 전달하고,
+**위험 유형 설명 RAG (PySide6 플레이어):** [JSON 지식그래프](config/hazard_knowledge.json)에서 정의·출처를 검색해 Gemini에 전달하고,
 생성 설명과 출처를 플레이어에 표시합니다. 최초 유형 생성에 API 요청이 발생하고 이후 캐시를 사용합니다.
 [검색·생성 기록과 수정 방법](HAZARD_TYPE_KNOWLEDGE.md), [실제 RAG 검증 기록](examples/rag_trace_example.json)을 참고하세요.
 RAG 프롬프트는 `langchain-core`의 `ChatPromptTemplate`으로 구성하고, 완성된 메시지를 Gemini API 요청으로 변환해 직접 호출합니다.
@@ -63,7 +67,9 @@ Copy-Item .env.example .env
 FFmpeg가 PATH에 없으면 `imageio-ffmpeg`에 포함된 실행 파일을 사용합니다.
 FFprobe가 있으면 JSON 메타데이터를 사용하고, 없으면 FFmpeg로 길이·해상도·FPS를 조회합니다.
 
-## Gemini 설정
+## Gemini 설정 (PySide6 플레이어)
+
+웹플레이어 서비스에는 필요하지 않습니다. 웹플레이어의 OpenAI 키는 루트 `.env`의 `OPENAI_API_KEY`입니다.
 
 [Google AI Studio](https://aistudio.google.com/api-keys)에서 발급한 API 키를 **PC의 `.env`에만** 입력합니다.
 키를 채팅에 보내거나 저장소에 커밋하지 않습니다. `.env`는 Git에서 제외합니다.
@@ -332,11 +338,11 @@ Colab은 로컬 경로를 읽을 수 없으므로 프레임 전달·인증을 �
 
 ## 장면 채팅의 지식그래프 기반 PDF 검색
 
-7개 출력 유형의 장면 질문에 **위험 유형 → 구현 기준 → 근거 카드 → PDF 문단**을 따라 원문을 검색합니다. 교집합은 휘도 플래시와 빠른 장면 전환의 두 기준으로 탐색을 확장합니다. 장면을 선택하면 검출 유형에서 시작합니다. 자유 질문에서는 유형 이름이나 다국어 E5-small 임베딩으로 시작 유형을 찾습니다. 그래프를 통해 도달한 문단을 SQLite에 보관한 벡터와 코사인 유사도로 정렬합니다.
+8개 출력 유형(동적 공간 패턴은 루미 1.1만)의 장면 질문에 **위험 유형 → 구현 기준 → 근거 카드 → PDF 문단**을 따라 원문을 검색합니다. 교집합은 휘도 플래시와 빠른 장면 전환의 두 기준으로 탐색을 확장합니다. 장면을 선택하면 검출 유형에서 시작합니다. 자유 질문에서는 유형 이름이나 다국어 E5-small 임베딩으로 시작 유형을 찾습니다. 그래프를 통해 도달한 문단을 SQLite에 보관한 벡터와 코사인 유사도로 정렬합니다.
 
 채팅 답변 아래 **그래프 검색 경로**에서 기준·카드·문단 ID와 원문 페이지를 확인할 수 있습니다. 예를 들어 교집합 질문의 빠른 장면 전환 근거는 `교집합 → O02 → O03 → ITU-7 → PDF-ITU-4-1`로 표시됩니다. `config/hazard_research.json`의 기준 간 연결이나 기준에서 근거 카드로 이어지는 연결은 질문 시점에 읽습니다. PDF 문단을 다른 근거 카드에 연결하려면 색인을 다시 만듭니다.
 
-**영상 전체·여러 장면을 다루는 에이전틱 RAG**에서는 현재 영상의 분석 ID를 매 질문에 전달합니다. Gemini가 질문과 각 조회 결과를 보고 다음 도구를 선택합니다. 로컬 MCP 서버의 `ask_hazard_question` 안에서 다음 읽기 전용 도구를 실행합니다.
+**PySide6 플레이어의 영상 전체·여러 장면 에이전틱 RAG**에서는 현재 영상의 분석 ID를 매 질문에 전달합니다. Gemini가 질문과 각 조회 결과를 보고 다음 도구를 선택합니다. 로컬 MCP 서버의 `ask_hazard_question` 안에서 다음 읽기 전용 도구를 실행합니다.
 
 - `summarize_video`는 저장된 모든 검출 구간을 유형별로 집계하고 첫·마지막 번호를 반환합니다. 복수 유형 구간은 각 유형에 한 번씩 셉니다. 같은 최다 건수의 유형도 모두 반환합니다.
 - `read_scenes`는 지정 번호 또는 특정 유형의 첫·마지막 구간을 조회합니다. 채널·관계·간격 계산 방식이 같고 판정창이 하나씩 저장된 두 장면의 전이 횟수·최소 면적·간격 차이를 코드로 계산합니다.
@@ -346,7 +352,7 @@ Colab은 로컬 경로를 읽을 수 없으므로 프레임 전달·인증을 �
 
 답변 아래 **에이전트 조회 기록**에는 실제 도구 이름, 입력값, 결과 요약, 답변 종료가 표시됩니다. 도구별 원본 반환값은 MCP 응답의 `agent_steps`에 포함됩니다. 도구를 고르는 모델 호출과 마지막 답변 생성은 같은 Gemini 모델 및 기존 일일 한도를 공유합니다. 질문당 모델 호출은 최대 6회, 전체 조회 시간은 최대 95초입니다. 모델이나 사용 한도를 이용할 수 없으면 조회한 실제 기록을 표시합니다. 새 위험 분석은 실행하지 않으며, 저장되지 않은 측정값은 확인할 수 없다고 안내합니다.
 
-처음 설치하는 PC에서는 기존 가상환경에 현재 `requirements.txt`를 설치한 뒤 `setup-pdf-rag.cmd`를 실행하세요. 최초 구성 시 고정 버전 모델과 ITU-R BT.1702-3 PDF를 다운로드하고 파일 해시를 검증합니다. 이후 유사도 검색은 CPU에서 오프라인으로 실행됩니다. 선택한 원문을 Gemini에 보내는 답변 생성은 기존 Gemini 설정을 따릅니다.
+처음 설치하는 PC에서는 기존 가상환경에 현재 `requirements.txt`를 설치한 뒤 `setup-pdf-rag.cmd`를 실행하세요. 최초 구성 시 고정 버전 모델과 ITU-R BT.1702-3 PDF를 다운로드하고 파일 해시를 검증합니다. 이후 유사도 검색은 CPU에서 오프라인으로 실행됩니다. 선택한 원문을 보내는 답변 생성은 웹플레이어 챗봇이면 OpenAI(기본), PySide6 플레이어의 장면 질문이면 Gemini 설정을 따릅니다.
 
 Jordan & Vanderheiden, Wilkins, Fisher의 등록된 PDF 판본은 다음처럼 추가할 수 있습니다. `--pdf`를 반복할 수 있고, 재실행할 때 이미 등록한 원문도 함께 색인합니다.
 
@@ -356,12 +362,13 @@ Jordan & Vanderheiden, Wilkins, Fisher의 등록된 PDF 판본은 다음처럼 �
 
 기본 색인 폴더는 `LUMI_DATA_DIR/hazard_subtitles/pdf_rag`입니다. 별도 폴더를 쓰려면 로컬 `.env`의 `LUMI_PDF_RAG_DIR`를 지정하세요. 각 문단의 PDF 페이지·인쇄 쪽·절·근거 코드와 판본 정보는 `config/pdf_evidence.json`에서 관리합니다. 실제 PDF·모델·색인은 로컬 데이터입니다.
 
-채팅에서 “빨간빛이 화면 한구석에서 잠깐 번쩍여도 걸려?”를 입력하면 면적 관련 원문과 페이지를 확인할 수 있습니다. `[장면 1]`을 붙이면 저장된 검출 수치도 함께 조회합니다. 코드 설정·표준 웹페이지 등 PDF가 없는 자료는 기존 근거 카드로 표시합니다. PDF 색인이나 모델을 사용할 수 없을 때도 등록된 유형 질문에는 카드로 답하고 사용한 검색 방식을 표시합니다.
+채팅에서 “빨간빛이 화면 한구석에서 잠깐 번쩍여도 걸려?”를 입력하면 면적 관련 원문과 페이지를 확인할 수 있습니다. `[장면 1]`을 붙이면 저장된 검출 수치도 함께 조회합니다. 근거 카드 링크는 출처 유형별로 만듭니다. 논문·표준 PDF는 문서 제목·쪽·DOI(ITU는 공식 PDF의 해당 쪽), 웹 문서(W3C)는 URL과 조회일, 코드(EA IRIS 설정, 루미 1.1 코드)는 커밋 고정 링크입니다. PDF 색인이나 모델을 사용할 수 없을 때도 등록된 유형 질문에는 카드로 답하고 사용한 검색 방식을 표시합니다.
 
 ## 문제 해결
 
 - **MCP 미연결**: 서버 터미널을 확인하고 `서버 연결`을 누릅니다.
-- **Gemini 키 미설정**: `.env`에 키를 저장한 후 서버와 플레이어를 재시작합니다.
+- **OpenAI 키 미설정(웹플레이어)**: 루트 `.env`의 `OPENAI_API_KEY`를 넣고 루트 MCP 서버를 다시 켭니다. 키가 없어도 분석·건너뛰기·재생은 되고 장면 설명만 없음으로 표시됩니다.
+- **Gemini 키 미설정(PySide6 플레이어)**: `.env`에 키를 저장한 후 서버와 플레이어를 재시작합니다.
 - **인증·할당량 오류**: 키·모델 권한·API 할당량을 확인합니다. 자동으로 Mock으로 전환하지 않습니다.
 - **outside LUMI_ALLOWED_DIRS**: 영상 폴더를 허용 목록에 추가하거나 `media` 안의 복사본을 다시 엽니다.
 - **프레임 한도 초과**: 분석 프레임 한도 또는 최대 구간 길이를 늘립니다. 영상 후반부를 생략하지 않습니다.
@@ -372,6 +379,8 @@ Jordan & Vanderheiden, Wilkins, Fisher의 등록된 PDF 판본은 다음처럼 �
 ## 공식 API 자료
 
 - [MCP Python SDK](https://pypi.org/project/mcp/)
+- [OpenAI Responses API](https://platform.openai.com/docs/api-reference/responses) (웹플레이어 기본)
+- 아래 Gemini 자료는 PySide6 플레이어와 선택 백엔드용입니다.
 - [Gemini 이미지 입력](https://ai.google.dev/gemini-api/docs/generate-content/image-understanding)
 - [Gemini 구조화 출력](https://ai.google.dev/gemini-api/docs/generate-content/structured-output)
 - [Gemini 모델 목록](https://ai.google.dev/gemini-api/docs/models)

@@ -28,7 +28,8 @@
 | 위험 구간 계약·자막 큐·SRT | `server/hazard_subtitles/contracts.py` (`Hazard`, `build_cues`, `to_srt`) |
 | 프레임 추출 | `server/hazard_subtitles/media.py` `extract_jpeg` |
 | 장면 전환 감지 | `server/scenes.py` `detect_scenes` |
-| Gemini 이미지 설명 | `server/hazard_subtitles/gemini.py` `GeminiCaptioner` |
+| 장면 설명·자막 문장·챗봇 답변 (기본: OpenAI `gpt-4.1-mini`, V2.5 M7) | `lumi_pipeline/vlm/openai_backend.py`, `server/hazard_subtitles/openai_client.py`, `rag_generator.py` `OpenAIChatGenerator` |
+| Gemini 이미지 설명 (선택 백엔드, 옛 PySide6 위험 자막) | `server/hazard_subtitles/gemini.py` `GeminiCaptioner` |
 | 유형 지식그래프·근거 카드·PDF RAG | `server/hazard_subtitles/knowledge.py`, `rag.py`, `pdf_rag.py`, `config/*.json` |
 | 작업 큐·캐시·SQLite 패턴 | `server/hazard_subtitles/service.py` `LocalSubtitleService` |
 | MCP 도구 등록 | `server/main.py` `create_server` |

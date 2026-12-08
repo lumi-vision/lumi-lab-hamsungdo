@@ -22,7 +22,7 @@ ALIASES = {
     "동적 공간 패턴": ("동적공간패턴", "동적패턴", "움직이는패턴", "움직이는무늬"),
 }
 DEFAULT_SOURCE = {"O01": "ITU-1", "O02": "ITU-7", "O03": "ITU-7", "O04": "W3C-1",
-                  "O05": "IRIS-1", "O06": "IRIS-1", "O07": "ITU-4"}
+                  "O05": "IRIS-1", "O06": "IRIS-1", "O07": "ITU-4", "O08": "ITU-4"}
 ANSWER_SECONDS = 55  # 답변 생성 한도. 플레이어·웹은 MCP 요청 전체에 120초를 준다(V2.5 M8).
 # 안전 여부를 묻는 질문(V2.5 M8). "안전 간격" 같은 기술 용어는 걸리지 않게 "안전해/하/한/성"만 본다.
 SAFETY_QUESTION = re.compile(r"안전(?:해|하|한|성)|괜찮|봐도|볼\s*수\s*있|시청해도|시청할\s*수|위험하지\s*않|"
@@ -167,8 +167,8 @@ async def answer_scene_question(service, question, job_id=None, event_id=None, p
                 "unavailable": []}
     graph = load_graph()
     cards, rules = research.cards, research.rules
-    # 지식 그래프에 구현 규칙이 아직 없는 유형(예: 루미 1.1의 동적 공간 패턴)은 정의만 쓰고, 기준·근거 카드는
-    # "확인하기 어려운 항목"으로 남긴다(K-1에서 채움).
+    # 연구 그래프에 구현 규칙이 없는 유형은 정의만 쓰고, 기준·근거 카드는 "확인하기 어려운 항목"으로 남긴다.
+    # (동적 공간 패턴은 K-1에서 O08 규칙과 루미 1.1 코드 출처 LUMI11-1을 넣었다.)
     unavailable = [{"item": f"{label} 구현 기준·근거 카드",
                     "reason": "지식 그래프에 아직 등록되지 않아 정의만 설명할 수 있어요."}
                    for label in labels if label not in rules]
@@ -180,14 +180,14 @@ async def answer_scene_question(service, question, job_id=None, event_id=None, p
     def add_card(card):
         cid = card["id"]
         facts[cid] = {k: card[k] for k in ("title", "claim", "condition", "value", "limit", "location", "kind")}
-        links[cid] = {"title": cid + " · " + card["title"] + " · " + card["location"],
-                      "url": card["url"] or card["card"]}
+        links[cid] = research.source_link(cid)
 
     for label in expanded:
         rule = rules[label]
         facts[rule["id"]] = {"유형": label, "기준 성격": rule["kind"], "정의": graph.lookup(label).description,
                               "구현": rule["method"], "조건": rule["bounds"], "한계": rule["limit"]}
-        links[rule["id"]] = {"title": rule["id"] + " · " + label + " 구현 기준", "url": rule["url"]}
+        # 구현 규칙은 LUMI 자체 문서라 원문 링크가 없다(옛 Notion 링크는 K-1에서 지웠다).
+        links[rule["id"]] = {"title": rule["id"] + " · " + label + " 구현 기준", "url": ""}
         candidates = [cards[c] for c in rule["sources"]]
         candidates.sort(key=lambda c: source_score(question, c, DEFAULT_SOURCE[rule["id"]]), reverse=True)
         for card in candidates[:2]:

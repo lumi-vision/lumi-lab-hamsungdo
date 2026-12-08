@@ -370,9 +370,9 @@ M3에서 `detections`로 옮길 때는 판정 열을 뺀다. 이런 열은 1.0�
 1. **재생 위치는 구간 id로만 넘긴다.** 위치가 이 작업의 위험 구간 안이고 그 구간의 장면 설명이 끝났을 때만 `segment_id`를 쓴다. 구간이 겹치면 질문에 적힌 유형, 없으면 가장 짧은 구간을 고르고 다른 유형이 겹쳐 있다고 알린다. 보정본 화면에서 물어도 원본 시각의 원본 구간 기준이다(보정본에만 남은 위험이면 그 유형 설명으로 답하고, "구간 없음"이라 하지 않는다).
 2. **답은 그 작업의 엔진 기준이다.** 웹은 그 작업의 `pipeline_engine`이 모델과 같을 때만 파이프라인을 쓰고, 루트 답의 `pipeline.job_id`·`engine`(영상 전체면 `engines` 전부)이 다르면 보여주지 않는다(`mismatch`). 루미 1.0은 `동적 공간 패턴`을 검사하지 않는다는 안내(V02)도 붙인다.
 3. **안전하다고 하지 않는다.** 구간 밖 질문에는 "검출되지 않았다고 해서 안전이 보장되지는 않아요"를 붙인다. 안전 질문에는 루트가 고정 안내를 맨 앞에 넣고, 생성 답변이 안전을 단정하면 버리고 근거로만 정리한다(`generation_error`에 이유). 위험 구간이 0개인 영상도 "위험 구간이 없어요" + 같은 안내다.
-4. **지어내지 않는다.** 근거 계산 실패·시간 초과, 장면 설명이 없는 구간, 지식 그래프에 아직 규칙이 없는 유형(지금은 `동적 공간 패턴`, K-1에서 채움)은 `unavailable`로 사유와 함께 보낸다. 웹은 받은 것을 그대로 보여준다.
+4. **지어내지 않는다.** 근거 계산 실패·시간 초과, 장면 설명이 없는 구간, 지식 그래프에 아직 규칙이 없는 유형(M8 당시 `동적 공간 패턴`, K-1에서 O08로 채움)은 `unavailable`로 사유와 함께 보낸다. 웹은 받은 것을 그대로 보여준다.
 5. **장애는 챗봇 안에만.** MCP 꺼짐(`unreachable`), 미연결·같은 PC가 아닌 주소(`not_connected`), 120초 초과(`timeout`), 도구 오류(`server_error`)는 HTTP 200 오류 답변이고 "재생·건너뛰기·자막은 그대로 쓸 수 있어요"를 붙인다. OpenAI 실패·시간 초과(55초)·한도 초과·키 없음은 오류가 아니라 근거 답변(`fallback`/`retrieved`) + `generation_error`다. 자동 재시도는 하지 않는다.
-6. 출처 링크는 지금 Notion일 수 있다. K-1에서 논문 링크로 바뀌어도 웹은 `title`·`url`을 그대로 옮기므로 바꿀 것이 없다. `http(s)`가 아닌 주소는 링크로 만들지 않는다.
+6. 출처 링크는 루트가 정한 `title`·`url`을 그대로 옮긴다(K-1부터 Notion이 아니라 논문 DOI·PDF 쪽, 웹 문서 URL, 커밋 고정 코드 링크). `http(s)`가 아닌 주소는 링크로 만들지 않는다.
 
 **확인한 것** (가짜 OpenAI·가짜 MCP, 실제 OpenAI 호출 없음)
 - 루트 `tests/pipeline/test_pipeline_chat.py`(새, 20개): 1.0·1.1 구간·영상 답변이 자기 엔진 이름·버전만 쓰고 다른 버전 이름이 없음, A01 집계(구간 2개, 유형별 범위), 생성 답변의 안전 단정 거절 → fallback, 구간 0개 영상은 생성 모델을 부르지 않음, 장면 설명 실패·근거 계산 시간 초과 → `unavailable`, 규칙 없는 유형, `hazard_types` 검사, 키 없음·한도 초과·답변 55초 초과 → 근거 답변과 사유.
@@ -380,6 +380,36 @@ M3에서 `detections`로 옮길 때는 판정 열을 뺀다. 이런 열은 1.0�
 - 웹 `tests/test_hazard_chat.py`(새, 11개): A01(구간 안 → `segment_id`, 영상 전체 → `pipeline_job_id`만, 구간 밖 → id 없이 유형 질문 + 안전 보증 아님 안내), 1.0·1.1 분리와 다른 엔진·작업·섞인 답 버림, 설명 없는 구간·진행 중·실패·다른 엔진 결과·겹친 구간·보정본 화면·실험 모델, 출처(웹 주소만 링크)·`unavailable`·`generation_error` 그대로 전달, MCP 꺼짐·무응답(시간 초과)·도구 오류·이상한 응답·예외 → 챗봇만 오류이고 재생·건너뛰기·작업 목록은 그대로, 미연결·다른 PC 주소, 600자 제한, 웹 코드에 OpenAI·`hazard_mcp`·`hazard_rag`가 없음.
 - 웹 `tests/test_pipeline_adapter.py::test_real_mcp_server_explains_the_lumi_segments`: 실제 루트 MCP 서버(가짜 VLM)에 구간·영상·구간 밖·유형 질문, 서버를 끈 뒤 챗봇만 `unreachable`이고 건너뛰기는 저장 사본으로 동작. 옛 `test_app.py::test_hazard_chat_uses_current_model_and_view_with_real_mcp`(옛 `hazard_mcp`용)는 이 테스트로 바꿨다.
 - `node tests/test_chat_reply.cjs`(새, 7개): 머리글, 출처 링크 규칙, 확인하기 어려운 항목, fallback 사유, 안내, 오류, 깨진 응답.
+
+### K-1: 근거 출처를 Notion에서 원문으로 (루트)
+
+명세 13 §4·§5 K-1(완료 조건 K03·K04). 웹플레이어 코드는 바꾸지 않았다. 웹 챗봇은 루트 답의 `sources[]`(`title`, `url`)를 그대로 옮기므로 링크가 자동으로 바뀐다.
+
+| 파일 | 변경 | 이유 |
+| --- | --- | --- |
+| `config/pdf_evidence.json` | JOR 문서에 JOR-4 구절 추가(PDF 7쪽, 인쇄 17:7, Table 1, 시작·끝 문구만). 기존 `PDF-JOR-1`~`5` 번호를 지키려고 맨 뒤에 넣어 `PDF-JOR-6`. `passage_metadata`에 `PDF-JOR-6` 주제, `topics`에 `O08` | 4.1 |
+| `config/hazard_research.json` | 카드마다 `card`(Notion) 대신 `evidence`(출처 유형). pdf 카드 17개는 `{"source_type": "pdf", "document_id", "passage_index": [구절 번호]}`(번호는 `pdf_evidence.json`의 1부터 센 순서, 카드가 여러 구절이면 여러 개). W3C-1은 `web_snapshot`(URL, 조회일 2026-12-08, 절 "Intent · Note (new in WCAG 2.2)"), IRIS-1은 `code`(electronicarts/IRIS `config/appsettings.json` 28–34줄, 커밋 `6b901de` 고정). 규칙 7개의 `url`(모두 Notion) 삭제 | 4.2·4.3 |
+| 같은 파일 | 동적 공간 패턴 규칙 `O08`(루미 1.1 전용)과 코드 출처 카드 `LUMI11-1`(kim-gwanuk `d7b1e87`의 `웹플레이어/colab/lumi11/vdcoreps/spatial_stft.py` 890–968줄 움직임 판정, 경계값 `config.py` 176–180줄). O08 출처는 ITU-4(정지·동적 패턴 조항)와 LUMI11-1 | 챗봇이 동적 공간 패턴 기준을 "확인하기 어려운 항목"으로 답하던 문제 |
+| `server/hazard_subtitles/research_graph.py` | `ResearchGraph.source_link(card_id)`: pdf는 문서 제목 + PDF 쪽(인쇄 쪽) + DOI(DOI가 없는 ITU는 공식 PDF의 `#page=`), web_snapshot은 URL + 조회일, code는 커밋 고정 링크(`#L시작-L끝`). 출처 유형이 없는 카드는 DOI만 | 4.3·4.4 |
+| `server/hazard_subtitles/chat.py`, `video_chat.py` | `card["url"] or card["card"]` → `source_link`. 구현 규칙(O01~O08) 링크는 주소 없이 제목만. `DEFAULT_SOURCE`에 O08 | 4.3 |
+| `server/hazard_subtitles/index_pdfs.py` | `ResearchGraph`에 문서 목록 전달, 오류 문구 "노션 근거" → "근거 카드" | |
+| `tests/test_research_sources.py` (새, 6개) | K03: 카드마다 출처 유형과 필수 필드, Notion 없음, 구절↔카드 양방향 연결, 모든 카드가 규칙 출처. 출처 유형별 링크. LUMI11-1 줄 범위가 실제 코드(`web_player/colab/lumi11`, d7b1e87 사본)의 움직임 판정·경계값과 맞음. 8개 유형 모두 챗봇 출처에 Notion 없음. K04: 로컬 PDF의 sha256과 구절 경계(색인 코드와 같은 방식, PDF가 없으면 건너뜀) | K03·K04 |
+| `tests/test_pdf_rag.py`, `tests/pipeline/test_pipeline_chat.py` | 규칙 8개. 규칙 없는 유형 테스트는 O08을 뺀 그래프로, 동적 공간 패턴 기준 답변 테스트 추가 | |
+
+**정한 부분**
+1. **W79-1·W79-2는 손대지 않았다**(사용자 지시). 두 카드에는 `evidence`가 없고 옛 `card` 필드가 그대로 남아 있다. 링크 함수는 `card`를 읽지 않으므로 화면에는 DOI(`doi.org/10.1093/brain/102.1.1`)만 나간다. K03 테스트는 이 두 카드를 예외로 둔다.
+2. **W3C-1 사본은 아직 저장하지 않았다.** 명세 4.2의 `web_snapshot`은 저장한 사본과 sha256을 요구하지만, 파일 내려받기는 사용자 확인이 필요해 `snapshot`·`sha256`을 `null`로 두었다. 2026-12-08에 페이지를 열어 절 제목과 값(R/(R+G+B) ≥ 0.8, 색도 차 > 0.2)만 확인했다.
+3. **IRIS 커밋.** 카드를 만든 시점의 커밋은 기록이 없다. 2026-12-08 기준 `config/appsettings.json`을 마지막으로 바꾼 커밋 `6b901de`에서 값(Max 6, Min 4, ExtendedFailSeconds 4, ExtendedFailWindow 5)을 확인하고 그 커밋에 고정했다. 이전 커밋 `d96978a`도 값은 같다.
+4. **동적 공간 패턴 근거.** 문헌 쪽 근거는 ITU-4(움직이는·진동하는 패턴 >25%)다. 움직임 경계값(0.5 Hz·15°/s·8 cd/m²·IoU 0.90)은 루미 1.1 설계값이라 코드 출처(LUMI11-1)로만 보여주고 문헌 값처럼 쓰지 않는다. 움직임 판정 코드에 ITU가 예외로 두는 "한 방향으로 매끄럽게 흐르는 패턴" 구분이 없다는 점을 규칙의 한계에 적었다.
+5. **구현 규칙 링크.** O01~O08은 LUMI 자체 규칙이라 원문이 없다. 옛 Notion 링크를 지우고 제목만 보낸다(웹은 `url`이 `null`이면 링크 없이 제목만, PySide6 플레이어는 `https`가 아니면 표시하지 않음).
+
+**PDF 색인 다시 만들기**: `setup-pdf-rag.cmd --pdf <JOR PDF>`(또는 `python -m server.hazard_subtitles.index_pdfs --pdf ...`). 이 PC에서 다시 만든 결과: 구절 18조각, 위험 유형 8개(ITU·FLA·HAR·JOR 4문서. W05·F25는 로컬 PDF가 없어 빠짐). 색인·PDF는 `data/` 아래 로컬 데이터라 커밋하지 않는다.
+
+**확인한 것**: 실제 색인 스모크 테스트(`LUMI_TEST_PDF_RAG_DIR`)에서 "밝기가 번쩍일 때 화면까지 동시에 바뀌면…" 질문은 휘도 플래시(0.8646)와 교집합(0.8630)의 차이가 모호 기준(0.002)보다 작아 유형을 정하지 못한다. 두 유형의 주제 문장과 질문 벡터는 K-1에서 바뀌지 않았으므로 K-1 전부터 있던 문제다(평소 테스트에서는 건너뛰는 테스트).
+
+## 실행 환경
+
+루미 분석은 **원본 검사와 보정 검증 모두** FFmpeg·ffprobe가 필요하다(`colab/b2_video.py`의 `probe`가 시작할 때 프레임 시각을 읽는다). 없으면 작업이 `B2 분석에는 FFmpeg와 ffprobe가 필요합니다.`로 실패한다. `winget install Gyan.FFmpeg`로 설치한 뒤, 웹플레이어를 켠 창의 PATH에 없으면 웹 `.env`의 `LUMI_B2_FFMPEG_DIR`에 `ffmpeg.exe`·`ffprobe.exe`가 있는 `bin` 폴더를 넣는다.
 
 ## 테스트 실행
 
@@ -398,7 +428,7 @@ node tests\test_chat_reply.cjs
 ```
 
 실제 루미 엔진 테스트(`tests/test_measurements.py`의 `test_real_engines_*`)는 `LUMI_B2_PYTHON`에 torch·OpenCV·pandas가 있는 Python을 지정했을 때만 돈다. 합성 영상으로 다음을 실행한다.
-- 1.0·1.1을 각각 원본 검사·보정 모드로 실행한다. 보정 모드는 FFmpeg 없이 감광 후보를 만들기 직전에 멈춘다.
+- 1.0·1.1을 각각 원본 검사·보정 모드로 실행한다. 테스트는 `ffprobe` 확인을 대역으로 바꿔 FFmpeg 없이 돌고, 보정 모드는 감광 후보를 만들기 직전에 멈춘다. 실제 실행에는 두 모드 모두 FFmpeg가 필요하다(아래 "실행 환경").
 - `적색 플래시`만 검사해서 다른 유형의 열이 `null`이 되는지 확인한다.
 
 ```powershell

@@ -2,16 +2,54 @@
 
 import json
 from collections import defaultdict, deque
+from urllib.parse import quote
 
 from shared.config import PROJECT_ROOT
 
 
+def code_url(evidence):
+    """커밋에 고정한 GitHub 링크와 줄 범위."""
+    first, last = evidence["lines"]
+    return (f"https://github.com/{evidence['repository']}/blob/{evidence['commit']}/"
+            f"{quote(evidence['path'])}#L{first}-L{last}")
+
+
 class ResearchGraph:
-    def __init__(self, research, passage_metadata):
+    def __init__(self, research, passage_metadata, documents=()):
         self.rules = {rule["label"]: rule for rule in research["rules"]}
         self.rules_by_id = {rule["id"]: rule for rule in research["rules"]}
         self.cards = {card["id"]: card for card in research["sources"]}
         self.passage_metadata = passage_metadata
+        self.documents = {doc["id"]: doc for doc in documents}
+
+    def source_link(self, card_id):
+        """근거 카드의 원문 링크(명세 13 §4.3). 출처 유형마다 만들고 Notion 카드 링크는 쓰지 않는다.
+        pdf: 문서 제목 + 쪽 + DOI(또는 공식 URL), web_snapshot: URL + 조회일, code: 커밋 고정 링크."""
+        card = self.cards[card_id]
+        head = f"{card_id} · {card['title']}"
+        evidence = card.get("evidence")
+        if evidence is None:
+            # 출처 유형을 아직 정하지 않은 카드(W79-1·2)는 DOI만 건다.
+            return {"title": f"{head} · {card['location']}", "url": card["url"] or ""}
+        kind = evidence["source_type"]
+        if kind == "pdf":
+            doc = self.documents[evidence["document_id"]]
+            passages = [doc["passages"][i - 1] for i in evidence["passage_index"]]
+            pages = sorted({p[0] for p in passages})
+            printed = [p[1] for p in passages if p[1] != "표기 없음"]
+            where = f"PDF {'·'.join(map(str, pages))}쪽"
+            if printed:
+                where += f" (인쇄 {', '.join(dict.fromkeys(printed))})"
+            url = doc["url"] + (f"#page={pages[0]}" if doc["url"].lower().endswith(".pdf") else "")
+            return {"title": f"{head} · {doc['title']} · {where}", "url": url}
+        if kind == "web_snapshot":
+            return {"title": f"{head} · {evidence['section']} · {evidence['retrieved']} 조회", "url": evidence["url"]}
+        if kind == "code":
+            first, last = evidence["lines"]
+            name = evidence["path"].rsplit("/", 1)[-1]
+            return {"title": f"{head} · {evidence['repository']} {name} {first}–{last}줄 · 커밋 {evidence['commit'][:7]}",
+                    "url": code_url(evidence)}
+        raise ValueError(f"알 수 없는 출처 유형입니다: {kind}")
 
     def walk_rules(self, topics):
         """Yield (starting hazard type, rule path), including each component."""
@@ -50,4 +88,4 @@ class ResearchGraph:
 def load_research_graph():
     research = json.loads((PROJECT_ROOT / "config/hazard_research.json").read_text(encoding="utf8"))
     manifest = json.loads((PROJECT_ROOT / "config/pdf_evidence.json").read_text(encoding="utf8"))
-    return ResearchGraph(research, manifest["passage_metadata"])
+    return ResearchGraph(research, manifest["passage_metadata"], manifest["documents"])
