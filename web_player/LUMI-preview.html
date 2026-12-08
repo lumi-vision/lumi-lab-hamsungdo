@@ -1394,10 +1394,11 @@ function jobIsActive(job) {
 "use strict";
 // V2.5 M8 (spec 05 §4.1, A01): what one chatbot answer shows, from the /api/hazard-chat response
 // (server/hazard_chat.py, root MCP ask_hazard_question). No DOM here, so a new UI can reuse it as is.
-// Order: a small heading (engine · scope) → notices (no detection is not safety, overlapping types, corrected view)
-// → the answer → "확인하기 어려운 항목" (evidence that is missing or could not be computed; never made up)
-// → why no AI answer was made (key missing, daily limit, timeout) → sources (title always, link only for web pages).
-const CHAT_SCOPE_LABELS = {segment: "이 구간", video: "영상 전체", type: "위험 유형 설명"};
+// Order: a small heading (engine · the result answered from · scope) → notices (no detection is not safety,
+// overlapping types, corrected view) → the answer → "확인하기 어려운 항목" (evidence that is missing or could not be
+// computed; never made up) → why no AI answer was made (key missing, daily limit, timeout) → sources (title always,
+// link only for web pages).
+const CHAT_SCOPE_LABELS = {segment: "이 구간", video: "영상 전체", type: "위험 유형 설명", no_result: "분석 결과 미선택"};
 
 function chatIsText(value) {
   return typeof value === "string" && value.trim() !== "";
@@ -1422,7 +1423,7 @@ function chatReplyView(response) {
     ? "AI 답변을 만들지 못해 검색한 근거로만 정리했어요" + (generationError ? " (" + generationError + ")" : "") + "."
     : null;
   return {
-    heading: error ? "" : [value.engine, CHAT_SCOPE_LABELS[value.scope]].filter(chatIsText).join(" · "),
+    heading: error ? "" : [value.engine, value.result?.label, CHAT_SCOPE_LABELS[value.scope]].filter(chatIsText).join(" · "),
     notices: list(value.notices).filter(chatIsText),
     text: chatIsText(value.text) ? value.text : "답을 받지 못했어요.",
     error,

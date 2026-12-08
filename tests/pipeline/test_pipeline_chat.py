@@ -138,6 +138,67 @@ def test_answers_that_do_not_claim_safety_pass():
         assert chat_result({"answer": reply, "source_ids": ["R1"]}, ["R1"]) == (reply, ["R1"])
 
 
+# --- "검출 없음" 단정 금지(2026-12-08 리허설) -----------------------------------------------------------------------
+
+ABSENCE = "현재 영상에서 검출된 위험 유형이 없습니다. 휘도 플래시 등 위험 유형이 관측되지 않았습니다."
+
+
+class ScriptedChat:
+    """가짜 답변 생성기: 정한 답을 그대로 돌려준다(OpenAI를 부르지 않는다)."""
+
+    def __init__(self, reply):
+        self.reply = reply
+        self.calls = 0
+
+    async def generate_chat(self, context):
+        self.calls += 1
+        return self.reply, ["O01"]
+
+
+def scripted(reply):
+    generator = ScriptedChat(reply)
+    return generator, SimpleNamespace(data_dir=None, rag=SimpleNamespace(generator=generator),
+                                      configuration_message=None, _consume_request=lambda: None)
+
+
+@pytest.mark.parametrize("reply", [ABSENCE, "이 영상에는 위험이 없어요.", "적색 플래시는 검출되지 않았어요.",
+                                   "휘도 플래시 기준을 넘는 변화가 관측되지 않았습니다."])
+def test_absence_claims_are_recognised(reply):
+    assert chat_module.absence_claim(reply)
+
+
+@pytest.mark.parametrize("reply", ["검출되지 않았다고 해서 안전이 보장되지는 않아요.",
+                                   "이 결과에 없다고 해서 그 위험이 없다는 뜻은 아니에요.",
+                                   "루미 1.0은 동적 공간 패턴을 검사하지 않아 검출되지 않아요.",
+                                   "휘도 플래시는 밝기가 1초에 3번 넘게 크게 바뀌는 유형이에요."])
+def test_caveats_and_type_explanations_are_not_absence_claims(reply):
+    assert not chat_module.absence_claim(reply)
+
+
+async def test_type_answers_never_say_that_nothing_was_detected():
+    # 리허설 재현: 작업 정보 없는 유형 설명(웹이 hazard_types만 넘김)에 생성 답변이 "검출된 위험 유형이 없습니다"라고 썼다.
+    generator, service = scripted(ABSENCE)
+    answer = await answer_question(service, "현재 영상에서 검출된 위험", hazard_types=["휘도 플래시"])
+    assert generator.calls == 1
+    assert answer["mode"] == "fallback" and answer["generation_error"] == chat_module.ABSENCE_REJECTED
+    assert not chat_module.absence_claim(answer["text"]) and "관측되지 않" not in answer["text"]
+    assert answer["text"].startswith("휘도 플래시 ·") and answer["sources"]          # 근거 정리 답변
+    # 안전 보증이 아니라는 단서가 붙은 문장과 유형 설명은 그대로 쓴다.
+    _, service = scripted("휘도 플래시는 밝기가 빠르게 반복되는 유형이에요. 검출되지 않았다고 해서 안전이 보장되지는 않아요.")
+    kept = await answer_question(service, "휘도 플래시가 뭐야?", hazard_types=["휘도 플래시"])
+    assert kept["mode"] == "generated" and kept["generation_error"] is None
+
+
+async def test_answers_with_segment_records_never_say_that_nothing_was_detected():
+    # 구간 기록이 있는 답(구간·영상 전체)에서 "검출 없음"은 기록과 다르다. 0개일 때는 생성 모델 없이 기록으로 답한다
+    # (test_a01_without_segments_is_not_called_safe_and_sends_nothing).
+    _, service = scripted("이 구간에서 적색 플래시는 검출되지 않았어요.")
+    answer = await answer_scene_question(service, "적색 플래시도 있어?", _event=FLASH_EVENT,
+                                         _observations=["판정 · 루미 1.0 규칙 엔진(LUMI)이(가) 휘도 플래시(으)로 판정."])
+    assert answer["mode"] == "fallback" and answer["generation_error"] == chat_module.ABSENCE_REJECTED
+    assert "검출되지 않았어요" not in answer["text"] and "이 장면의 검출 기록" in answer["text"]
+
+
 async def test_safety_question_without_a_topic_still_gets_the_note():
     answer = await answer_scene_question(NO_GENERATOR, "이거 봐도 돼?")
     assert answer["mode"] == "clarify" and answer["text"].startswith(SAFETY_NOTE)

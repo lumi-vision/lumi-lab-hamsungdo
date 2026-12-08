@@ -30,6 +30,21 @@ SAFETY_QUESTION = re.compile(r"안전(?:해|하|한|성)|괜찮|봐도|볼\s*수
                              r"위험이?\s*없|문제\s*없|무해|안심")
 SAFETY_NOTE = ("LUMI는 검사한 위험 유형의 기준에 맞는 구간만 표시해요. 위험이 검출되지 않았다고 해서 안전이 "
                "보장되지는 않으며, LUMI는 영상이 안전한지 판단하지 않아요.")
+# 생성 답변의 "검출 없음" 단정(2026-12-08 리허설). "검출 없음"은 실제 구간 기록이 0개일 때만 기록 그대로 말한다
+# (answer_pipeline_video_question, 생성 모델을 부르지 않음). 그 밖의 생성 답변이 말하면 쓰지 않고 근거로만 정리한다.
+ABSENCE_CLAIM = re.compile(r"검출되지\s*않|관측되지\s*않|위험\s*유형이\s*없|위험이\s*없")
+# 같은 문장에 안전 보증이 아니라는 단서가 있으면 단정이 아니다(예: "검출되지 않았다고 해서 안전이 보장되지는 않아요").
+ABSENCE_CAVEAT = re.compile(r"보장되지(?:는|도)?\s*않|보장하지(?:는)?\s*않|보장(?:되는|하는)\s*(?:것은|건)\s*아니|"
+                            r"뜻(?:은|이)\s*아니|의미(?:하지\s*않|는\s*아니)|(?:다|라)고\s*해서|더라도|검사하지\s*않")
+ABSENCE_REJECTED = "생성된 답변이 구간 기록으로 확인되지 않은 '검출 없음'을 말해 쓰지 않았습니다."
+
+
+def absence_claim(text):
+    """문장 하나라도 단서 없이 위험이 검출되지 않았다고(없다고) 말하면 True."""
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+", text or ""):
+        if ABSENCE_CLAIM.search(sentence) and not ABSENCE_CAVEAT.search(sentence):
+            return True
+    return False
 
 
 def named_types(question):
@@ -285,6 +300,8 @@ async def answer_scene_question(service, question, job_id=None, event_id=None, p
                     service._consume_request()
                     decision = await generator.generate_chat(context)
                 reply, citations = decision
+                if absence_claim(reply):   # 유형 설명에는 이 영상의 기록이 없고, 구간 기록이 있으면 0개가 아니다
+                    raise RagGenerationError(ABSENCE_REJECTED)
                 selected, text, mode = citations, reply, "generated"
                 if review and options:
                     agent_steps.append({"action": "answer"})

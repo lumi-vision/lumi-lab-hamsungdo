@@ -28,6 +28,18 @@ const tests = {
     assert.equal(chat.chatReplyView(answer({scope: "type", engine: null})).heading, "위험 유형 설명");
   },
 
+  "the heading names the analysis result the answer is built on"() {
+    const result = {job_id: "job-1", analysis_mode: "verify", label: "보정 검증 결과"};
+    assert.equal(chat.chatReplyView(answer({scope: "video", engine: "루미 1.0", result})).heading,
+      "루미 1.0 · 보정 검증 결과 · 영상 전체");
+    assert.equal(chat.chatReplyView(answer({result: {label: "원본 검사 결과(선택한 2개 유형)"}})).heading,
+      "루미 1.1 · 원본 검사 결과(선택한 2개 유형) · 이 구간");
+    // No result shown on the screen: the fixed answer says so; a broken result value is left out.
+    assert.equal(chat.chatReplyView(answer({scope: "no_result", engine: "루미 1.0", result: null})).heading,
+      "루미 1.0 · 분석 결과 미선택");
+    assert.equal(chat.chatReplyView(answer({result: "보정"})).heading, "루미 1.1 · 이 구간");
+  },
+
   "sources are shown; only http(s) addresses become links"() {
     const view = chat.chatReplyView(answer({sources: [
       {title: "R1 · 휘도 플래시 구현 기준", url: "https://www.itu.int/rec/R-REC-BT.1702"},

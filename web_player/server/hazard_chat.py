@@ -7,8 +7,15 @@ The web decides what a question is about and passes the matching ids to the root
   original timeline, spec 03 §0).
 - video: a question about the whole video ("이 영상", "몇 개", "전체") of a job whose pipeline finished
   → `pipeline_job_id` only; the root counts the real segment records.
-- type: everything else (no segment at the position, no pipeline, nothing analysed) → a hazard-type explanation,
-  with the segment's types as `hazard_types` when the position is inside an undescribed segment.
+- type: everything else (no segment at the position, no pipeline) → a hazard-type explanation, with the segment's
+  types as `hazard_types` when the position is inside an undescribed segment.
+- no_result: the question points at the video ("현재 영상", "이 장면", "검출된", "구간", "몇 개", a playback position)
+  but no analysis result is shown on the screen → a fixed answer without the root or any LLM (2026-12-08 rehearsal:
+  a type explanation without the job's records said "no hazard was detected").
+
+Which result: the one the player shows (`analysis_job_id`, app.js `chosenJob`). The chatbot never picks another
+completed analysis by itself; it says which results exist and that 처리 내역 '보기' opens one. Every answer built on
+a result names it (`result.label`, e.g. "보정 검증 결과") next to the engine in the heading.
 
 The answer is always about this job's own engine (루미 1.0 or 1.1): a reply about another engine or another
 pipeline job is not shown. A position without a detected segment is never called safe. When the root MCP server is
@@ -28,7 +35,13 @@ from server.pipeline_adapter import NoResponse, PipelineError, unreachable
 QUESTION_MAX = 600       # the root keeps the same limit
 CHAT_SECONDS = 120       # whole request; the root itself stops answer generation after 55 seconds
 VIDEO_TERMS = ("영상", "전체", "몇 개", "몇개", "모두", "모든", "총 ")
-SCENE_TERMS = ("이 장면", "이장면", "이 구간", "이구간", "여기", "지금", "현재", "이 부분", "이부분")
+# A scene is meant only when a scene word follows the pointer (이 장면, 지금 구간, 현재 위치) or with "여기".
+# "현재 영상" is the whole video (bare "현재"/"지금" used to make it a type question).
+SCENE_POINTER = re.compile(r"(?<![가-힣])(?:이|현재|지금)\s*(?:장면|구간|부분|위치)|여기")
+# Words that ask about this video's analysis rather than about a hazard type in general (compared without spaces).
+VIDEO_REFERENCES = ("영상", "구간", "몇개", "검출된", "검출됐", "검출되었", "검출돼", "검출한", "검출결과", "검출기록")
+NO_RESULT = "이 영상의 분석 결과가 선택돼 있지 않아요. 처리 내역에서 결과를 열고 다시 물어봐 주세요."
+MODE_LABELS = {"detect": "원본 검사 결과", "verify": "보정 검증 결과"}
 KEEP_WORKING = "재생·건너뛰기·자막은 그대로 쓸 수 있어요."
 NOT_SAFE = "검출되지 않았다고 해서 안전이 보장되지는 않아요."
 MODES = ("generated", "fallback", "retrieved", "recorded", "clarify")
@@ -49,12 +62,14 @@ class HazardQuestion(BaseModel):
 
 @dataclass
 class ChatPlan:
-    scope: Literal["segment", "video", "type"]
+    scope: Literal["segment", "video", "type", "no_result"]
     arguments: dict
     notices: list = field(default_factory=list)
     model_id: str | None = None        # the job's LUMI engine (web model id)
     segment: DangerSegment | None = None
     pipeline_job_id: str | None = None
+    result: dict | None = None         # the analysis result the answer is built on (shown in the heading)
+    answer: str | None = None          # a fixed answer: the root is not asked
 
 
 def compact(text):
@@ -74,11 +89,46 @@ def named_types(question):
 
 
 def is_video_question(question):
-    return any(term in question for term in VIDEO_TERMS) and not any(term in question for term in SCENE_TERMS)
+    """A question about the whole video ("이 영상 …", "현재 영상 …", "전체 …"), not about one scene."""
+    return any(term in question for term in VIDEO_TERMS) and not SCENE_POINTER.search(question)
+
+
+def refers_to_video(question):
+    """The question asks about this video's analysis (its scenes, segments or detections), not a type in general."""
+    text = compact(question)
+    return (is_video_question(question) or bool(SCENE_POINTER.search(question))
+            or any(term in text for term in VIDEO_REFERENCES))
 
 
 def engine_label(model_id):
     return B2_MODELS[model_id]["name"] if model_id in B2_MODELS else None
+
+
+def result_info(job):
+    """Which analysis result an answer is built on: its job, analysis range and, for a partial check, its types."""
+    mode = job.get("analysis_mode") or "verify"
+    label = MODE_LABELS.get(mode, "분석 결과")
+    types = job.get("hazard_types")
+    if isinstance(types, list) and len(types) < len(B2_HAZARD_TYPES.get(job.get("model_id"), [])):
+        label += f"(선택한 {len(types)}개 유형)"
+    return {"job_id": job["id"], "analysis_mode": mode, "label": label}
+
+
+def no_result_plan(body, available, experimental=False):
+    """A question about the video without a shown result: say so, list what exists, never ask an LLM."""
+    model_id = body.model_id if body.model_id in B2_MODELS else None
+    engine = engine_label(model_id)
+    if not body.video_id:
+        notices = ["열린 영상이 없어요. 영상을 열고 분석 결과를 연 뒤 물어봐 주세요."]
+    elif experimental:
+        notices = ["이 모델의 결과는 LUMI 판정이 아니라서 챗봇이 쓰지 않아요. 루미 1.0 또는 1.1 결과를 열어 주세요."]
+    elif available:
+        shown = ", ".join(f"{engine} {result_info(job)['label']}(위험 구간 {len(saved_segments(job))}개)"
+                          for job in available[:3])
+        notices = [f"이 영상에는 {shown}이(가) 있어요. 처리 내역에서 그 결과의 '보기'를 누르면 그 결과로 답해요."]
+    else:
+        notices = [f"이 영상은 아직 {engine or '이 모델'}(으)로 분석을 마치지 않았어요."]
+    return ChatPlan("no_result", {}, notices, model_id=model_id, answer=NO_RESULT)
 
 
 def seconds(value):
@@ -149,15 +199,18 @@ def choose_segment(segments, question):
     return min(preferred, key=lambda segment: (segment.end - segment.start, segment.start))
 
 
-def plan_question(body, job):
-    """What to ask the root MCP server, and the notices the player shows above the answer."""
+def plan_question(body, job, available=(), experimental=False):
+    """What to ask the root MCP server, and the notices the player shows above the answer.
+
+    `job` is the analysis result shown on the screen (None when nothing is shown); `available` are this video's other
+    completed results of the model, named when the question is about the video but nothing is shown.
+    """
     question = body.question
     base = {"question": question, "previous_topic": body.previous_topic}
     if job is None:
-        notices = []
-        if body.at_seconds is not None or (body.video_id and is_video_question(question)):
-            notices.append("이 영상은 아직 이 모델로 분석을 마치지 않아 위험 유형 설명으로 답했어요.")
-        return ChatPlan("type", base, notices)
+        if body.at_seconds is not None or refers_to_video(question):
+            return no_result_plan(body, available, experimental)
+        return ChatPlan("type", base, [])
     model_id = job["model_id"]
     engine = engine_label(model_id)
     notices = unchecked_notice(question, model_id)
@@ -166,8 +219,9 @@ def plan_question(body, job):
     plan = ChatPlan("type", base, notices, model_id=model_id, pipeline_job_id=pipeline_job_id)
 
     if is_video_question(question) or body.at_seconds is None:
-        if not is_video_question(question):
+        if not refers_to_video(question):
             return plan
+        plan.result = result_info(job)
         if pipeline_job_id is not None:
             plan.scope, plan.arguments = "video", {**base, "pipeline_job_id": pipeline_job_id}
             return plan
@@ -179,6 +233,7 @@ def plan_question(body, job):
             notices.insert(0, f"{engine} 검사 결과 위험 구간이 없어요. {NOT_SAFE}")
         return plan
 
+    plan.result = result_info(job)
     at = body.at_seconds
     hits = [segment for segment in segments if segment.start <= at < segment.end]
     if body.view != "original" and hits:
@@ -268,6 +323,7 @@ def chat_response(reply, plan):
         "scope": plan.scope,
         "topic": text_value(reply.get("topic"), 80),
         "engine": engine_label(plan.model_id),
+        "result": plan.result,
         "segment": None if segment is None else {"segment_id": segment.segment_id, "start": segment.start,
                                                  "end": segment.end, "risk": user_text(segment.risk, model_id)},
         "notices": [user_text(notice, model_id) for notice in plan.notices],
@@ -282,7 +338,8 @@ def chat_response(reply, plan):
 def error_response(code, message, plan=None):
     text = f"{message} {KEEP_WORKING}"
     return {"text": text, "mode": "error", "scope": plan.scope if plan else None, "topic": None,
-            "engine": engine_label(plan.model_id) if plan else None, "segment": None,
+            "engine": engine_label(plan.model_id) if plan else None,
+            "result": plan.result if plan else None, "segment": None,
             "notices": [user_text(notice, plan.model_id) for notice in plan.notices] if plan else [],
             "sources": [], "unavailable": [], "generation_error": None,
             "agent_steps": [], "error": {"code": code, "message": message}}
@@ -290,6 +347,8 @@ def error_response(code, message, plan=None):
 
 async def ask(client, plan, config_error=None):
     """Ask the root MCP server. Every failure becomes an `error` answer; nothing else in the player changes."""
+    if plan.answer is not None:   # no shown result for a question about the video: no root, no LLM
+        return chat_response({"text": plan.answer, "mode": "clarify"}, plan)
     if client is None:
         message = ("챗봇은 루트 MCP 서버에 연결돼야 써요(웹플레이어 .env의 LUMI_PIPELINE_MCP_URL)."
                    + (f" {config_error}" if config_error else ""))

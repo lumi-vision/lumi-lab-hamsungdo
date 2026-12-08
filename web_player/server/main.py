@@ -305,15 +305,19 @@ def create_app(data_dir=None):
             get_item("videos", body.video_id)
         if body.at_seconds is not None and not body.video_id:
             raise HTTPException(422, "먼저 영상을 선택해 주세요.")
-        job = None
+        # The chatbot answers from the result the player shows (`analysis_job_id`) and never picks another one
+        # itself; the other completed results of this video and model are only named (hazard_chat.no_result_plan).
+        job, completed = None, []
         if body.video_id and body.model_id:
-            job = next((job for job in store.all("jobs") if job["video_id"] == body.video_id
-                        and job["model_id"] == body.model_id and job["kind"] == "analysis"
-                        and job["status"] == "completed" and isinstance(job.get("result"), dict)
-                        and (body.analysis_job_id is None or job["id"] == body.analysis_job_id)), None)
-        if job is not None and job["model_id"] not in RUNNER_MODELS:
+            completed = [job for job in store.all("jobs") if job["video_id"] == body.video_id
+                         and job["model_id"] == body.model_id and job["kind"] == "analysis"
+                         and job["status"] == "completed" and isinstance(job.get("result"), dict)]
+            job = next((job for job in completed if job["id"] == body.analysis_job_id), None)
+        experimental = bool(completed) and body.model_id not in RUNNER_MODELS
+        if experimental:
             job = None  # experimental models are not LUMI verdicts (V05): type questions only
-        plan = hazard_chat.plan_question(body, job)
+        available = [] if job or experimental else [item for item in completed if not item.get("history_hidden")]
+        plan = hazard_chat.plan_question(body, job, available, experimental)
         try:
             async with asyncio.timeout(hazard_chat.CHAT_SECONDS):
                 async with chat_slots:
