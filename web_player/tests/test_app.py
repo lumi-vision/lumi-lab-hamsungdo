@@ -1,6 +1,8 @@
 import asyncio
 import re
 import time
+from hashlib import sha256
+from pathlib import Path
 from urllib.parse import urlsplit
 
 import pytest
@@ -487,6 +489,19 @@ def test_frontend_loads_without_embedded_fake_data(client):
     assert [(model["name"], model["runnable"]) for model in models] == [
         ("루미 1.0", False), ("루미 1.1", False), ("루미 1.2", False),
     ]  # the upstream reference models (APPLE, D&C) are not part of this repository (SOURCE.md)
+
+
+def test_every_local_script_and_stylesheet_carries_its_current_revision():
+    # Without ?v= a browser may keep an old chat-reply.js next to a new app.js; tools/build_preview.py writes them.
+    web = Path(__file__).resolve().parents[1] / "web"
+    page = (web / "index.html").read_text(encoding="utf-8")
+    assets = re.findall(r'(?:src|href)="/assets/([\w.-]+\.(?:js|css))(?:\?v=([0-9a-f]+))?"', page)
+    assert {name for name, _ in assets} >= {
+        "theme.js", "styles.css", "hazard-display.js", "danger-skip.js", "engine-label.js", "job-progress.js",
+        "chat-reply.js", "app.js",
+    }
+    for name, revision in assets:
+        assert revision == sha256((web / name).read_bytes()).hexdigest()[:16], name
 
 
 def test_skip_scene_validates_saved_range_and_never_describes_frames(client):

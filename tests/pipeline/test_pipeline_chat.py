@@ -161,18 +161,44 @@ def scripted(reply):
                                       configuration_message=None, _consume_request=lambda: None)
 
 
+@pytest.mark.parametrize("segments", [0, 1, 8])
 @pytest.mark.parametrize("reply", [ABSENCE, "이 영상에는 위험이 없어요.", "적색 플래시는 검출되지 않았어요.",
-                                   "휘도 플래시 기준을 넘는 변화가 관측되지 않았습니다."])
-def test_absence_claims_are_recognised(reply):
-    assert chat_module.absence_claim(reply)
+                                   "휘도 플래시 기준을 넘는 변화가 관측되지 않았습니다.",
+                                   # 표현 우회(2026-12-08): 같은 뜻의 다른 말도 단정이다.
+                                   "적색 플래시는 탐지되지 않았어요.", "다른 위험은 탐지된 것이 없어요.",
+                                   "위험한 장면은 발견되지 않았습니다.", "이 영상은 문제없어요.", "문제가 없는 영상이에요.",
+                                   "이 정도면 괜찮아요.", "위험 구간이 없어요.", "감지된 위험이 하나도 없어요."])
+def test_absence_claims_are_recognised(reply, segments):
+    assert chat_module.absence_claim(reply, segments)
 
 
-@pytest.mark.parametrize("reply", ["검출되지 않았다고 해서 안전이 보장되지는 않아요.",
-                                   "이 결과에 없다고 해서 그 위험이 없다는 뜻은 아니에요.",
-                                   "루미 1.0은 동적 공간 패턴을 검사하지 않아 검출되지 않아요.",
-                                   "휘도 플래시는 밝기가 1초에 3번 넘게 크게 바뀌는 유형이에요."])
-def test_caveats_and_type_explanations_are_not_absence_claims(reply):
-    assert not chat_module.absence_claim(reply)
+CAVEATS = ["검출되지 않았다고 해서 안전이 보장되지는 않아요.",
+           "이 결과에 없다고 해서 그 위험이 없다는 뜻은 아니에요.",
+           "루미 1.0은 동적 공간 패턴을 검사하지 않아 검출되지 않아요.",
+           "적색 플래시는 검출되지 않았지만 안전이 보장되지는 않아요.",
+           "탐지되지 않았더라도 안전을 보장하는 것은 아니에요.",
+           "LUMI는 영상이 괜찮은지 판단하지 않아요."]
+
+
+@pytest.mark.parametrize("reply", CAVEATS + ["휘도 플래시는 밝기가 1초에 3번 넘게 크게 바뀌는 유형이에요."])
+def test_caveats_pass_only_when_the_answer_uses_no_segments(reply):
+    # 단서 예외는 구간 0개(유형 설명 등)일 때만. 구간이 1개 이상이면 같은 문장에 단서가 있어도 부재 표현을 거부한다.
+    assert not chat_module.absence_claim(reply, 0)
+    has_absence = reply in CAVEATS
+    assert chat_module.absence_claim(reply, 1) is has_absence
+    assert chat_module.absence_claim(reply, 8) is has_absence
+
+
+def test_a_caveat_in_another_sentence_does_not_excuse_an_absence_claim():
+    assert chat_module.absence_claim("이 영상에서 위험은 검출되지 않았어요. 안전이 보장되지는 않아요.", 0)
+
+
+@pytest.mark.parametrize("reply, count, found", [
+    ("위험 구간 8개가 있어요.", 8, True), ("모두 8 구간이에요.", 8, True), ("여덟 개 구간이 검출됐어요.", 8, True),
+    ("두 곳에서 검출됐어요.", 2, True), ("검출한 구간은 휘도 플래시예요.", 1, False), ("위험 구간 18개", 8, False),
+    ("구간이 여러 개 있어요.", 3, False), ("휘도 플래시가 검출됐어요.", 2, False)])
+def test_segment_counts_are_found_in_digits_or_native_numbers(reply, count, found):
+    assert chat_module.mentions_count(reply, count) is found
 
 
 async def test_type_answers_never_say_that_nothing_was_detected():
@@ -197,6 +223,70 @@ async def test_answers_with_segment_records_never_say_that_nothing_was_detected(
                                          _observations=["판정 · 루미 1.0 규칙 엔진(LUMI)이(가) 휘도 플래시(으)로 판정."])
     assert answer["mode"] == "fallback" and answer["generation_error"] == chat_module.ABSENCE_REJECTED
     assert "검출되지 않았어요" not in answer["text"] and "이 장면의 검출 기록" in answer["text"]
+    # 단서가 같은 문장에 있어도, 표현을 바꿔도 구간 기록이 있으면 쓰지 않는다.
+    for reply in ("이 구간에서 적색 플래시는 검출되지 않았지만 안전이 보장되지는 않아요.",
+                  "적색 플래시는 탐지된 것이 없어요.", "다른 부분은 문제없어요."):
+        _, service = scripted(reply)
+        hedged = await answer_scene_question(service, "적색 플래시도 있어?", _event=FLASH_EVENT,
+                                             _observations=["판정 · 루미 1.0 규칙 엔진(LUMI)이(가) 휘도 플래시(으)로 판정."])
+        assert hedged["mode"] == "fallback" and hedged["generation_error"] == chat_module.ABSENCE_REJECTED, reply
+        assert reply not in hedged["text"]
+
+
+VIDEO_EVENT = {"event_id": "job-1", "start_ms": 500, "end_ms": 9000, "risk_types": ["휘도 플래시", "정적 공간 패턴"]}
+VIDEO_LINES = ["영상 전체 · 위험 구간 8개", "휘도 플래시 · 5개", "정적 공간 패턴 · 3개"]
+
+
+async def video_answer(reply, count=8):
+    generator, service = scripted(reply)
+    answer = await answer_scene_question(service, "이 영상 전체에서 검출된 위험 알려줘", _event=VIDEO_EVENT,
+                                         _observations=VIDEO_LINES, _scope="video", _segment_count=count)
+    assert generator.calls == 1
+    return answer
+
+
+@pytest.mark.parametrize("reply", ["휘도 플래시와 정적 공간 패턴이 검출됐어요.", "위험 구간이 여러 개 있어요.",
+                                   "위험 구간 18개가 있어요."])
+async def test_whole_video_answers_without_the_real_segment_count_are_not_used(reply):
+    answer = await video_answer(reply)
+    assert answer["mode"] == "fallback" and "실제 위험 구간 수(8개)" in answer["generation_error"]
+    assert reply not in answer["text"] and "위험 구간 8개" in answer["text"]       # 근거 정리 답변
+
+
+@pytest.mark.parametrize("reply", ["위험 구간 8개가 있어요. 휘도 플래시 5개, 정적 공간 패턴 3개예요.",
+                                   "모두 여덟 개 구간이 검출됐어요."])
+async def test_whole_video_answers_with_the_real_segment_count_are_used(reply):
+    answer = await video_answer(reply)
+    assert answer["mode"] == "generated" and answer["generation_error"] is None and reply in answer["text"]
+
+
+async def test_whole_video_answers_with_the_count_still_never_say_that_nothing_else_was_found():
+    answer = await video_answer("위험 구간 8개예요. 그 밖의 위험은 검출되지 않았지만 안전이 보장되지는 않아요.")
+    assert answer["mode"] == "fallback" and answer["generation_error"] == chat_module.ABSENCE_REJECTED
+
+
+async def test_a01_generated_video_answer_must_carry_the_segment_count(tmp_path, video, monkeypatch):
+    # 실제 경로(answer_pipeline_video_question → 가짜 OpenAI): 구간 2개인 결과로 영상 전체 질문에 답한다.
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    fake = FakeOpenAI(answer="정적 공간 패턴과 휘도 플래시가 검출됐어요.")
+    pipeline = make(tmp_path, video, fake)
+    try:
+        job_id, result = await finish(pipeline, video)
+        assert len(result.segments) == 2
+        question = "이 영상 전체에서 검출된 위험 알려줘"
+        missing = await answer_pipeline_video_question(pipeline, NO_GENERATOR, question, job_id)
+        assert missing["mode"] == "fallback" and "실제 위험 구간 수(2개)" in missing["generation_error"]
+        assert fake.answer not in missing["text"] and "위험 구간 2개" in missing["text"]
+        fake.answer = "적색 플래시는 탐지되지 않았지만 안전이 보장되지는 않아요. 위험 구간 2개가 있어요."
+        hedged = await answer_pipeline_video_question(pipeline, NO_GENERATOR, question, job_id)
+        assert hedged["mode"] == "fallback" and hedged["generation_error"] == chat_module.ABSENCE_REJECTED
+        fake.answer = "위험 구간 2개가 있어요. 정적 공간 패턴 1개와 휘도 플래시 1개예요."
+        counted = await answer_pipeline_video_question(pipeline, NO_GENERATOR, question, job_id)
+        assert counted["mode"] == "generated" and fake.answer in counted["text"]
+        assert len(fake.bodies("chat_answer")) == 3
+        assert PipelineResult.model_validate(pipeline.result(job_id)) == result   # 판정은 바뀌지 않는다
+    finally:
+        await pipeline.close()
 
 
 async def test_safety_question_without_a_topic_still_gets_the_note():

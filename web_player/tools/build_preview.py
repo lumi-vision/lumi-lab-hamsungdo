@@ -7,8 +7,10 @@ root = Path(__file__).resolve().parents[1]
 web = root / "web"
 index = web / "index.html"
 source = index.read_text(encoding="utf-8")
-# Keep the served page and the standalone preview on the same asset revision.
-assets = re.compile(r'"/assets/(theme\.js|styles\.css|danger-skip\.js|app\.js)(?:\?v=[0-9a-f]+)?"')
+# Keep the served page and the standalone preview on the same asset revision. Every local script and the
+# stylesheet carry one, so a browser takes a changed file without a hard reload.
+assets = re.compile(r'"/assets/(theme\.js|styles\.css|hazard-display\.js|danger-skip\.js|engine-label\.js|'
+                    r'job-progress\.js|chat-reply\.js|app\.js)(?:\?v=[0-9a-f]+)?"')
 def versioned_asset(match):
     name = match.group(1)
     revision = sha256((web / name).read_bytes()).hexdigest()[:16]

@@ -171,7 +171,7 @@ async def answer_video_question(service, question, job_id, event_ids, previous_t
         reason = str(exc) if not isinstance(exc, TimeoutError) else "도구 조회 시간이 초과됐어요."
     from .chat import ABSENCE_REJECTED, SAFETY_NOTE, absence_claim
 
-    if final and absence_claim(final["answer"]):
+    if final and absence_claim(final["answer"], len(tools.events)):
         if tools.events:   # "검출 없음"은 실제 구간 기록이 0개일 때만, 안전 보증이 아니라는 안내와 함께 말한다
             final, reason = None, ABSENCE_REJECTED
         elif SAFETY_NOTE not in final["answer"]:
