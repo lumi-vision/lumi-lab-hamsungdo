@@ -578,6 +578,53 @@ async upload(path,file,fields={},progress=()=>{}){
 };
 })();
 "use strict";
+// Engine hazard type -> the name the viewer sees (2026-12-08). The table is the root's config/hazard_display.json,
+// sent by /api/config as hazard_display[model id]; without it every type keeps its own name. Saved results, the
+// analysis request and the chatbot request keep engine types; only what is shown changes.
+
+function hazardDisplayTable(config, model) {
+  return config?.hazard_display?.[model?.id] || {};
+}
+
+// Shown names of some engine types, each once (정적·동적 공간 패턴 -> 공간 패턴, 교집합 -> its two types).
+function displayHazardTypes(types, table) {
+  const shown = [];
+  for (const type of types || []) {
+    for (const name of table?.[type]?.display || [type]) if (!shown.includes(name)) shown.push(name);
+  }
+  return shown;
+}
+
+// The name inside a sentence; a grouped type keeps what it was in brackets (공간 패턴(움직이는 무늬)).
+function explainHazardType(type, table) {
+  const rule = table?.[type];
+  const base = displayHazardTypes([type], table).join(" + ");
+  return rule?.detail ? base + "(" + rule.detail + ")" : base;
+}
+
+// One danger segment per shown type, so the skip button, the caption and the timeline list each shown type once.
+function displayDangerSegments(segments, table) {
+  if (!Array.isArray(segments)) return segments;
+  return segments.flatMap(segment => typeof segment?.risk === "string" && segment.risk.trim()
+    ? displayHazardTypes([segment.risk.trim()], table).map(risk => ({...segment, risk}))
+    : [segment]);
+}
+
+// Analysis options: one checkbox per shown type. `types` are the engine types it selects, `own` the ones that
+// decide whether it shows as checked (교집합 is selected by both 휘도 플래시 and 빠른 장면 전환).
+function hazardOptionGroups(types, table) {
+  return displayHazardTypes(types, table).map(label => {
+    const covered = types.filter(type => displayHazardTypes([type], table).includes(label));
+    const own = covered.filter(type => displayHazardTypes([type], table).length === 1);
+    return {label, types: covered, own: own.length ? own : covered};
+  });
+}
+
+if (typeof module !== "undefined") {
+  module.exports = {hazardDisplayTable, displayHazardTypes, explainHazardType, displayDangerSegments, hazardOptionGroups};
+}
+
+"use strict";
 
 function mergeDangerSegments(segments) {
   if (!Array.isArray(segments)) return [];
@@ -888,7 +935,11 @@ function resultStatus(job, model, config) {
   const result = job?.result;
   if (!result) return {text: "", title: ""};
   const types = job.hazard_types || [];
-  const scope = types.length === 1 ? types[0] : types.length ? "선택 " + types.length + "유형" : "";
+  const table = typeof hazardDisplayTable === "function" ? hazardDisplayTable(config, model) : {};
+  const show = list => typeof displayHazardTypes === "function" ? displayHazardTypes(list, table) : list;
+  const explain = type => typeof explainHazardType === "function" ? explainHazardType(type, table) : type;
+  const shownTypes = show(types);
+  const scope = shownTypes.length === 1 ? shownTypes[0] : shownTypes.length ? "선택 " + shownTypes.length + "유형" : "";
   let outcome = "";
   if (result.kind === "detection") {
     outcome = (job.analysis_mode || "verify") === "detect" ? "원본 검사 완료" : "재검사를 통과한 보정본 없음";
@@ -897,12 +948,12 @@ function resultStatus(job, model, config) {
   } else if (result.verified_strengths?.[0]?.reduction_percent === 0 && result.danger_segments?.length === 0) {
     outcome = "원본에서 위험 미검출 · 감광 0%";
   }
-  const unchecked = uncheckedHazardTypes(model, config);
+  const unchecked = uncheckedHazardTypes(model, config).map(explain);
   const skipped = unchecked.length ? unchecked.join(", ") + " 검사하지 않음" : "";
   const checked = types.length ? types : config?.lumi_hazard_types?.[model?.id] || [];
   const title = !model ? "" : !isLumiEngine(model)
     ? "판정 권한이 없는 실험 모델의 결과예요. 장면 설명을 만들지 않아요."
-    : [checked.length ? "검사한 유형: " + checked.join(" · ") : "",
+    : [checked.length ? "검사한 유형: " + show(checked).join(" · ") : "",
        unchecked.length ? model.name + "은 " + unchecked.join(", ") + " 유형을 검사하지 않아요." : ""]
       .filter(Boolean).join("\n");
   return {text: [engineLabel(model), scope, outcome, skipped].filter(Boolean).join(" · "), title};
@@ -1107,6 +1158,9 @@ function updateResultStatus() {
 const hazardOptions = $("analysis-hazard-options");
 const allHazards = $("analysis-hazards-all");
 
+function hazardGroups(model = chosenModel()) {
+  return hazardOptionGroups(supportedHazardTypes(model), hazardDisplayTable(state.config, model));
+}
 function updateHazardOptions(model) {
   const types = supportedHazardTypes(model);
   const selected = selectedHazardTypes(model);
@@ -1114,21 +1168,22 @@ function updateHazardOptions(model) {
   if (hazardOptions.dataset.modelId !== (model?.id || "")) {
     hazardOptions.dataset.modelId = model?.id || "";
     hazardOptions.replaceChildren();
-    for (const type of types) {
+    for (const group of hazardGroups(model)) {
       const label = el("label", "analysis-hazard-option");
       const input = el("input");
       input.name = "analysis-hazard";
       input.type = "checkbox";
-      input.value = type;
-      label.append(input, type);
+      input.value = group.label;
+      label.append(input, group.label);
       hazardOptions.append(label);
     }
   }
   allHazards.checked = types.length > 0 && types.length === selected.length;
   allHazards.indeterminate = selected.length > 0 && selected.length < types.length;
   allHazards.disabled = !model?.runnable;
+  const groups = new Map(hazardGroups(model).map(group => [group.label, group]));
   for (const input of hazardOptions.querySelectorAll("input")) {
-    input.checked = selected.includes(input.value);
+    input.checked = (groups.get(input.value)?.own || []).every(type => selected.includes(type));
     input.disabled = !model?.runnable;
   }
 }
@@ -1139,17 +1194,21 @@ allHazards.addEventListener("change", () => {
 });
 hazardOptions.addEventListener("change", ({target}) => {
   if (target.name !== "analysis-hazard") return;
-  const choice = new Set(selectedHazardTypes());
-  if (target.checked) choice.add(target.value);
-  else choice.delete(target.value);
+  // The request keeps engine types: a checked option selects every engine type it shows.
+  const groups = new Map(hazardGroups().map(group => [group.label, group]));
+  const choice = new Set();
+  for (const input of hazardOptions.querySelectorAll("input")) {
+    if (input.checked) for (const type of groups.get(input.value)?.types || []) choice.add(type);
+  }
   state.hazardSelection.set(state.modelId, choice);
   switchView("original");
 });
 
 function dangerInfoForView(result, view, model) {
   if (!result) return {};
-  const original = result.danger_segments;
-  const processed = result.processed_danger_segments;
+  const table = hazardDisplayTable(state.config, model);  // hazard-display.js
+  const original = displayDangerSegments(result.danger_segments, table);
+  const processed = displayDangerSegments(result.processed_danger_segments, table);
   const prefix = dangerViewPrefix(model);
   const originalLabel = prefix + "원본";
   const processedLabel = prefix ? prefix + "보정본" : "처리 결과";

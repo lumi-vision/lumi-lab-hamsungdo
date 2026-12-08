@@ -407,6 +407,31 @@ M3에서 `detections`로 옮길 때는 판정 열을 뺀다. 이런 열은 1.0�
 
 **확인한 것**: 실제 색인 스모크 테스트(`LUMI_TEST_PDF_RAG_DIR`)에서 "밝기가 번쩍일 때 화면까지 동시에 바뀌면…" 질문은 휘도 플래시(0.8646)와 교집합(0.8630)의 차이가 모호 기준(0.002)보다 작아 유형을 정하지 못한다. 두 유형의 주제 문장과 질문 벡터는 K-1에서 바뀌지 않았으므로 K-1 전부터 있던 문제다(평소 테스트에서는 건너뛰는 테스트).
 
+### 표시 유형 (2026-12-08, 데모 결정)
+
+엔진 판정은 그대로 두고, 사용자에게 보이는 유형 이름만 바꿨다. 변환표는 루트 `config/hazard_display.json` 한 곳이고(엔진 버전별 `engines` 항목으로 덮어쓰기), 루트 챗봇·웹 서버·화면이 모두 이 파일을 읽는다.
+
+| 엔진 유형 | 화면·자막·챗봇 |
+| --- | --- |
+| 교집합 (엔진: 휘도 플래시 ∩ 빠른 장면 전환, `b_lf & b_st`) | `휘도 플래시` + `빠른 장면 전환`. 문장 안에서는 `휘도 플래시 + 빠른 장면 전환(두 유형이 겹친 구간)` |
+| 정적 공간 패턴 / 동적 공간 패턴 | `공간 패턴`. 문장 안에서는 `공간 패턴(정지한 무늬)` / `공간 패턴(움직이는 무늬)` |
+| 연장 2종 | 바꾸지 않음(미정) |
+
+| 파일 | 변경 |
+| --- | --- |
+| 루트 `config/hazard_display.json`, `server/hazard_subtitles/display.py` (새) | 변환표와 함수(`display_types`, `explain_name`, `grouped_types`, `user_text`, `shown_answer`) |
+| 루트 `server/main.py` | `ask_hazard_question`의 답에서 보이는 부분(`text`, 출처 제목, `unavailable`)만 바꿔 보냄. `topic`·근거 경로는 엔진 유형 그대로 |
+| 루트 `server/hazard_subtitles/chat.py` | "공간 패턴"으로 물으면 정적·동적 둘 다 열어 O07·O08 기준과 근거를 함께. 유형을 되물을 때 표시 유형으로 나열 |
+| `server/hazard_display.py` (새), `server/main.py` | 같은 표를 읽어 `/api/config`의 `hazard_display`로 화면에 전달 |
+| `server/hazard_chat.py` | 답·안내·구간 유형·출처·확인하기 어려운 항목을 표시 이름으로. "공간 패턴" 질문은 두 유형을 모두 가리킴 |
+| `web/hazard-display.js` (새), `web/app.js`, `web/engine-label.js`, `web/index.html`, `tools/build_preview.py`, `LUMI-preview.html` | 위험 구간을 표시 유형별로 나눠 건너뛰기 버튼·자막·타임라인에 같은 이름을 한 번만. 유형 선택 체크박스는 표시 유형 하나에 하나(휘도 플래시·빠른 장면 전환을 고르면 교집합도 함께 검사). 결과 상태의 "검사하지 않음"은 `공간 패턴(움직이는 무늬)` |
+| `tests/test_hazard_display.py`·`.cjs` (새), 루트 `tests/test_hazard_display.py` (새), `tests/test_hazard_chat.py` | 표 한 곳, 엔진 버전별 덮어쓰기, 표가 없으면 이름 그대로, 화면·챗봇에 "교집합"이 나오지 않음, 공간 패턴 질문이 정적·동적 기준을 함께 보여줌 |
+
+**정한 부분**
+1. **교집합 구간은 두 유형 모두에 넣는다.** 엔진은 교집합 프레임을 휘도 플래시와 빠른 장면 전환 구간에서 각각 뺀다. 그래서 유형 선택에서 둘 중 하나를 고르면 교집합도 함께 검사하고, 구간은 두 표시 유형으로 나눠 보여준다.
+2. **`LUMI-preview.html`(서버 없는 미리보기)에는 표가 없어** 엔진 이름이 그대로 보인다. 서버로 연 화면만 표시 이름을 쓴다.
+3. **PySide6 플레이어**는 이 서버의 `ask_hazard_question` 답 문장은 표시 이름으로 받지만, 자기 화면의 유형 목록·"그래프 검색 경로"는 바꾸지 않았다.
+
 ## 실행 환경
 
 루미 분석은 **원본 검사와 보정 검증 모두** FFmpeg·ffprobe가 필요하다(`colab/b2_video.py`의 `probe`가 시작할 때 프레임 시각을 읽는다). 없으면 작업이 `B2 분석에는 FFmpeg와 ffprobe가 필요합니다.`로 실패한다. `winget install Gyan.FFmpeg`로 설치한 뒤, 웹플레이어를 켠 창의 PATH에 없으면 웹 `.env`의 `LUMI_B2_FFMPEG_DIR`에 `ffmpeg.exe`·`ffprobe.exe`가 있는 `bin` 폴더를 넣는다.

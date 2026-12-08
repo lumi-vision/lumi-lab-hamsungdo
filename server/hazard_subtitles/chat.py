@@ -4,6 +4,7 @@ import asyncio
 import re
 import unicodedata
 
+from .display import display_types, grouped_types
 from .knowledge import load_graph
 from .pdf_rag import index_directory, retrieve
 from .research_graph import load_research_graph
@@ -18,7 +19,7 @@ ALIASES = {
     "적색 플래시": ("적색플래시", "적색점멸", "빨간깜빡", "빨간색플래시"),
     "휘도 연장": ("휘도연장", "밝기연장"),
     "적색 연장": ("적색연장",),
-    "정적 공간 패턴": ("공간패턴", "공간무늬", "줄무늬", "정적패턴"),
+    "정적 공간 패턴": ("정적공간패턴", "공간무늬", "줄무늬", "정적패턴"),
     "동적 공간 패턴": ("동적공간패턴", "동적패턴", "움직이는패턴", "움직이는무늬"),
 }
 DEFAULT_SOURCE = {"O01": "ITU-1", "O02": "ITU-7", "O03": "ITU-7", "O04": "W3C-1",
@@ -46,6 +47,15 @@ def named_types(question):
                     text = text.replace(longer, " ")
         if any(term in text for term in aliases):
             found.append(key)
+    # 묶은 표시 유형 이름(config/hazard_display.json, 예: "공간 패턴")만 물으면 묶인 유형을 모두 연다.
+    for shown in display_types(ALIASES):
+        members = grouped_types(shown)
+        bare = compact
+        for key in members:
+            for alias in ALIASES[key]:
+                bare = bare.replace(alias, " ")
+        if len(members) > 1 and re.sub(r"\s+", "", shown) in bare:
+            found.extend(key for key in members if key not in found)
     return found
 
 
@@ -160,7 +170,7 @@ async def answer_scene_question(service, question, job_id=None, event_id=None, p
             pdf = await asyncio.to_thread(retrieve, directory, question, labels, research)
     safety = safety_question(question)
     if not labels and not (pdf and pdf["hits"]):
-        text = ("어떤 위험 유형이 궁금한가요? " + ", ".join(ALIASES)
+        text = ("어떤 위험 유형이 궁금한가요? " + ", ".join(display_types(ALIASES))
                 + " 중 하나를 묻거나 @장면을 선택해 주세요.")
         return {"text": (SAFETY_NOTE + "\n\n" + text) if safety else text, "sources": [], "topic": None,
                 "mode": "clarify", "evidence_paths": [], "agent_steps": [], "generation_error": None,

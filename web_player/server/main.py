@@ -24,7 +24,7 @@ from fastapi.staticfiles import StaticFiles
 from server import b2_runtime, integrations, skip_captions
 from server.contracts import B2_HAZARD_TYPES, B2_MODELS, HAZARD_TYPES, JobRequest, ROI_ID, ROI_MODEL
 from server.db import Store, now
-from server import hazard_chat
+from server import hazard_chat, hazard_display
 from server.hazard_chat import HazardQuestion
 from server.job_progress import job_phases
 from server.pipeline_adapter import PipelineLink, correction_record
@@ -281,7 +281,7 @@ def create_app(data_dir=None):
     @app.get("/api/config")
     async def config():
         # explanation_notice (V2.5 M7): what the explanation pipeline sends to an outside AI service, or None.
-        return {"explanation_notice": await pipelines.explanation_notice(), "inference_configured": bool(os.getenv("COLAB_API_URL") or b2_runtime.local_python()), "subtitles_configured": bool(os.getenv("SUBTITLE_HANDLER") or os.getenv("SUBTITLE_MCP_URL")), "subtitle_language": "und" if os.getenv("SUBTITLE_HANDLER") == "subtitle_mcp.lecture_stt:transcribe" and not os.getenv("SUBTITLE_MCP_URL") else "ko", "hazard_chat_configured": pipelines.enabled, "lumi_analysis_modes": True, "lumi_hazard_types": B2_HAZARD_TYPES, "hazard_types": HAZARD_TYPES,"video_limit_mb": int(os.getenv("LUMI_VIDEO_LIMIT_MB", "300")), "model_limit_mb": int(os.getenv("LUMI_MODEL_LIMIT_MB", "1024"))}
+        return {"explanation_notice": await pipelines.explanation_notice(), "inference_configured": bool(os.getenv("COLAB_API_URL") or b2_runtime.local_python()), "subtitles_configured": bool(os.getenv("SUBTITLE_HANDLER") or os.getenv("SUBTITLE_MCP_URL")), "subtitle_language": "und" if os.getenv("SUBTITLE_HANDLER") == "subtitle_mcp.lecture_stt:transcribe" and not os.getenv("SUBTITLE_MCP_URL") else "ko", "hazard_chat_configured": pipelines.enabled, "lumi_analysis_modes": True, "lumi_hazard_types": B2_HAZARD_TYPES, "hazard_types": HAZARD_TYPES, "hazard_display": hazard_display.tables(),"video_limit_mb": int(os.getenv("LUMI_VIDEO_LIMIT_MB", "300")), "model_limit_mb": int(os.getenv("LUMI_MODEL_LIMIT_MB", "1024"))}
 
     chat_slots = asyncio.Semaphore(2)
 

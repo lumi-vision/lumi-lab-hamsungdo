@@ -34,7 +34,11 @@ function resultStatus(job, model, config) {
   const result = job?.result;
   if (!result) return {text: "", title: ""};
   const types = job.hazard_types || [];
-  const scope = types.length === 1 ? types[0] : types.length ? "선택 " + types.length + "유형" : "";
+  const table = typeof hazardDisplayTable === "function" ? hazardDisplayTable(config, model) : {};
+  const show = list => typeof displayHazardTypes === "function" ? displayHazardTypes(list, table) : list;
+  const explain = type => typeof explainHazardType === "function" ? explainHazardType(type, table) : type;
+  const shownTypes = show(types);
+  const scope = shownTypes.length === 1 ? shownTypes[0] : shownTypes.length ? "선택 " + shownTypes.length + "유형" : "";
   let outcome = "";
   if (result.kind === "detection") {
     outcome = (job.analysis_mode || "verify") === "detect" ? "원본 검사 완료" : "재검사를 통과한 보정본 없음";
@@ -43,12 +47,12 @@ function resultStatus(job, model, config) {
   } else if (result.verified_strengths?.[0]?.reduction_percent === 0 && result.danger_segments?.length === 0) {
     outcome = "원본에서 위험 미검출 · 감광 0%";
   }
-  const unchecked = uncheckedHazardTypes(model, config);
+  const unchecked = uncheckedHazardTypes(model, config).map(explain);
   const skipped = unchecked.length ? unchecked.join(", ") + " 검사하지 않음" : "";
   const checked = types.length ? types : config?.lumi_hazard_types?.[model?.id] || [];
   const title = !model ? "" : !isLumiEngine(model)
     ? "판정 권한이 없는 실험 모델의 결과예요. 장면 설명을 만들지 않아요."
-    : [checked.length ? "검사한 유형: " + checked.join(" · ") : "",
+    : [checked.length ? "검사한 유형: " + show(checked).join(" · ") : "",
        unchecked.length ? model.name + "은 " + unchecked.join(", ") + " 유형을 검사하지 않아요." : ""]
       .filter(Boolean).join("\n");
   return {text: [engineLabel(model), scope, outcome, skipped].filter(Boolean).join(" · "), title};

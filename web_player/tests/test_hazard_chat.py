@@ -203,8 +203,9 @@ def test_lumi_10_and_11_answers_never_mix(environment, tmp_path):
     assert answer11["engine"] == "루미 1.1" and "루미 1.1 규칙 엔진" in answer11["text"]
     assert "루미 1.1" not in json.dumps(answer10, ensure_ascii=False)
     assert "루미 1.0" not in json.dumps(answer11, ensure_ascii=False)
-    # V02: LUMI 1.0 never checks 동적 공간 패턴, so "not in this result" is not "not there".
-    assert unchecked["notices"] == ["루미 1.0은(는) 동적 공간 패턴을(를) 검사하지 않아요. 이 결과에 없다고 해서 그 위험이 "
+    # V02: LUMI 1.0 never checks 동적 공간 패턴, so "not in this result" is not "not there". The notice uses the
+    # shown name (root config/hazard_display.json).
+    assert unchecked["notices"] == ["루미 1.0은(는) 공간 패턴(움직이는 무늬)을(를) 검사하지 않아요. 이 결과에 없다고 해서 그 위험이 "
                                     "없다는 뜻은 아니에요."]
     for dropped in (wrong_engine, wrong_job, wrong_video):
         assert dropped["mode"] == "error" and dropped["error"]["code"] == "mismatch"

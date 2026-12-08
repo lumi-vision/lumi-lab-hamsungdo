@@ -75,6 +75,9 @@ function updateResultStatus() {
 const hazardOptions = $("analysis-hazard-options");
 const allHazards = $("analysis-hazards-all");
 
+function hazardGroups(model = chosenModel()) {
+  return hazardOptionGroups(supportedHazardTypes(model), hazardDisplayTable(state.config, model));
+}
 function updateHazardOptions(model) {
   const types = supportedHazardTypes(model);
   const selected = selectedHazardTypes(model);
@@ -82,21 +85,22 @@ function updateHazardOptions(model) {
   if (hazardOptions.dataset.modelId !== (model?.id || "")) {
     hazardOptions.dataset.modelId = model?.id || "";
     hazardOptions.replaceChildren();
-    for (const type of types) {
+    for (const group of hazardGroups(model)) {
       const label = el("label", "analysis-hazard-option");
       const input = el("input");
       input.name = "analysis-hazard";
       input.type = "checkbox";
-      input.value = type;
-      label.append(input, type);
+      input.value = group.label;
+      label.append(input, group.label);
       hazardOptions.append(label);
     }
   }
   allHazards.checked = types.length > 0 && types.length === selected.length;
   allHazards.indeterminate = selected.length > 0 && selected.length < types.length;
   allHazards.disabled = !model?.runnable;
+  const groups = new Map(hazardGroups(model).map(group => [group.label, group]));
   for (const input of hazardOptions.querySelectorAll("input")) {
-    input.checked = selected.includes(input.value);
+    input.checked = (groups.get(input.value)?.own || []).every(type => selected.includes(type));
     input.disabled = !model?.runnable;
   }
 }
@@ -107,17 +111,21 @@ allHazards.addEventListener("change", () => {
 });
 hazardOptions.addEventListener("change", ({target}) => {
   if (target.name !== "analysis-hazard") return;
-  const choice = new Set(selectedHazardTypes());
-  if (target.checked) choice.add(target.value);
-  else choice.delete(target.value);
+  // The request keeps engine types: a checked option selects every engine type it shows.
+  const groups = new Map(hazardGroups().map(group => [group.label, group]));
+  const choice = new Set();
+  for (const input of hazardOptions.querySelectorAll("input")) {
+    if (input.checked) for (const type of groups.get(input.value)?.types || []) choice.add(type);
+  }
   state.hazardSelection.set(state.modelId, choice);
   switchView("original");
 });
 
 function dangerInfoForView(result, view, model) {
   if (!result) return {};
-  const original = result.danger_segments;
-  const processed = result.processed_danger_segments;
+  const table = hazardDisplayTable(state.config, model);  // hazard-display.js
+  const original = displayDangerSegments(result.danger_segments, table);
+  const processed = displayDangerSegments(result.processed_danger_segments, table);
   const prefix = dangerViewPrefix(model);
   const originalLabel = prefix + "원본";
   const processedLabel = prefix ? prefix + "보정본" : "처리 결과";

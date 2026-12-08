@@ -22,6 +22,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, Field, StringConstraints, ValidationError
 
 from server.contracts import B2_ENGINE_NAMES, B2_HAZARD_TYPES, B2_MODELS, HAZARD_TYPES, DangerSegment
+from server.hazard_display import display_types, grouped_types, user_text
 from server.pipeline_adapter import NoResponse, PipelineError, unreachable
 
 QUESTION_MAX = 600       # the root keeps the same limit
@@ -63,7 +64,13 @@ def compact(text):
 def named_types(question):
     """LUMI hazard types named in the question, in the contract's order."""
     text = compact(question)
-    return [name for name in HAZARD_TYPES if compact(name) in text]
+    named = [name for name in HAZARD_TYPES if compact(name) in text]
+    # A grouped shown name (공간 패턴, root config/hazard_display.json) names every engine type it stands for.
+    for shown in display_types(HAZARD_TYPES):
+        members = [name for name in grouped_types(shown) if name in HAZARD_TYPES]
+        if len(members) > 1 and compact(shown) in text and not any(name in named for name in members):
+            named += members
+    return [name for name in HAZARD_TYPES if name in named]
 
 
 def is_video_question(question):
@@ -248,17 +255,22 @@ def matches_plan(reply, plan):
 def chat_response(reply, plan):
     """The web answer shape (docs/frontend_integration.md §3.6)."""
     segment = plan.segment
+    model_id = plan.model_id
+    sources = [{**source, "title": user_text(source["title"], model_id)} for source in clean_sources(reply.get("sources"))]
+    unavailable = [{"item": user_text(item["item"], model_id), "reason": user_text(item["reason"], model_id)}
+                   for item in clean_items(reply.get("unavailable"))]
+    # Shown text uses the shown hazard names (교집합 -> 휘도 플래시 + 빠른 장면 전환); the segment id stays.
     return {
-        "text": reply["text"].strip(),
+        "text": user_text(reply["text"].strip(), model_id),
         "mode": reply.get("mode") if reply.get("mode") in MODES else "retrieved",
         "scope": plan.scope,
         "topic": text_value(reply.get("topic"), 80),
         "engine": engine_label(plan.model_id),
         "segment": None if segment is None else {"segment_id": segment.segment_id, "start": segment.start,
-                                                 "end": segment.end, "risk": segment.risk},
-        "notices": plan.notices,
-        "sources": clean_sources(reply.get("sources")),
-        "unavailable": clean_items(reply.get("unavailable")),
+                                                 "end": segment.end, "risk": user_text(segment.risk, model_id)},
+        "notices": [user_text(notice, model_id) for notice in plan.notices],
+        "sources": sources,
+        "unavailable": unavailable,
         "generation_error": text_value(reply.get("generation_error"), 300),
         "agent_steps": [step for step in reply.get("agent_steps") or [] if isinstance(step, dict)][:MAX_ITEMS],
         "error": None,
@@ -269,7 +281,8 @@ def error_response(code, message, plan=None):
     text = f"{message} {KEEP_WORKING}"
     return {"text": text, "mode": "error", "scope": plan.scope if plan else None, "topic": None,
             "engine": engine_label(plan.model_id) if plan else None, "segment": None,
-            "notices": plan.notices if plan else [], "sources": [], "unavailable": [], "generation_error": None,
+            "notices": [user_text(notice, plan.model_id) for notice in plan.notices] if plan else [],
+            "sources": [], "unavailable": [], "generation_error": None,
             "agent_steps": [], "error": {"code": code, "message": message}}
 
 

@@ -12,10 +12,11 @@
 |---|---|---|
 | `web/danger-skip.js` | 건너뛰기 버튼을 누른 뒤 영상이 실제로 목표 시각에 도착(`seeked`, 0.25초 이내)했을 때만 자막을 띄워요. 위험 유형을 먼저 보여주고, `describe(range)`로 저장된 설명을 받으면 `장면 설명 줄` + `건너뛴 이유 줄`로 바꿔요. 다른 결과를 열거나 다시 건너뛰면 늦게 온 응답은 버려요. `engineTitle()`로 자막 툴팁에 엔진 이름을 넣어요. 원본에서 쓰던 구간별 `scene` 합치기는 지웠어요. | 04 §2.1: "건너뛰었어요"는 실제로 건너뛴 경우에만. 설명은 서버 파이프라인이 미리 만든 것만 쓰고, 화면에서 새로 만들지 않아요(M4). 04 §2.3 엔진 표시(M5) |
 | `web/app.js` | `describeSkip`(→ `POST /api/jobs/{id}/skip-scene`) 추가. 처음 불러올 때 `/api/config`의 `explanation_notice`를 `#ai-notice`에 넣어요(없으면 숨김). 결과 상태·작업 목록 제목·위험 타임라인 접두어를 `engine-label.js`로 만들어요. 작업 목록에 진행 줄 하나를 더 넣었어요(`job-progress.js`). 설명이 진행 중이면 작업이 완료돼도 목록을 계속 새로 고쳐요(`jobIsActive`). 원본의 `lumi-partial-1-1` 하드코딩과 `B2` 접두어는 지웠어요. 챗봇 답변은 `chat-reply.js`의 `chatReplyView`로 그려요(머리글·안내·답변·확인하기 어려운 항목·fallback 사유·참고 자료). 질문에는 늘 지금 모델(`model_id`)과 작업(`analysis_job_id`)을 함께 보내요. | M4, M5, M6, M7, M8 |
-| `web/engine-label.js` (새 파일) | 엔진 이름, 실험 모델, "검사하지 않음" 문구 규칙 | 04 §2.3, V02, V05 (M5) |
+| `web/engine-label.js` (새 파일) | 엔진 이름, 실험 모델, "검사하지 않음" 문구 규칙. 유형 이름은 표시 유형으로(`hazard-display.js`) | 04 §2.3, V02, V05 (M5) |
+| `web/hazard-display.js` (새 파일) | 엔진 유형 → 표시 유형. 위험 구간·건너뛰기 자막·타임라인은 구간을 표시 유형별로 나눠 같은 이름을 한 번만, 유형 선택 체크박스는 표시 유형 하나에 하나 | 2026-12-08 결정 |
 | `web/job-progress.js` (새 파일) | 두 진행률(보정·장면 설명)과 "재생 가능" 문구 규칙 | 04 §2.2, W04 (M6) |
 | `web/chat-reply.js` (새 파일) | 챗봇 답변 한 개에 보여줄 것: 엔진·범위 머리글, 안내, 확인하기 어려운 항목, fallback 사유, 참고 자료(웹 주소만 링크) | 05 §4.1, A01 (M8) |
-| `web/index.html` | `engine-label.js`, `job-progress.js`, `chat-reply.js`를 `app.js` 앞에 불러와요. "분석 시작" 버튼 아래에 개인정보 안내 한 줄(`<p id="ai-notice" class="ai-notice" hidden>`)을 넣었어요. | 06 §2.4 (M7), M8 |
+| `web/index.html` | `hazard-display.js`, `engine-label.js`, `job-progress.js`, `chat-reply.js`를 `app.js` 앞에 불러와요. "분석 시작" 버튼 아래에 개인정보 안내 한 줄(`<p id="ai-notice" class="ai-notice" hidden>`)을 넣었어요. | 06 §2.4 (M7), M8 |
 | `web/styles.css` | `.ai-notice` 한 줄(작은 회색 글씨). 챗봇의 `.chat-reply-heading`(엔진·범위), `.chat-notice`(안내 상자), `.chat-fallback`(근거로만 정리한 이유), 오류 답변 글씨색 | M7, M8 |
 | `LUMI-preview.html` | `tools/build_preview.py`로 다시 만든 단독 미리보기 파일 (위 스크립트 포함) | |
 
@@ -28,6 +29,7 @@
 | `web/engine-label.js` | `engineLabel(model)`, `jobTitle(job, model)`, `resultStatus(job, model, config)` → `{text, title}`, `dangerViewPrefix(model)`, `skipCaptionTitle(model)`, `uncheckedHazardTypes(model, config)` | `node tests/test_engine_label.cjs` |
 | `web/job-progress.js` | `jobProgressSummary(job)`, `jobProgressTitle(job)`, `jobIsActive(job)` | `node tests/test_job_progress.cjs` |
 | `web/danger-skip.js` | `createDangerSkip(...)`의 `skipCaption`(건너뛴 뒤 자막 문구), `mergeDangerSegments` | `node tests/test_danger_skip.cjs` |
+| `web/hazard-display.js` | `hazardDisplayTable(config, model)`, `displayHazardTypes(types, table)`, `explainHazardType(type, table)`, `displayDangerSegments(segments, table)`, `hazardOptionGroups(types, table)` | `node tests/test_hazard_display.cjs` |
 | `web/chat-reply.js` | `chatReplyView(response)` → `{heading, notices, text, error, unavailable, fallback, sources[{title, href}]}`, `chatSafeHref(url)` | `node tests/test_chat_reply.cjs` |
 
 새 UI가 React 같은 프레임워크라면 이 함수들을 그대로 가져가 쓰는 것을 권해요. 문구를 바꾸고 싶으면 함수와 테스트를 함께 고쳐 주세요. 서버 값의 의미는 그대로 두고 문구만 바꾸면 돼요.
@@ -50,9 +52,10 @@
 | `explanation_notice` | 문자열 또는 `null` (M7) | 장면 설명이 외부 AI 서비스로 무엇을 보내는지 알리는 문구예요. **값이 있으면 그대로 보여주고, `null`이면 아무것도 표시하지 마세요.** 문구는 루트 MCP 서버가 자기 설정으로 만들어요(`get_pipeline_capabilities`의 `privacy_notice`). 서버에 물어보지 못하면 "설정에 따라 … 외부 AI 서비스(기본: OpenAI)로 전송될 수 있어요"라는 조심스러운 문구가 와요. 파이프라인 미연결이거나 외부 서비스를 쓰지 않는 설정이면 `null`이에요. 웹 서버가 5분 동안 기억하므로 화면에서 따로 다시 물을 필요는 없어요. |
 | `hazard_types` | 전체 8종 `["휘도 플래시", "교집합", "빠른 장면 전환", "적색 플래시", "휘도 연장", "적색 연장", "정적 공간 패턴", "동적 공간 패턴"]` | |
 | `lumi_hazard_types` | `{model_id: [그 엔진이 검사하는 유형]}`. 1.0은 7종(`동적 공간 패턴` 없음), 1.1은 8종 | 유형 선택 체크박스. **전체 − 이 목록 = "검사하지 않음"** |
+| `hazard_display` | `{model_id: {엔진 유형: {"display": [표시 유형], "detail": "구분 말"}}}`. 원본은 루트 `config/hazard_display.json` 한 곳이고 엔진 버전별로 정할 수 있어요. 지금은 `교집합` → `휘도 플래시`·`빠른 장면 전환`, `정적·동적 공간 패턴` → `공간 패턴` | **사용자에게 보이는 유형 이름은 모두 이 표로 바꿔요**(§4 규칙 13). 표에 없는 유형은 이름 그대로 |
 | `lumi_analysis_modes` | `true` | 원본만 검사(`detect`) / 보정 검증(`verify`) 선택을 보여줄지. 두 모드 모두 서버 PC에 FFmpeg·ffprobe가 필요해요. 없으면 작업이 `B2 분석에는 FFmpeg와 ffprobe가 필요합니다.`로 실패하니, 작업 오류를 그대로 보여주세요 |
 
-"검사하지 않음"과 "검출 안 됨"은 달라요(V02). 루미 1.0 결과에서 `동적 공간 패턴`을 "위험 없음"이나 "미검출"로 표현하면 안 돼요.
+"검사하지 않음"과 "검출 안 됨"은 달라요(V02). 루미 1.0 결과에서 `동적 공간 패턴`을 "위험 없음"이나 "미검출"로 표현하면 안 돼요. 표시 이름으로는 `공간 패턴(움직이는 무늬) 검사하지 않음`이에요(`explainHazardType`).
 
 ### 3.3 작업 `GET /api/jobs?video_id=…` (`POST /api/jobs`, `POST /api/jobs/{id}/cancel`도 같은 모양)
 
@@ -228,6 +231,7 @@ OpenAI 실패·시간 초과·일일 한도 초과·키 없음은 **오류가 �
 10. **챗봇 실패는 챗봇 안에서만 보여주세요**(M8). MCP 꺼짐·시간 초과·한도 초과여도 재생·보정본·건너뛰기·자막은 그대로예요. 챗봇이 답을 기다리는 동안에도 다른 조작을 막지 마세요.
 11. **"안전하다"는 말을 화면에서 만들지 마세요**(M8). 위험 구간이 없어도 "안전한 영상", "봐도 돼요" 같은 문구를 덧붙이지 말고 서버의 `notices`·`text`를 그대로 보여주세요. 미검출은 안전 보증이 아니에요.
 12. **출처를 숨기지 마세요**(M8). `sources`가 있으면 제목을 모두 보여주고, `url`이 있을 때만 링크로 만드세요. `unavailable`은 빈 값으로 두거나 추측으로 채우지 마세요.
+13. **유형 이름은 표시 유형으로만 보여주세요**(2026-12-08). `교집합`이라는 말은 화면에 나오지 않아요(`휘도 플래시 + 빠른 장면 전환`). 정적·동적 공간 패턴은 `공간 패턴` 하나로 보여주고, 한 목록에 같은 표시 유형을 두 번 쓰지 마세요. 판정 결과·작업 요청(`hazard_types`)·챗봇 요청은 엔진 유형 그대로예요. 챗봇 답(`text`·`notices`·`segment.risk`·`sources`·`unavailable`)은 서버가 이미 바꿔서 보내요.
 
 ## 5. 확인 방법
 

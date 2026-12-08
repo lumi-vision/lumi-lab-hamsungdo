@@ -15,6 +15,7 @@ from shared.schemas import (
 )
 from server.jobs import JobManager
 from server.hazard_subtitles.contracts import Hazard
+from server.hazard_subtitles.display import answer_engine, shown_answer
 from server.hazard_subtitles.service import LocalSubtitleService
 from server.hazard_subtitles.knowledge import explain_types
 from server.hazard_subtitles.chat import answer_question
@@ -129,6 +130,13 @@ def create_server(settings: Settings | None = None) -> MCPServer:
                                   segment_id: str | None = None,
                                   hazard_types: list[str] | None = None) -> dict[str, Any]:
         """위험 유형 또는 선택한 검출 구간에 대해 기록과 문헌을 조회해 답합니다. pipeline_job_id와 segment_id를 함께 주면 게이트형 파이프라인 구간의 캐시된 근거를 먼저 읽고, 질문에 필요한데 비어 있는 근거만 새로 계산한 뒤 지식그래프·근거 카드·PDF RAG로 답합니다. pipeline_job_id만 주면 그 작업의 실제 구간 기록으로 영상 전체를 집계해 답합니다. 장면을 고르지 않은 유형 설명 질문에는 hazard_types로 먼저 설명할 유형을 줄 수 있습니다. 판정은 바꾸지 않고 안전 여부를 단정하지 않습니다."""
+        # 보이는 문장만 표시 유형으로 바꾼다(교집합 → 휘도 플래시 + 빠른 장면 전환, 정적·동적 → 공간 패턴).
+        answer = await _hazard_answer(question, job_id, event_id, previous_topic, event_ids, pipeline_job_id,
+                                      segment_id, hazard_types)
+        return shown_answer(answer, answer_engine(answer))
+
+    async def _hazard_answer(question, job_id, event_id, previous_topic, event_ids, pipeline_job_id, segment_id,
+                             hazard_types):
         try:
             if pipeline_job_id is not None or segment_id is not None:
                 if not pipeline_job_id:
