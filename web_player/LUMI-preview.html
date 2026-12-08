@@ -2146,7 +2146,8 @@ function renderJobs() {
     const kind = completed ? "complete" : failed ? "failed" : "";
     const symbol = el("span", job.status === "running" ? "spinner" : "job-icon " + kind);
     if (job.status !== "running") symbol.innerHTML = icon(completed ? "check" : job.status === "queued" ? "clock" : "close");
-    const title = jobTitle(job, state.models.find(item => item.id === job.model_id));
+    const model = state.models.find(item => item.id === job.model_id);
+    const title = jobTitle(job, model);
     const info = el("div", "job-info");
     info.append(el("strong", "", title), el("small", "", failed && job.error ? job.error : job.stage));
     const phases = jobProgressSummary(job);  // job-progress.js: "보정 70% · 장면 설명 40%"
