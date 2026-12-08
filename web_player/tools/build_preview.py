@@ -11,10 +11,14 @@ source = index.read_text(encoding="utf-8")
 # stylesheet carry one, so a browser takes a changed file without a hard reload.
 assets = re.compile(r'"/assets/(theme\.js|styles\.css|hazard-display\.js|danger-skip\.js|engine-label\.js|'
                     r'job-progress\.js|chat-reply\.js|app\.js)(?:\?v=[0-9a-f]+)?"')
+def revision_of(path):
+    # Git may check a file out with CRLF (core.autocrlf); hash the LF form so every checkout gets the same revision.
+    return sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()[:16]
+
+
 def versioned_asset(match):
     name = match.group(1)
-    revision = sha256((web / name).read_bytes()).hexdigest()[:16]
-    return f'"/assets/{name}?v={revision}"'
+    return f'"/assets/{name}?v={revision_of(web / name)}"'
 
 versioned = assets.sub(versioned_asset, source)
 if versioned != source:

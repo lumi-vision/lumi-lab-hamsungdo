@@ -500,8 +500,8 @@ def test_every_local_script_and_stylesheet_carries_its_current_revision():
         "theme.js", "styles.css", "hazard-display.js", "danger-skip.js", "engine-label.js", "job-progress.js",
         "chat-reply.js", "app.js",
     }
-    for name, revision in assets:
-        assert revision == sha256((web / name).read_bytes()).hexdigest()[:16], name
+    for name, revision in assets:   # the LF form, so a CRLF checkout (core.autocrlf) gets the same revision
+        assert revision == sha256((web / name).read_bytes().replace(b"\r\n", b"\n")).hexdigest()[:16], name
 
 
 def test_skip_scene_validates_saved_range_and_never_describes_frames(client):
