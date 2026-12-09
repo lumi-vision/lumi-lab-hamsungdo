@@ -11,6 +11,8 @@
 - V2.5 M8: 답변은 그 구간을 판정한 엔진 버전(루미 1.0/1.1)을 밝히고, 영상 전체 질문은 실제 구간 기록으로만 집계한다.
   비어 있는 근거 계산은 EVIDENCE_SECONDS 안에서만 하고(답변 생성 55초와 합쳐 웹·플레이어의 120초 안), 넘으면
   "확인하기 어려운 항목"으로 남긴다.
+- K-4: 구현 기준 문장과 기준값은 지식그래프에서 그 구간을 판정한 엔진 버전의 것을 쓰고(criteria_engine), 같은 버전의
+  측정값이 있으면 기준과 비교한 문장(측정 비교)을 관찰에 더한다. 비교는 설명용이며 판정을 바꾸지 않는다.
 """
 
 from __future__ import annotations
@@ -20,9 +22,11 @@ import unicodedata
 from types import SimpleNamespace
 from typing import Any
 
-from server.hazard_subtitles.chat import SAFETY_NOTE, answer_scene_question
+from server.hazard_subtitles.chat import SAFETY_NOTE, answer_scene_question, measurement_lines
 from server.hazard_subtitles.openai_client import OpenAIError
 from server.hazard_subtitles.rag_generator import OpenAIChatGenerator, RagGenerationError
+from server.knowledge_graph import wording
+from server.knowledge_graph.graph import KGBackendError, load_knowledge_graph
 
 from .contracts import INTEGER_MEASURES, PipelineResult, SegmentRecord
 from .orchestrator import EXPECTED_ERRORS, PipelineOrchestrator
@@ -86,6 +90,47 @@ def engine_of(record: SegmentRecord) -> dict[str, str]:
             "label": engine_label(record.segment.model.name)}
 
 
+def criteria_engine(segment: Any) -> str | None:
+    """구현 기준 값을 읽을 지식그래프 엔진 버전: 그 구간을 판정한 규칙 엔진. CNN 구간·모르는 엔진은 None.
+
+    루트 A1 내장 엔진(lumi-lab-rockrovks/vdcorefs)은 지식그래프의 별칭으로, 같은 커밋일 때만 그 버전이다.
+    """
+    if segment.source != "vendor":
+        return None
+    try:
+        return load_knowledge_graph().resolve_engine(segment.model.name, segment.model.version)
+    except (KGBackendError, OSError, ValueError):
+        return None
+
+
+def measured_comparison(record: SegmentRecord) -> list[str]:
+    """같은 엔진 버전의 측정값을 그 버전 기준값과 비교한 문장(백로그 3). 측정이 없거나 다른 엔진 것이면 빈 목록."""
+    segment, measurement = record.segment, record.evidence.measurement
+    engine = criteria_engine(segment)
+    if engine is None:
+        return []
+    try:
+        trace = load_knowledge_graph().kg_trace(segment.hazard_type, engine)
+    except (KGBackendError, OSError, ValueError):
+        return ["측정 비교 · 지식그래프를 읽지 못해 측정값을 기준과 비교하지 않음."]
+    lines = []
+    sent = segment.extra.get("criteria")
+    if isinstance(sent, dict):   # 판정 엔진이 함께 보낸 기준값(detections.criteria)과 그래프 값이 다르면 알린다
+        graph_values = {p["name"]: p["value"] for rule in trace["rules"] for c in rule["criteria"]
+                        for p in c["parameters"]}
+        differ = [f"{name}(엔진 {sent[name]:g}, 지식그래프 {graph_values[name]:g})" for name in sorted(sent)
+                  if name in graph_values and graph_values[name] is not None and sent[name] != graph_values[name]]
+        if differ:
+            lines.append("기준값 확인 · 판정 엔진이 보낸 기준값이 지식그래프의 같은 버전 값과 다름: "
+                         + ", ".join(differ) + ". 판정은 엔진 결과 그대로입니다.")
+    frames = segment.extra.get("frame_measurements")
+    if isinstance(frames, dict):
+        return lines + wording.measured_lines(trace, frames)
+    if measurement is not None and same_engine(segment, measurement):
+        return lines + wording.summary_lines(trace, measurement)
+    return lines
+
+
 def unavailable_items(missing: dict[str, str]) -> list[dict[str, str]]:
     """확인하기 어려운 항목을 화면에 그대로 보여줄 수 있는 모양으로."""
     return [{"item": STEP_LABELS.get(step, step), "reason": reason} for step, reason in missing.items()]
@@ -132,6 +177,14 @@ def observation_lines(record: SegmentRecord, missing: dict[str, str]) -> list[st
         note = (f"측정 엔진 {m.source}가 판정 엔진과 달라 기준 비교에 쓰지 않음" if other
                 else "설명 근거이며 판정에 쓰지 않음")
         lines.append(f"정적 패턴 측정 · 면적 {m.area_pct:g}%, 명암 {m.pairs}쌍, {m.cpd:g} cpd ({note}).")
+    windows = segment.extra.get("measurements") if segment.source == "vendor" else None
+    if windows:   # 루트 A1 엔진 경로의 판정 창 측정(기존 위험 자막 챗봇과 같은 문장)
+        try:
+            lines.extend(measurement_lines({"risk_types": [segment.hazard_type],
+                                            "measurements": {segment.hazard_type: windows}}))
+        except (KeyError, TypeError):
+            lines.append("판정 창 측정 · 저장된 측정 기록의 형식을 읽지 못해 측정값을 옮기지 않음.")
+    lines.extend(measured_comparison(record))
     criteria = criteria_line(record)
     if criteria is not None:
         lines.append(criteria)
@@ -254,13 +307,15 @@ async def answer_pipeline_question(pipeline: PipelineOrchestrator, service: Any,
     segment = record.segment
     event = {"event_id": segment.segment_id, "start_ms": segment.start_ms, "end_ms": segment.end_ms,
              "risk_types": [segment.hazard_type]}
+    engine = criteria_engine(segment)
     answer = await answer_scene_question(chat_backend(pipeline, service), question, previous_topic=previous_topic,
-                                         _event=event, _observations=observation_lines(record, missing))
+                                         _event=event, _observations=observation_lines(record, missing),
+                                         _engine=engine)
     answer["agent_steps"] = steps + list(answer.get("agent_steps", []))
     answer["unavailable"] = unavailable_items(missing) + list(answer.get("unavailable", []))
     answer["pipeline"] = {
         "scope": "segment", "job_id": job_id, "segment_id": segment_id, "hazard_type": segment.hazard_type,
-        "source": segment.source, "engine": engine_of(record),
+        "source": segment.source, "engine": engine_of(record), "criteria_engine": engine,
         "start_ms": segment.start_ms, "end_ms": segment.end_ms,
         "uncertain": record.gate.uncertain, "reasons": list(record.gate.reasons),
         "reinforced": record.agent is not None,
@@ -310,9 +365,13 @@ async def answer_pipeline_video_question(pipeline: PipelineOrchestrator, service
     for record in records:
         engine = engine_of(record)
         engines.setdefault(f"{engine['name']}@{engine['version']}", engine)
+    # 구현 기준 값: 판정한 규칙 엔진 버전이 하나면 그 버전, 아니면(CNN만·여러 버전) 그 유형을 검사하는 버전 모두
+    resolved = {criteria_engine(r.segment) for r in records}
+    engine = next(iter(resolved)) if len(resolved) == 1 else None
     pipeline_info = {"scope": "video", "job_id": job_id, "segment_count": len(records),
                      "hazard_types": list(dict.fromkeys(r.segment.hazard_type for r in records)),
-                     "engines": list(engines.values()), "uncertain_count": sum(r.gate.uncertain for r in records)}
+                     "engines": list(engines.values()), "uncertain_count": sum(r.gate.uncertain for r in records),
+                     "criteria_engine": engine}
     if not records:
         # 미검출은 안전 보증이 아니다. 생성 모델을 부르지 않고 기록 그대로 답한다.
         return {"text": "이 검사 결과에는 위험 구간이 없어요.\n" + SAFETY_NOTE, "mode": "recorded", "topic": None,
@@ -323,7 +382,7 @@ async def answer_pipeline_video_question(pipeline: PipelineOrchestrator, service
              "end_ms": max(r.segment.end_ms for r in records), "risk_types": types}
     answer = await answer_scene_question(chat_backend(pipeline, service), question, previous_topic=previous_topic,
                                          _event=event, _observations=video_summary_lines(records), _scope="video",
-                                         _segment_count=len(records))
+                                         _segment_count=len(records), _engine=engine)
     answer["unavailable"] = unavailable + list(answer.get("unavailable", []))
     answer["pipeline"] = pipeline_info
     return answer

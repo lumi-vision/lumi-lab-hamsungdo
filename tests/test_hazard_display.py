@@ -55,7 +55,7 @@ async def test_spatial_pattern_question_explains_static_and_dynamic_together():
     text = answer["text"]
     assert "정적 공간 패턴" not in shown_json(answer) and "동적 공간 패턴" not in shown_json(answer)
     assert "공간 패턴(정지한 무늬) 구현 기준" in text and "공간 패턴(움직이는 무늬) 구현 기준" in text
-    assert "면적 >40%" in text and "드리프트 ≥0.5 Hz" in text   # O07·O08 기준값을 함께
+    assert "무늬 면적 40% 초과" in text and "무늬 위상 이동 속도 0.5 Hz 이상" in text   # O07·O08 기준값을 함께
     assert answer["unavailable"] == []
 
 

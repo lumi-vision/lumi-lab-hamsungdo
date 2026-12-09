@@ -17,6 +17,7 @@
 # 표시
 #   claims / reference / contrast → 기준과 근거 카드의 연결. 역할은 아래 claim_roles
 #   added_from                    → bounds 문장에는 없지만 method·카드·코드에서 보충한 기준이다
+#   기준의 metrics                → 휘도·적색이 같은 파라미터를 쓸 때 이 기준이 측정값 비교에 쓰는 측정 열만 고른다
 #   규칙의 reference              → 규칙 단위 참고 근거(기준에는 잇지 않는다): 카드 id와 이유
 #   규칙의 added_sources          → hazard_research.json 규칙 출처에는 없지만 사용자 결정으로 잇는 카드와 이유
 #                                   (원본 JSON의 sources는 고치지 않는다)
@@ -62,6 +63,7 @@ engines:
     repository: lumi-vision/lumi-lab-rockrovks
     commit: 8f70d413b7cece00bf310158c836dff6dc46359f
     path: Partial/B2/vdcoreps
+    aliases: [lumi-lab-rockrovks/vdcorefs]   # 루트 A1 내장 엔진의 모델 이름(lumi_pipeline vendor_adapter). 커밋이 같을 때만 이 버전
     same_config: vendor/lumi/vdcorefs/config.py              # 루트 A1 사본(같은 커밋). 유형·PSEConfig·ViewingConfig 값이 같은지 빌드가 확인
   lumi-1.1:
     model_id: lumi-partial-1-1
@@ -108,121 +110,154 @@ metrics:   # (:Parameter)-[:CHECKED_BY]->(:Metric). 엔진 frame_metrics_df의 �
   pattern_cpd: 무늬 공간 주파수(cpd)
   pattern_drift_hz: 무늬 위상 이동 속도(루미 1.1만 기록)
 
-parameters:   # 비교 방향(op)·단위·측정값·가정. 값은 버전별 PSEConfig 기본값에서 읽는다. 주석은 op를 확인한 코드
+parameters:   # 답변에 쓰는 이름(label)·비교 방향(op)·단위·측정값·가정. 값은 버전별 PSEConfig 기본값에서 읽는다.
+  # 주석은 op를 확인한 코드
   delta_lum_min_cd_m2:
+    label: 휘도 변화량(ΔL)
     op: ">="          # metrics.py PixelDiagnosticTracker.update `dl.abs() >= …`, spatial.py _best_open_run_from_extrema `dl >= …`
     unit: cd/m²
     assumes: [display_peak_luminance]
   dark_lum_limit_cd_m2:
+    label: 어두운 쪽 휘도
     op: "<"           # metrics.py PixelDiagnosticTracker.update `l_low < …`
     unit: cd/m²
     assumes: [display_peak_luminance]
   bright_michelson_min:
+    label: 밝은 화면의 마이컬슨 대비
     op: ">"           # metrics.py PixelDiagnosticTracker.update `dl / (l_high + l_low) > …`
     unit: 마이컬슨 대비
   sat_red_ratio_min:
+    label: 빨강 비율 R/(R+G+B)
     op: ">="          # photometry.py PhotometricConverter.convert_bgr `(r_lin / rgb_sum) >= …`
     unit: 선형 RGB 비율
   sat_red_excess_min:
+    label: 빨강 초과량 R−G−B
     op: ">="          # photometry.py PhotometricConverter.convert_bgr `(r_lin - g_lin - b_lin) >= …`
     # ↑ R7: 구정의는 「> 20」(초과)인데 엔진은 이상(≥)이다. 모델팀 질문으로 남김(docs/model_team_questions.md Q1)
     unit: 선형 RGB 차
     sources: [WCAG21-2018]   # 구정의 「(R−G−B)×320 > 20」의 20/320. 선형값은 #470000과 맞는다(JOR-5 해석과 같음)
   delta_uv_min:
+    label: 색도 변화 Δu′v′
     op: ">"           # temporal.py TemporalTransitionEngine._best_red_refs_after `delta_uv > …`
     unit: u′v′ 거리
   flash_area_min:
+    label: 같은 방향으로 바뀐 면적
     op: ">"           # temporal.py _AlternatingChannelState(inclusive=False) `area > …`
     unit: 화면 비율
     metrics: [lum_step_area, red_step_area]
   scene_area_min:
+    label: 함께 바뀐 화면 면적
     op: ">="          # temporal.py _AlternatingChannelState(inclusive=True) `area >= …`
     unit: 화면 비율
     metrics: [lum_step_area]
   flash_min_transitions:
+    label: 1초 안의 교대 전이 수
     op: ">="          # temporal.py build_flash_boolean_mask: 연속 전이 min개가 1초 창 안에 들어야 구간이 된다
     unit: 교대 전이 수
     metrics: [lum_transitions_1s, red_transitions_1s]
   scene_min_transitions:
+    label: 1초 안의 장면 전환 교대 전이 수
     op: ">="          # 같은 함수, spacing_stride=1
     unit: 교대 전이 수
     metrics: [scene_transitions_1s]
   window_1s_ms:
+    label: 전이를 세는 시간 창
     op: within        # build_flash_boolean_mask `(마지막 − 처음) > 창 → 제외`
     unit: ms
   max_transition_ms:
+    label: 한 전이로 보는 최대 시간
     op: "<="          # temporal.py _best_lum_refs_after·_best_red_refs_after `0 < Δt <= …`
     unit: ms
   sync_window_ms:
+    label: 같은 전이로 합치는 시간 창
     op: within        # temporal.py _AlternatingChannelState.step_masks: 창 안의 같은 방향 면적을 합친다
     unit: ms
   ultrafast_merge_ms:
+    label: 초고속 반복으로 묶는 같은 방향 간격
     op: "<="          # temporal.py merge_ultrafast_transitions `t[i+2] − t[i] <= …`이면 한 번으로 묶음
     unit: ms
   safe_gap_default_ms:
+    label: 세는 같은 방향 시작 간격(25·50 fps 계열이 아닐 때)
     op: "<"           # build_flash_boolean_mask: 간격 < 기준이어야 센다(기준 이상이면 예외). 25·50 fps 계열이 아닐 때
     unit: ms
   safe_gap_50hz_ms:
+    label: 세는 같은 방향 시작 간격(25·50 fps 계열)
     op: "<"           # 같은 조건, 25·50 fps 계열(FPSWindowSpec.is_50hz_family)일 때
     unit: ms
   extended_band_min_transitions:
+    label: 직전 1초 교대 전이 수 하한
     op: ">="          # temporal.py build_iris_extended_mask `counts_1s >= …`
     unit: 직전 1초 교대 전이 수
     metrics: [lum_transitions_1s, red_transitions_1s]
   extended_band_max_transitions:
+    label: 직전 1초 교대 전이 수 상한
     op: "<="          # 같은 함수 `counts_1s <= …`
     unit: 직전 1초 교대 전이 수
     metrics: [lum_transitions_1s, red_transitions_1s]
   extended_window_sec:
+    label: 연장 판정 창 길이
     op: within        # 같은 함수: 이 길이의 창에서 활성 프레임을 센다
     unit: s
   extended_active_sec:
+    label: 창 안에서 대역에 머문 시간
     op: ">="          # 같은 함수 `active_cnt >= w_4s` (w_4s = round(값 × fps))
     unit: s
   pattern_area_min:
+    label: 무늬 면적
     op: ">"           # metrics.py `pat_areas > …`, spatial.py `area <= … → 탈락`
     unit: 화면 비율
     metrics: [pattern_area]
   pattern_min_pairs:
+    label: 명암 쌍 수
     op: ">="          # metrics.py `pat_pairs >= …`, spatial.py `best_pairs < … → 탈락`
     unit: 명암 쌍
     metrics: [pattern_pairs]
   pattern_cpd_min:
+    label: 공간 주파수 하한
     op: ">="          # spatial.py _best_open_run_from_extrema `cpds >= …`
     unit: cpd
     metrics: [pattern_cpd]
     assumes: [viewing_geometry]
   pattern_cpd_max:
+    label: 공간 주파수 상한
     op: "<="          # 같은 함수 `cpds <= …`
     unit: cpd
     metrics: [pattern_cpd]
     assumes: [viewing_geometry]
   pattern_hysteresis_cd_m2:
+    label: 줄 경계를 가르는 휘도 차(히스테리시스)
     op: ">="          # spatial.py StaticPatternDetector `ptp < … → 건너뜀`, `sp_ptp >= …`
     unit: cd/m²
     assumes: [display_peak_luminance]
   pattern_min_duration_sec:
+    label: 무늬 지속 시간
     op: ">="          # spatial.py filter_static_pattern_runs: 연속 프레임 수 ≥ ceil(값 × fps)
     unit: s
   pattern_fft_energy_ratio_min:
+    label: 2D FFT 대역 에너지 비율
     op: ">="          # spatial.py StaticPatternDetector._evaluate_2d_fft_fallback `bp_ratio < … → 탈락`
     unit: 대역 에너지 비율
   dynamic_pattern_area_min:
+    label: 움직이는 무늬 면적
     op: ">"           # 1.1 spatial_stft.py STFTMichelsonPatternDetector._run_frame `eff_area > …`
     unit: 화면 비율
     metrics: [pattern_area]
   dynamic_pattern_drift_hz_min:
+    label: 무늬 위상 이동 속도
     op: ">="          # 같은 함수 `med_drift_hz >= …`
     unit: Hz
     metrics: [pattern_drift_hz]
   dynamic_pattern_orient_dps_min:
+    label: 무늬 방향 회전 속도
     op: ">="          # 같은 함수 `med_orient_dps >= …`
     unit: °/s
   dynamic_pattern_lum_diff_min_cd_m2:
+    label: 무늬 안 휘도 차 중앙값
     op: ">="          # 같은 함수 `med_lum_diff >= …`
     unit: cd/m²
     assumes: [display_peak_luminance]
   dynamic_pattern_mask_iou_max:
+    label: 무늬 영역 겹침(IoU)
     op: "<"           # 같은 함수 `mask_iou < …`
     unit: IoU
 
@@ -294,9 +329,11 @@ rules:
         text: 같은 방향으로 함께 변한 면적
         parameters:
           flash_area_min: standard_as_is           # ITU-2 value 「>25% 표시 화면」. rule limit 「면적 80% 상한을 사용하지 않는다」
+        metrics: [lum_step_area]                   # 적색 플래시(O04.area)와 같은 파라미터라 측정 열을 고른다
         claims: [ITU-2]
       - id: O01.count
         text: 1초 안의 교대 전이 수
+        metrics: [lum_transitions_1s]
         parameters:
           flash_min_transitions: standard_interpreted
           # ↑ ITU-2 value 「>3 flashes/1 s」를 교대 전이 수로 환산(config 주석 「> 3 flashes/s -> >= 7 opposing transitions/1s」).
@@ -444,9 +481,11 @@ rules:
         text: 같은 방향으로 함께 변한 적색 면적
         parameters:
           flash_area_min: standard_as_is           # ITU-2 value 「>25% 표시 화면」
+        metrics: [red_step_area]
         claims: [ITU-2]
       - id: O04.count
         text: 1초 안의 적색 교대 전이 수
+        metrics: [red_transitions_1s]
         parameters:
           flash_min_transitions: standard_interpreted  # O01.count와 같은 환산. rule limit 「전이 카운트는 LUMI 명세다」
           window_1s_ms: standard_as_is
@@ -492,6 +531,7 @@ rules:
         formulas: [michelson_contrast]
       - id: O05.band
         text: 직전 1초 교대 전이 수가 연장 대역 안
+        metrics: [lum_transitions_1s]
         parameters:
           extended_band_min_transitions: lumi_design
           extended_band_max_transitions: lumi_design
@@ -539,6 +579,7 @@ rules:
         formulas: [saturated_red, red_excess]
       - id: O06.band
         text: 직전 1초 적색 교대 전이 수가 연장 대역 안
+        metrics: [red_transitions_1s]
         parameters:
           extended_band_min_transitions: lumi_design   # R2: O05.band와 같은 근거
           extended_band_max_transitions: lumi_design

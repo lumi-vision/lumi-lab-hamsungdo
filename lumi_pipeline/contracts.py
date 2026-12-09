@@ -341,10 +341,6 @@ EngineName = Literal["lumi-1.0", "lumi-1.1"]
 ENGINE_NAMES: dict[str, str] = {"lumi-partial-b2": "lumi-1.0", "lumi-partial-1-1": "lumi-1.1"}
 STATIC_PATTERN = "정적 공간 패턴"
 DYNAMIC_PATTERN = "동적 공간 패턴"
-ENGINE_HAZARD_TYPES: dict[str, tuple[str, ...]] = {
-    "lumi-1.0": tuple(name for name in HAZARD_TYPES if name != DYNAMIC_PATTERN),   # 루미 1.0은 7종
-    "lumi-1.1": HAZARD_TYPES,                                                     # 루미 1.1은 8종
-}
 PATTERN_SERIES = ("pattern_area", "pattern_pairs", "pattern_cpd")   # 정적 패턴 측정에 쓰는 프레임 측정 열
 # NEAR_CRITERIA가 유형마다 비교하는 (프레임 측정 열, 기준값 이름)(08 §1.1). 이름만 정하고 기준 숫자는 코드에 두지 않는다:
 # 값은 그 구간을 판정한 엔진 버전의 detections.criteria(PSEConfig)에서 읽는다. 1.1은 정적·동적 패턴이 같은
@@ -356,6 +352,21 @@ NEAR_CRITERIA_MEASURES: dict[str, tuple[tuple[str, str], ...]] = {
 INTEGER_MEASURES = ("pattern_pairs",)   # 정수 측정: 기준값 이상 ~ 기준값 + 1까지를 근처로 본다(08 §1.1 "6 → 6~7")
 MAX_INPUT_SEGMENTS = 10000          # 웹플레이어 Prediction.danger_segments 상한과 같다
 MAX_MEASUREMENT_FRAMES = 1_000_000
+
+
+def engine_hazard_types(engine: str) -> tuple[str, ...]:
+    """엔진 버전이 검사하는 위험 유형. 목록은 코드에 두지 않고 지식그래프(엔진 config.py의 LABEL_*)에서 읽는다(K-4).
+
+    지금은 루미 1.0 7종, 1.1 8종(동적 공간 패턴 추가). 순서는 계약의 HazardType 순서다. 그래프의 유형이 계약에
+    없으면(새 버전에서 유형이 생기거나 합쳐짐) 계약부터 고쳐야 하므로 오류로 알린다.
+    """
+    from server.knowledge_graph.graph import load_knowledge_graph   # 계약 모듈을 불러올 때 그래프를 읽지 않게
+
+    names = load_knowledge_graph().engine_hazard_types(engine)
+    unknown = [name for name in names if name not in HAZARD_TYPES]
+    if unknown:
+        raise ValueError(f"지식그래프의 {engine} 유형이 계약(HazardType)에 없습니다: {unknown}")
+    return tuple(sorted(names, key=HAZARD_TYPES.index))
 
 
 class DetectionEngine(Contract):
@@ -371,7 +382,7 @@ class DetectionEngine(Contract):
     def validate_engine(self) -> DetectionEngine:
         if ENGINE_NAMES[self.model_id] != self.name:
             raise ValueError(f"model_id {self.model_id}의 엔진 이름은 {ENGINE_NAMES[self.model_id]}입니다.")
-        expected = ENGINE_HAZARD_TYPES[self.name]
+        expected = engine_hazard_types(self.name)
         supported = self.hazard_types_supported
         if len(set(supported)) != len(supported) or set(supported) != set(expected):
             raise ValueError(f"{self.name}이 검사하는 유형은 {len(expected)}종({', '.join(expected)})입니다.")

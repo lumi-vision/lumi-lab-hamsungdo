@@ -56,7 +56,7 @@ async def test_general_followup_missing_and_wrong_event():
     general = await answer_question(backend, "적색 플래시는 뭔가요?")
     assert general["topic"] == "적색 플래시" and general["sources"]
     followup = await answer_question(backend, "면적 기준은?", previous_topic=general["topic"])
-    assert ">25%" in followup["text"]
+    assert "같은 방향으로 바뀐 면적 25% 초과 (표준 값 그대로)" in followup["text"]
     legacy = await answer_question(backend, "왜?", "job", "event-1")
     assert "실제 측정값은 확인할 수 없어요" in legacy["text"]
     with pytest.raises(ValueError, match="찾지 못"):

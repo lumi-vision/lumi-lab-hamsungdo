@@ -27,10 +27,10 @@ from pathlib import Path
 import yaml
 
 from server.hazard_subtitles.research_graph import ResearchGraph
+from server.knowledge_graph.graph import SNAPSHOT_FILE
 from shared.config import PROJECT_ROOT
 
 MAPPING_FILE = "config/kg_mapping.yaml"
-SNAPSHOT_FILE = "config/kg_snapshot.json"
 JSON_SOURCES = {
     "knowledge": "config/hazard_knowledge.json",
     "research": "config/hazard_research.json",
@@ -43,9 +43,9 @@ COMBINE = ("all", "any")
 EXCLUDED_CLAIMS = ("W79-1", "W79-2")
 PHRASE_LIMIT = 40  # 구절 시작·끝 문구는 위치를 찾는 짧은 문구만 넣는다(본문을 올리지 않는다)
 CRITERION_KEYS = {"id", "text", "parameters", "provenance", "combine", "claims", "reference", "contrast",
-                  "formulas", "added_from", "note"}
+                  "formulas", "added_from", "note", "metrics"}
 RULE_KEYS = {"criteria", "reference", "added_sources", "unlinked"}
-PARAMETER_KEYS = {"op", "unit", "metrics", "assumes", "sources"}
+PARAMETER_KEYS = {"label", "op", "unit", "metrics", "assumes", "sources"}
 ASSUMPTION_KEYS = {"text", "viewing_fields", "profile_defaults"}
 NO_REASON = "이유를 적지 않음"
 PROFILE_DEFAULTS = "_PROFILE_DEFAULTS"   # ViewingConfig.resolve_geometry가 쓰는 프로필별 기본 화면 크기·시청 거리
@@ -245,10 +245,11 @@ def build_snapshot(root=PROJECT_ROOT, mapping=None, sources=None):
         engine.update(folder=path.parent, types=[t for t in types if t in hazard_ids], info=info)
         engines[name] = engine
         engine_id = g.node(f"engine:{name}", "EngineVersion", name=name, model_id=info.get("model_id"),
-                           display_label=info.get("label"), repository=info.get("repository"),
+                           display_label=info.get("label"), aliases=info.get("aliases"),
+                           repository=info.get("repository"),
                            commit=info.get("commit"), path=info.get("path"), config=info["config"])
-        for label in engine["types"]:
-            g.edge("CHECKS", engine_id, hazard_ids[label])
+        for position, label in enumerate(engine["types"], start=1):   # 엔진 config.py의 LABEL_* 순서
+            g.edge("CHECKS", engine_id, hazard_ids[label], order=position)
         same = info.get("same_config")
         if same:
             # 같은 커밋의 다른 사본(루트 검출기용). 유형·기본값이 모두 같아야 한다(줄 번호는 보지 않는다).
@@ -425,6 +426,8 @@ def build_snapshot(root=PROJECT_ROOT, mapping=None, sources=None):
     for name, spec in parameters.items():
         for key in sorted(spec.keys() - PARAMETER_KEYS):
             problems.append(f"파라미터 {name}: 알 수 없는 항목 {key}")
+        if not spec.get("label"):
+            problems.append(f"파라미터 {name}: 답변에 쓰는 이름(label)이 없습니다")
         if spec.get("op") not in mapping["ops"]:
             problems.append(f"파라미터 {name}: 비교 방향 {spec.get('op')!r}이 ops에 없습니다")
         for metric in spec.get("metrics") or []:
@@ -443,8 +446,8 @@ def build_snapshot(root=PROJECT_ROOT, mapping=None, sources=None):
             value = {"value": default.get("value"), "expression": default.get("expression")}
             if field in parameters:
                 spec = parameters[field]
-                g.node(node_id, "Parameter", name=field, engine=engine_name, op=spec.get("op"),
-                       unit=spec.get("unit"), criterion=True, **value)
+                g.node(node_id, "Parameter", name=field, engine=engine_name, label=spec.get("label"),
+                       op=spec.get("op"), unit=spec.get("unit"), criterion=True, **value)
                 for metric in spec.get("metrics") or []:
                     g.edge("CHECKED_BY", node_id, f"metric:{metric}")
                 for assumption in spec.get("assumes") or []:
@@ -484,7 +487,7 @@ def build_snapshot(root=PROJECT_ROOT, mapping=None, sources=None):
                 added_sources.append({"rule": rule_id, "claim": card_id, "reason": reason})
         allowed = [*rule["sources"], *(card_id for card_id in extra if card_id in cards)]
         linked, seen = set(), set()
-        for criterion in rule_map["criteria"]:
+        for order, criterion in enumerate(rule_map["criteria"], start=1):
             cid = criterion["id"]
             if not cid.startswith(f"{rule_id}.") or cid in seen:
                 problems.append(f"기준 id {cid}는 '{rule_id}.'로 시작하고 겹치지 않아야 합니다")
@@ -499,13 +502,20 @@ def build_snapshot(root=PROJECT_ROOT, mapping=None, sources=None):
             combine = criterion.get("combine", "all")
             if combine not in COMBINE:
                 problems.append(f"기준 {cid}: combine {combine!r}은 all 또는 any여야 합니다")
-            node_id = g.node(f"criterion:{cid}", "Criterion", code=cid, rule=rule_id, text=criterion["text"],
+            # metrics: 파라미터를 여러 측정 열이 함께 쓸 때(휘도·적색) 이 기준이 비교하는 열만 고른다.
+            narrowed = criterion.get("metrics")
+            if narrowed is not None:
+                offered = {m for name in params for m in (parameters.get(name) or {}).get("metrics") or []}
+                if not narrowed or any(m not in offered for m in narrowed):
+                    problems.append(f"기준 {cid}: metrics {narrowed}는 파라미터의 metrics 안에서 골라야 합니다")
+            node_id = g.node(f"criterion:{cid}", "Criterion", code=cid, rule=rule_id, order=order,
+                             text=criterion["text"],
                              combine=combine if len(params) > 1 else None, provenance=criterion.get("provenance"),
-                             added_from=criterion.get("added_from"), note=criterion.get("note"))
+                             added_from=criterion.get("added_from"), note=criterion.get("note"), metrics=narrowed)
             g.edge("HAS_CRITERION", f"rule:{rule_id}", node_id)
             if criterion.get("added_from"):
                 added.append({"criterion": cid, "added_from": criterion["added_from"]})
-            for name, provenance in params.items():
+            for position, (name, provenance) in enumerate(params.items(), start=1):
                 if name not in parameters:
                     problems.append(f"기준 {cid}: 파라미터 {name}이 parameters에 없습니다")
                     continue
@@ -516,7 +526,8 @@ def build_snapshot(root=PROJECT_ROOT, mapping=None, sources=None):
                     if name not in engines[engine_name]["pse_fields"]:
                         problems.append(f"기준 {cid}: {engine_name}이 '{rule['label']}'를 검사하는데 {name}이 없습니다")
                     else:
-                        g.edge("IMPLEMENTED_AS", node_id, f"parameter:{engine_name}:{name}", provenance=provenance)
+                        g.edge("IMPLEMENTED_AS", node_id, f"parameter:{engine_name}:{name}", provenance=provenance,
+                               order=position)
             role_of = {}
             for key, role in roles.items():
                 for card_id in criterion.get(key) or []:
@@ -582,10 +593,10 @@ def build_snapshot(root=PROJECT_ROOT, mapping=None, sources=None):
         for engine_type, entry in table.items():
             if engine_type not in engine["types"]:
                 continue
-            for shown in entry.get("display", []):
+            for position, shown in enumerate(entry.get("display", []), start=1):
                 g.node(f"display:{shown}", "DisplayType", name=shown)
                 g.edge("SHOWN_AS", hazard_ids[engine_type], f"display:{shown}", engine=engine_name,
-                       detail=entry.get("detail"))
+                       detail=entry.get("detail"), order=position)
 
     # 10. 엣지 끝점
     for edge in g.edges.values():

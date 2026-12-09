@@ -4,7 +4,10 @@ import asyncio
 import re
 import unicodedata
 
-from .display import display_types, grouped_types
+from server.knowledge_graph import wording
+from server.knowledge_graph.graph import KGBackendError, load_knowledge_graph
+
+from .display import display_types, grouped_types, table
 from .knowledge import load_graph
 from .pdf_rag import index_directory, retrieve
 from .research_graph import load_research_graph
@@ -71,8 +74,16 @@ def mentions_count(text, count):
 
 def named_types(question):
     """질문에 이름이 나온 위험 유형. 다른 유형의 더 긴 별칭 안에 든 짧은 별칭은 세지 않는다
-    (예: "동적공간패턴" 안의 "공간패턴"은 정적 공간 패턴이 아니다)."""
+    (예: "동적공간패턴" 안의 "공간패턴"은 정적 공간 패턴이 아니다).
+
+    여러 표시 유형으로 보이는 유형의 화면 이름(config/hazard_display.json, 예: 교집합 → "휘도 플래시 + 빠른 장면 전환")을
+    그대로 물으면 그 유형이다(백로그 5). 따로 이름이 나온 유형만 각각 연다("휘도 플래시와 빠른 장면 전환").
+    """
     compact = re.sub(r"\s+", "", question)
+    for key, rule in table().items():
+        shown = rule.get("display") or []
+        if key in ALIASES and len(shown) > 1:
+            compact = compact.replace("+".join(re.sub(r"\s+", "", name) for name in shown), f" {ALIASES[key][0]} ")
     found = []
     for key, aliases in ALIASES.items():
         text = compact
@@ -170,10 +181,11 @@ async def answer_question(service, question, job_id=None, event_id=None, previou
 
 async def answer_scene_question(service, question, job_id=None, event_id=None, previous_topic=None,
                                 *, _context_only=False, _risk_type=None, _event=None, _observations=None,
-                                _scope="event", _types=None, _segment_count=None):
+                                _scope="event", _types=None, _segment_count=None, _engine=None):
     # _event·_observations: 게이트형 파이프라인 질의응답(lumi_pipeline/qa.py)이 구간과 관찰 문장을 직접 넘길 때 쓴다.
     # _scope: "event"(구간 하나) 또는 "video"(영상 전체 집계, _event는 검출된 유형을 모은 것).
     # _segment_count: 영상 전체 답이 쓰는 결과의 실제 구간 수. 생성 답변에 이 수가 없으면 쓰지 않는다.
+    # _engine: 구현 기준 값을 읽을 엔진 버전(그 구간을 분석한 버전, K-4). 없으면 그 유형을 검사하는 버전 모두의 값.
     # 응답의 generation_error: 답변 생성을 하지 않았거나 실패해 근거로만 정리한 이유(키 없음·한도·시간 초과 등).
     # unavailable: 근거가 없어 답에 쓰지 못한 항목 [{"item", "reason"}]. 지어내지 않는다(설계 원칙 6).
     question = unicodedata.normalize("NFC", question).strip()
@@ -224,16 +236,33 @@ async def answer_scene_question(service, question, job_id=None, event_id=None, p
     expanded = list(dict.fromkeys(research.rules_by_id[path[-1]]["label"] for _, path in walks))
     facts = {}
     links = {}
+    # 구현 기준 문장은 지식그래프(K-4)에서: 분석한 엔진 버전의 값, 비교 방향, 출처 성격, 근거 역할을 그대로 쓴다.
+    criteria, roles = {}, {}
+    if expanded:
+        try:
+            kg = load_knowledge_graph()
+            for label in expanded:
+                criteria[label] = wording.criteria_text(kg, label, _engine, rule_id=rules[label]["id"])
+                for card_id, used in wording.card_roles(kg, label, _engine).items():
+                    known = roles.setdefault(card_id, [])
+                    known.extend(u for u in used if u not in known)
+        except (KGBackendError, OSError, ValueError) as exc:
+            criteria, roles = {}, {}
+            unavailable.append({"item": "지식그래프 구현 기준",
+                                "reason": f"지식그래프를 읽지 못해 등록된 기준 요약으로 답해요({exc})."})
 
     def add_card(card):
         cid = card["id"]
         facts[cid] = {k: card[k] for k in ("title", "claim", "condition", "value", "limit", "location", "kind")}
+        if criteria:
+            facts[cid]["기준 연결"] = roles.get(cid) or ["이 유형의 기준값과 직접 잇지 않은 자료"]
         links[cid] = research.source_link(cid)
 
     for label in expanded:
         rule = rules[label]
         facts[rule["id"]] = {"유형": label, "기준 성격": rule["kind"], "정의": graph.lookup(label).description,
-                              "구현": rule["method"], "조건": rule["bounds"], "한계": rule["limit"]}
+                              "구현": rule["method"], "조건": criteria.get(label) or rule["bounds"],
+                              "한계": rule["limit"]}
         # 구현 규칙은 LUMI 자체 문서라 원문 링크가 없다(옛 Notion 링크는 K-1에서 지웠다).
         links[rule["id"]] = {"title": rule["id"] + " · " + label + " 구현 기준", "url": ""}
         candidates = [cards[c] for c in rule["sources"]]
@@ -268,7 +297,11 @@ async def answer_scene_question(service, question, job_id=None, event_id=None, p
         text = "질문과 관련된 원문을 찾았어요. 특정 장면의 판정 이유는 장면을 선택하면 함께 확인할 수 있어요."
     detail = event or any(x in question for x in ("기준", "수치", "원리", "횟수", "어떻게", "면적", "왜", "근거", "조건", "간격"))
     if detail and labels:
-        text += "\n" + "\n".join(f"{label} 구현 기준 ({rules[label]['kind']}) · {rules[label]['bounds']}" for label in expanded)
+        for label in expanded:
+            if criteria.get(label):
+                text += f"\n{label} 구현 기준 ({rules[label]['kind']})\n" + "\n".join(criteria[label])
+            else:
+                text += f"\n{label} 구현 기준 ({rules[label]['kind']}) · {rules[label]['bounds']}"
         selected = [rules[label]["id"] for label in expanded]
     for label in expanded:
         available = [cards[c] for c in rules[label]["sources"] if c in facts]
@@ -277,6 +310,8 @@ async def answer_scene_question(service, question, job_id=None, event_id=None, p
         card = max(available, key=lambda c: source_score(question, c, DEFAULT_SOURCE[rules[label]["id"]]))
         selected.append(card["id"])
         text += f"\n{card['kind']} · {card['claim']}"
+        if facts[card["id"]].get("기준 연결"):   # 근거·참고·대조를 구분해 기준의 근거처럼 읽히지 않게 한다(K-4)
+            text += f" ({card['id']} · {'; '.join(facts[card['id']]['기준 연결'])})"
     if passages:
         p = passages[0]
         excerpt = p["body"][:250] + ("…" if len(p["body"]) > 250 else "")

@@ -351,7 +351,9 @@ async def test_dynamic_pattern_criteria_come_from_the_lumi11_rule():
     # K-1: 동적 공간 패턴은 O08 규칙(루미 1.1)과 ITU-4·LUMI11-1 출처로 기준을 설명한다.
     answer = await answer_question(NO_GENERATOR, "기준이 뭐야?", hazard_types=["동적 공간 패턴"])
     assert answer["topic"] == "동적 공간 패턴" and answer["unavailable"] == []
-    assert "동적 공간 패턴 구현 기준 (혼합)" in answer["text"] and "드리프트 ≥0.5 Hz" in answer["text"]
+    # K-4: 기준 문장은 지식그래프의 루미 1.1 값·비교 방향·출처 성격으로 쓴다
+    assert "동적 공간 패턴 구현 기준 (혼합)\n[루미 1.1 값]" in answer["text"]
+    assert "무늬 위상 이동 속도 0.5 Hz 이상" in answer["text"]
     titles = [source["title"] for source in answer["sources"]]
     assert titles[0] == "O08 · 동적 공간 패턴 구현 기준" and any(t.startswith("ITU-4 ·") for t in titles)
 
@@ -369,6 +371,72 @@ def test_named_types_tell_dynamic_and_static_patterns_apart():
     assert named_types("동적 패턴이 뭐야?") == ["동적 공간 패턴"]
     assert named_types("정적 패턴이랑 동적 공간 패턴 차이") == ["정적 공간 패턴", "동적 공간 패턴"]
     assert named_types("움직이는 무늬도 검사해?") == ["동적 공간 패턴"]
+
+
+def test_the_shown_name_of_the_intersection_means_the_intersection():
+    # 백로그 5: 교집합은 화면에 "휘도 플래시 + 빠른 장면 전환"으로 보인다. 그 이름 그대로 물으면 교집합이다.
+    assert named_types("휘도 플래시 + 빠른 장면 전환은 뭐야?") == ["교집합"]
+    assert named_types("휘도플래시+빠른장면전환") == ["교집합"]
+    assert named_types("휘도 플래시와 빠른 장면 전환 차이") == ["휘도 플래시", "빠른 장면 전환"]
+    answer = asyncio.run(answer_question(NO_GENERATOR, "휘도 플래시 + 빠른 장면 전환은 뭐야?"))
+    assert answer["topic"] == "교집합"
+
+
+# --- K-4 지식그래프 기준 문장과 측정 비교 ----------------------------------------------------------------------------
+
+async def test_segment_answers_use_the_judging_version_values_and_compare_measurements(tmp_path, video):
+    pipeline = make(tmp_path, video, describer=FakeSceneDescriber(SCENE))
+    try:
+        for name, (label, other, engine) in ENGINES.items():
+            job_id, result = await finish(pipeline, video, detections(engine))
+            record = next(r for r in result.segments if r.segment.hazard_type == "정적 공간 패턴")
+            answer = await answer_pipeline_question(pipeline, NO_GENERATOR, "면적 기준은?", job_id,
+                                                    record.segment.segment_id)
+            text = answer["text"]
+            assert answer["pipeline"]["criteria_engine"] == name and answer["pipeline"]["hazard_type"] == "정적 공간 패턴"
+            assert f"[{label} 값]" in text and other not in text
+            assert "무늬 면적 40% 초과 (표준 값 그대로) · 근거 ITU-4" in text
+            assert "공간 주파수 하한 1 cpd 이상, 공간 주파수 상한 10 cpd 이하 (LUMI가 정한 값) · 참고 F25-1·HAR-2" in text
+            # 측정값(그 버전 엔진의 프레임 측정)을 같은 버전 기준과 비교한다. 40%인 프레임은 「초과」가 아니다.
+            assert ("측정 비교 · 무늬 면적 비율: 구간 10프레임의 측정 범위 40%–50%, "
+                    "기준(무늬 면적 40% 초과)을 만족한 프레임 5개.") in text
+            assert "측정 비교는 설명용이며 판정은 엔진 결과 그대로입니다." in text
+            assert "기준값 확인" not in text                             # 보낸 기준값이 그래프 값과 같다
+        changed = detections(ENGINE_11, criteria={"pattern_area_min": 0.41, "pattern_min_pairs": 6})
+        job_id, result = await finish(pipeline, video, changed)
+        record = next(r for r in result.segments if r.segment.hazard_type == "정적 공간 패턴")
+        answer = await answer_pipeline_question(pipeline, NO_GENERATOR, "면적 기준은?", job_id,
+                                                record.segment.segment_id)
+        assert ("기준값 확인 · 판정 엔진이 보낸 기준값이 지식그래프의 같은 버전 값과 다름: "
+                "pattern_area_min(엔진 0.41, 지식그래프 0.4)") in answer["text"]
+        whole = await answer_pipeline_video_question(pipeline, NO_GENERATOR, "이 영상 기준이 뭐야?", job_id)
+        assert whole["pipeline"]["criteria_engine"] == "lumi-1.1"
+    finally:
+        await pipeline.close()
+
+
+async def test_generated_answers_get_the_criteria_wording_and_card_roles():
+    captured = {}
+
+    class Capture(ScriptedChat):
+        async def generate_chat(self, context):
+            captured.update(context)
+            return await super().generate_chat(context)
+
+    generator = Capture("설명")
+    backend = SimpleNamespace(data_dir=None, rag=SimpleNamespace(generator=generator), configuration_message=None,
+                              _consume_request=lambda: None)
+    await answer_scene_question(backend, "줄무늬 공간 주파수 기준은?", _event={
+        "event_id": "e", "start_ms": 0, "end_ms": 1000, "risk_types": ["정적 공간 패턴"]},
+        _observations=["판정 · 루미 1.0"], _engine="lumi-1.0")
+    rule = captured["sources"]["O07"]
+    assert rule["조건"][0] == "[루미 1.0 값]" and any("40% 초과" in line for line in rule["조건"])
+    cards = {cid: fact for cid, fact in captured["sources"].items() if "기준 연결" in fact}
+    assert cards and all(fact["기준 연결"] for fact in cards.values())
+    if "F25-1" in cards:
+        assert cards["F25-1"]["기준 연결"] == ["O07 무늬의 공간 주파수 대역 참고"]
+    if "W05-2" in cards:
+        assert cards["W05-2"]["기준 연결"] == ["O07 규칙 배경 참고(기준값의 근거 아님)"]
 
 
 # --- 키 없음·일일 한도·답변 시간 초과 → 근거 답변과 사유 -----------------------------------------------------------

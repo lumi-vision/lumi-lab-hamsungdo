@@ -12,8 +12,8 @@ from pydantic import ValidationError
 
 from lumi_pipeline.config import load_config
 from lumi_pipeline.contracts import (
-    ENGINE_HAZARD_TYPES, HAZARD_TYPES, Detections, PatternMeasurement, PipelineResult, SceneDescription,
-    SegmentEvidence,
+    HAZARD_TYPES, Detections, PatternMeasurement, PipelineResult, SceneDescription, SegmentEvidence,
+    engine_hazard_types,
 )
 from lumi_pipeline.detectors.vendor_adapter import DetectionsInput, segments_from_detections
 from lumi_pipeline.gate import UncertaintyGate
@@ -30,7 +30,7 @@ MEDIA = "0123456789abcdef" * 4
 ENGINE_11 = {"model_id": "lumi-partial-1-1", "name": "lumi-1.1", "version": "d7b1e87",
              "hazard_types_supported": list(HAZARD_TYPES), "viewing": {"profile": "laptop", "l_max_cd_m2": 200.0}}
 ENGINE_10 = {"model_id": "lumi-partial-b2", "name": "lumi-1.0", "version": "8f70d41",
-             "hazard_types_supported": list(ENGINE_HAZARD_TYPES["lumi-1.0"])}
+             "hazard_types_supported": list(engine_hazard_types("lumi-1.0"))}
 STATIC = {"start_ms": 500, "end_ms": 1500, "hazard_type": "정적 공간 패턴"}
 FLASH = {"start_ms": 1700, "end_ms": 2600, "hazard_type": "휘도 플래시", "peak_risk": {"calibrated": 0.71}}
 
@@ -92,8 +92,11 @@ def test_only_authoritative_engines_with_their_own_types(engine, message):
 
 
 def test_lumi10_detections_accept_seven_types():
+    # 엔진별 유형 목록은 지식그래프에서 읽는다(K-4): 1.0은 동적 공간 패턴이 없는 7종, 1.1은 8종
+    assert engine_hazard_types("lumi-1.0") == tuple(name for name in HAZARD_TYPES if name != "동적 공간 패턴")
+    assert engine_hazard_types("lumi-1.1") == HAZARD_TYPES
     data = detections(ENGINE_10)
-    assert Detections.model_validate(data).engine.hazard_types_supported == list(ENGINE_HAZARD_TYPES["lumi-1.0"])
+    assert Detections.model_validate(data).engine.hazard_types_supported == list(engine_hazard_types("lumi-1.0"))
     with pytest.raises(ValidationError, match="검사하지 않는 유형"):
         Detections.model_validate(detections(ENGINE_10, hazard_types_checked=["동적 공간 패턴"], segments=[]))
 
