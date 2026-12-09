@@ -142,14 +142,14 @@
     },
     {
       "id": "W05",
-      "title": "Wilkins et al. (2005)",
-      "filename": "Wilkins-2005.pdf",
+      "title": "Wilkins et al. (2005) · Characterising the patterned images that precipitate seizures (원고본)",
+      "filename": "Wilkins2005.pdf",
       "url": "https://doi.org/10.1111/j.1528-1167.2005.01405.x",
-      "sha256": "e459869749c5e1586b82927bd34c004ef9522420502d015d6b876101a48a998f",
+      "sha256": "74a0b8bda1ded3de3007196745a2a83afc8345d0831911bfd543fbbb04900a19",
       "passages": [
         [
-          6,
-          "1217",
+          9,
+          "9",
           "Pattern duration",
           [
             "W05-1"
@@ -158,13 +158,23 @@
           "A suggested rewording"
         ],
         [
-          6,
-          "1217",
+          9,
+          "9",
           "Suggested rewording",
           [
             "W05-2"
           ],
           "A suggested rewording",
+          "If the patterns obviously"
+        ],
+        [
+          10,
+          "10",
+          "Suggested rewording",
+          [
+            "W05-2"
+          ],
+          "flow smoothly across into or out of",
           "Protection afforded by the guidelines"
         ]
       ]
@@ -187,6 +197,14 @@
           "In the UK"
         ]
       ]
+    },
+    {
+      "id": "F05",
+      "title": "Fisher et al. (2005) · Photic- and pattern-induced seizures: a review for the Epilepsy Foundation of America Working Group (원고본)",
+      "filename": "Fisher2005.pdf",
+      "url": "https://doi.org/10.1111/j.1528-1167.2005.31405.x",
+      "sha256": "ac8708c95828829190cd830a9053b57fb795e46822db542420e55c7b8f526531",
+      "passages": []
     },
     {
       "id": "FLA",

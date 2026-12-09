@@ -11,7 +11,8 @@
   config/kg_snapshot.json       노드·엣지 목록. json 백엔드와 Neo4j 동기화(kg_sync.py)는 이 파일만 읽는다.
 
 원본끼리 맞지 않으면 KGBuildError로 멈춘다. 규칙 출처에 있지만 기준에 잇지 않은 카드는 실패가 아니라
-report.unlinked_claims로만 알린다. 파라미터 값은 K-3에서 넣는다.
+report.unlinked_claims로만 알린다(규칙 단위 참고로 이은 카드도 기준에는 잇지 않았으므로 함께 적는다).
+파라미터 값은 K-3에서 넣는다.
 """
 
 from __future__ import annotations
@@ -41,7 +42,7 @@ EXCLUDED_CLAIMS = ("W79-1", "W79-2")
 PHRASE_LIMIT = 40  # 구절 시작·끝 문구는 위치를 찾는 짧은 문구만 넣는다(본문을 올리지 않는다)
 CRITERION_KEYS = {"id", "text", "parameters", "provenance", "combine", "claims", "reference", "contrast",
                   "formulas", "added_from", "note"}
-RULE_KEYS = {"criteria", "unlinked"}
+RULE_KEYS = {"criteria", "reference", "added_sources", "unlinked"}
 PARAMETER_KEYS = {"op", "unit", "metrics", "assumes", "sources"}
 NO_REASON = "이유를 적지 않음"
 
@@ -317,7 +318,7 @@ def build_snapshot(root=PROJECT_ROOT, mapping=None, sources=None):
 
     # 8. 기준(규칙 → 기준 → 파라미터·근거 카드·수식)
     roles = mapping["claim_roles"]
-    unlinked_report, added, used = [], [], set()
+    unlinked_report, added, added_sources, used = [], [], [], set()
     for rule_id, rule_map in mapped.items():
         rule = rules.get(rule_id)
         if rule is None:
@@ -327,6 +328,18 @@ def build_snapshot(root=PROJECT_ROOT, mapping=None, sources=None):
         checking = [name for name, engine in engines.items() if rule["label"] in engine["types"]]
         if engines and not checking:
             problems.append(f"규칙 {rule_id}: '{rule['label']}' 유형을 검사하는 엔진이 없습니다")
+        # 규칙 출처 = hazard_research.json의 sources + 사용자 결정으로 더한 카드(원본 JSON은 고치지 않는다)
+        extra = rule_map.get("added_sources") or {}
+        for card_id, reason in extra.items():
+            if card_id not in cards or card_id in EXCLUDED_CLAIMS:
+                problems.append(f"규칙 {rule_id}: added_sources의 {card_id}는 쓸 수 있는 카드가 아닙니다")
+            elif card_id in rule["sources"]:
+                problems.append(f"규칙 {rule_id}: added_sources의 {card_id}는 이미 규칙 출처에 있습니다")
+            elif not reason:
+                problems.append(f"규칙 {rule_id}: added_sources의 {card_id}에 이유가 없습니다")
+            else:
+                added_sources.append({"rule": rule_id, "claim": card_id, "reason": reason})
+        allowed = [*rule["sources"], *(card_id for card_id in extra if card_id in cards)]
         linked, seen = set(), set()
         for criterion in rule_map["criteria"]:
             cid = criterion["id"]
@@ -368,7 +381,7 @@ def build_snapshot(root=PROJECT_ROOT, mapping=None, sources=None):
                         problems.append(f"기준 {cid}: {card_id}가 두 역할에 함께 있습니다")
                     elif card_id in EXCLUDED_CLAIMS:
                         problems.append(f"기준 {cid}: {card_id}는 매핑하지 않는 카드입니다")
-                    elif card_id not in rule["sources"]:
+                    elif card_id not in allowed:
                         problems.append(f"기준 {cid}: {card_id}가 규칙 {rule_id}의 출처에 없습니다")
                     else:
                         g.edge("SUPPORTED_BY", node_id, f"claim:{card_id}", role=role)
@@ -382,16 +395,37 @@ def build_snapshot(root=PROJECT_ROOT, mapping=None, sources=None):
                 if limited and checking and not set(limited) & set(checking):
                     problems.append(f"기준 {cid}: 수식 {formula}의 엔진이 이 유형을 검사하지 않습니다")
                 g.edge("EXPRESSED_BY", node_id, f"formula:{formula}")
+        # 규칙 단위 참고 근거: (:Rule)-[:SUPPORTED_BY {role: reference, note}]->(:Claim). 기준에는 잇지 않는다.
+        rule_refs = rule_map.get("reference") or {}
+        for card_id, reason in rule_refs.items():
+            if card_id in EXCLUDED_CLAIMS:
+                problems.append(f"규칙 {rule_id}: {card_id}는 매핑하지 않는 카드입니다")
+            elif card_id not in allowed:
+                problems.append(f"규칙 {rule_id}: reference의 {card_id}가 규칙 출처에 없습니다")
+            elif card_id in linked:
+                problems.append(f"규칙 {rule_id}: {card_id}가 규칙 reference와 기준에 함께 있습니다")
+            elif not reason:
+                problems.append(f"규칙 {rule_id}: reference의 {card_id}에 이유가 없습니다")
+            else:
+                g.edge("SUPPORTED_BY", f"rule:{rule_id}", f"claim:{card_id}", role=roles["reference"], note=reason)
+        for card_id in extra:
+            if card_id in cards and card_id not in linked and card_id not in rule_refs:
+                problems.append(f"규칙 {rule_id}: added_sources의 {card_id}를 어느 기준·규칙에도 잇지 않았습니다")
         reasons = rule_map.get("unlinked") or {}
         for card_id in reasons:
             if card_id not in rule["sources"]:
                 problems.append(f"규칙 {rule_id}: unlinked의 {card_id}가 규칙 출처에 없습니다")
-            elif card_id in linked:
-                problems.append(f"규칙 {rule_id}: {card_id}가 unlinked인데 기준에 연결돼 있습니다")
+            elif card_id in linked or card_id in rule_refs:
+                problems.append(f"규칙 {rule_id}: {card_id}가 unlinked인데 기준이나 규칙에 연결돼 있습니다")
         for card_id in rule["sources"]:
-            if card_id not in linked:
-                unlinked_report.append({"rule": rule_id, "claim": card_id, "reason": reasons.get(card_id, NO_REASON),
-                                        "in_graph": card_id not in EXCLUDED_CLAIMS})
+            if card_id in linked:
+                continue
+            entry = {"rule": rule_id, "claim": card_id, "in_graph": card_id not in EXCLUDED_CLAIMS}
+            if card_id in rule_refs:
+                entry.update(rule_role=roles["reference"], reason=rule_refs[card_id])
+            else:
+                entry["reason"] = reasons.get(card_id, NO_REASON)
+            unlinked_report.append(entry)
 
     # 9. 표시 유형(엔진 버전별로 합친 표, 그 버전이 검사하는 유형만)
     known_types = set(hazard_ids)
@@ -426,6 +460,7 @@ def build_snapshot(root=PROJECT_ROOT, mapping=None, sources=None):
         "unlinked_claims": unlinked_report,
         "parameters_without_criteria": sorted(constants) + sorted(set(parameters) - used - set(constants)),
         "added_criteria": added,
+        "added_sources": added_sources,
         "engines": {name: {"hazard_types": engine["types"], "parameters": len(engine["pse_fields"])}
                     for name, engine in engines.items()},
         "counts": {"nodes": dict(sorted(Counter(n["label"] for n in nodes).items())),
@@ -467,7 +502,12 @@ def summary_lines(snapshot):
     lines.append(f"기준에 연결되지 않은 카드 {len(report['unlinked_claims'])}장")
     for item in report["unlinked_claims"]:
         where = "" if item["in_graph"] else " (그래프에 넣지 않음)"
+        if item.get("rule_role"):
+            where += f" (규칙 단위 {item['rule_role']}로 연결)"
         lines.append(f"  {item['rule']} {item['claim']}{where}: {item['reason']}")
+    lines.append(f"규칙 출처 밖에서 더한 카드 {len(report['added_sources'])}장")
+    for item in report["added_sources"]:
+        lines.append(f"  {item['rule']} {item['claim']}: {item['reason']}")
     lines.append(f"기준이 아닌 파라미터: {', '.join(report['parameters_without_criteria']) or '없음'}")
     lines.append(f"bounds 밖에서 보충한 기준 {len(report['added_criteria'])}개")
     return lines

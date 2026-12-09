@@ -31,8 +31,8 @@
   {"id": "claim:JOR-5", "label": "Claim", "props": {"claim": "구식에는 검정 대비 사실상의 하한이 있었으나 새 비율식은 매우 어두운 적색도 포함할 수 있다고 지적한다.", "code": "JOR-5", "condition": "구 WCAG 적색 평가값 차이와 최신 색도 기준의 근흑색 사례 비교", "kind": "연구 공백", "limit": "#470000은 검정 대비 예시. Stage 3가 이를 프레임별 RGB 하한으로 도입한 것은 자체 방어 로직이다.", "location": "§5.2, §6.5.4, Table 5", "source_title": "JOR-5 · 암적색 판정의 기준 공백 · Jordan & Vanderheiden (2024) · PDF 25쪽 (인쇄 17:25)", "source_type": "pdf", "source_url": "https://doi.org/10.1145/3694790", "title": "암적색 판정의 기준 공백", "value": "#470000 예시; WCAG 2.0/2.1 구정의의 20 단위 차"}},
   {"id": "claim:JOR-6", "label": "Claim", "props": {"claim": "표준들은 연장 위험을 언급하지만 구체적 위반 임계값을 제시하지 않는다고 정리한다.", "code": "JOR-6", "condition": "ISO·Ofcom·ITU-R 및 HardingFPA 자료를 비교", "kind": "연구 공백", "limit": "HardingFPA의 근접성 임계값 비공개. IRIS 기본값과 별개다.", "location": "§6.5.5, p. 17:25", "source_title": "JOR-6 · 연장 점멸의 공개 기준 공백 · Jordan & Vanderheiden (2024) · PDF 25쪽 (인쇄 17:25)", "source_type": "pdf", "source_url": "https://doi.org/10.1145/3694790", "title": "연장 점멸의 공개 기준 공백", "value": "5 s 이상 언급; HardingFPA 문서 설명은 최근 5 s의 >80% 프레임"}},
   {"id": "claim:LUMI11-1", "label": "Claim", "props": {"claim": "직전 프레임과 비교한 무늬의 위상 이동, 주 방향 회전, 마스크 안 휘도 차, 마스크 겹침 중 하나라도 경계를 넘으면 동적 무늬로 분류한다.", "code": "LUMI11-1", "code_lines": [890, 968], "code_path": "웹플레이어/colab/lumi11/vdcoreps/spatial_stft.py", "commit": "d7b1e8783e96f77acc97c384ec9035110a48a298", "condition": "루미 1.1 stft_a 검출기, 직전 프레임의 무늬 정보가 있을 때", "kind": "LUMI 구현", "limit": "LUMI 자체 구현값이며 실험으로 정한 경계가 아니다. 문헌 근거가 아니라 구현 위치를 보여주는 출처다.", "location": "웹플레이어/colab/lumi11/vdcoreps/spatial_stft.py 890–968줄, 경계값 config.py 176–180줄 (커밋 d7b1e87)", "repository": "lumi-vision/lumi-lab-kim-gwanuk", "source_title": "LUMI11-1 · 루미 1.1 동적 공간 패턴 움직임 판정 코드 · lumi-vision/lumi-lab-kim-gwanuk spatial_stft.py 890–968줄 · 커밋 d7b1e87", "source_type": "code", "source_url": "https://github.com/lumi-vision/lumi-lab-kim-gwanuk/blob/d7b1e8783e96f77acc97c384ec9035110a48a298/%EC%9B%B9%ED%94%8C%EB%A0%88%EC%9D%B4%EC%96%B4/colab/lumi11/vdcoreps/spatial_stft.py#L890-L968", "title": "루미 1.1 동적 공간 패턴 움직임 판정 코드", "value": "후보: 면적 >25%, ≥6쌍. 움직임: 드리프트 ≥0.5 Hz, 방향 회전 ≥15°/s, 휘도 차 중앙값 ≥8 cd/m², 마스크 IoU <0.90 중 하나"}},
-  {"id": "claim:W05-1", "label": "Claim", "props": {"claim": "0.5초 미만 반응이 드물었다고 설명하고, 0.5초를 넘는 표시를 포함하는 기준을 제안했다.", "code": "W05-1", "condition": "저자들이 경험한 패턴 EEG 반응 및 기존 자료", "kind": "저자 제안", "limit": "지속시간 통제 연구가 없음을 명시. Stage 3는 필터에서 ≥0.5 s를 사용하며 경계가 다르다.", "location": "첨부 원고 p. 9, Pattern duration", "source_title": "W05-1 · 정적 패턴 노출 0.5초 제안 · Wilkins et al. (2005) · PDF 6쪽 (인쇄 1217)", "source_type": "pdf", "source_url": "https://doi.org/10.1111/j.1528-1167.2005.01405.x", "title": "정적 패턴 노출 0.5초 제안", "value": ">0.5 s 제안; 관찰 전형적 잠복기 1–2 s"}},
-  {"id": "claim:W05-2", "label": "Claim", "props": {"claim": "기존 반응 자료에 바탕을 두고 정지와 진동·반전·한 방향 이동 조건을 다르게 취급했다.", "code": "W05-2", "condition": "반복 표시 또는 0.5초 초과, 움직임 양상별 조건", "kind": "저자 제안", "limit": "현재 ITU-R 정적 >40% 및 >5쌍과 별도 규칙. 혼합해서 표준값으로 인용하지 않는다.", "location": "첨부 원고 pp. 9–10, Suggested rewording", "source_title": "W05-2 · 저자 패턴 제안의 면적·휘도·쌍수 · Wilkins et al. (2005) · PDF 6쪽 (인쇄 1217)", "source_type": "pdf", "source_url": "https://doi.org/10.1111/j.1528-1167.2005.01405.x", "title": "저자 패턴 제안의 면적·휘도·쌍수", "value": ">25% 및 밝은 줄 >50 cd/m²; 동적 ≤5쌍 / 정지 ≤8쌍 / 부드러운 이동 ≤12쌍 제안"}},
+  {"id": "claim:W05-1", "label": "Claim", "props": {"claim": "0.5초 미만 반응이 드물었다고 설명하고, 0.5초를 넘는 표시를 포함하는 기준을 제안했다.", "code": "W05-1", "condition": "저자들이 경험한 패턴 EEG 반응 및 기존 자료", "kind": "저자 제안", "limit": "지속시간 통제 연구가 없음을 명시. Stage 3는 필터에서 ≥0.5 s를 사용하며 경계가 다르다.", "location": "첨부 원고 p. 9, Pattern duration", "source_title": "W05-1 · 정적 패턴 노출 0.5초 제안 · Wilkins et al. (2005) · Characterising the patterned images that precipitate seizures (원고본) · PDF 9쪽 (인쇄 9)", "source_type": "pdf", "source_url": "https://doi.org/10.1111/j.1528-1167.2005.01405.x", "title": "정적 패턴 노출 0.5초 제안", "value": ">0.5 s 제안; 관찰 전형적 잠복기 1–2 s"}},
+  {"id": "claim:W05-2", "label": "Claim", "props": {"claim": "기존 반응 자료에 바탕을 두고 정지와 진동·반전·한 방향 이동 조건을 다르게 취급했다.", "code": "W05-2", "condition": "반복 표시 또는 0.5초 초과, 움직임 양상별 조건", "kind": "저자 제안", "limit": "현재 ITU-R 정적 >40% 및 >5쌍과 별도 규칙. 혼합해서 표준값으로 인용하지 않는다.", "location": "첨부 원고 pp. 9–10, Suggested rewording", "source_title": "W05-2 · 저자 패턴 제안의 면적·휘도·쌍수 · Wilkins et al. (2005) · Characterising the patterned images that precipitate seizures (원고본) · PDF 9·10쪽 (인쇄 9, 10)", "source_type": "pdf", "source_url": "https://doi.org/10.1111/j.1528-1167.2005.01405.x", "title": "저자 패턴 제안의 면적·휘도·쌍수", "value": ">25% 및 밝은 줄 >50 cd/m²; 동적 ≤5쌍 / 정지 ≤8쌍 / 부드러운 이동 ≤12쌍 제안"}},
   {"id": "claim:W3C-1", "label": "Claim", "props": {"claim": "두 상태 간 CIE 1976 UCS 색도 거리를 사용한다.", "code": "W3C-1", "condition": "반대 전이 한쪽이 포화 적색인 경우; 웹 접근성 문맥", "kind": "권고 기준", "limit": "이 노트의 작업 정의와 LUMI의 암적색 하한·픽셀 극성·방송 면적 적용을 구분한다.", "location": "W3C Understanding SC 2.3.1, Note (new in WCAG 2.2)", "retrieved": "2026-12-08", "source_title": "W3C-1 · WCAG 2.2 포화 적색 색도 작업 정의 · Intent · Note (new in WCAG 2.2) · 2026-12-08 조회", "source_type": "web_snapshot", "source_url": "https://www.w3.org/WAI/WCAG22/Understanding/three-flashes-or-below-threshold.html", "title": "WCAG 2.2 포화 적색 색도 작업 정의", "value": "R/(R+G+B) ≥0.8; Δu′v′ >0.2 (무차원)"}},
   {"id": "criterion:O01.amplitude", "label": "Criterion", "props": {"code": "O01.amplitude", "combine": "all", "rule": "O01", "text": "유효한 휘도 전이의 진폭 조건"}},
   {"id": "criterion:O01.area", "label": "Criterion", "props": {"code": "O01.area", "rule": "O01", "text": "같은 방향으로 함께 변한 면적"}},
@@ -48,6 +48,9 @@
   {"id": "criterion:O03.count", "label": "Criterion", "props": {"code": "O03.count", "combine": "all", "rule": "O03", "text": "1초 안의 장면 전환 교대 전이 수"}},
   {"id": "criterion:O03.exclude_flash", "label": "Criterion", "props": {"code": "O03.exclude_flash", "provenance": "lumi_design", "rule": "O03", "text": "휘도 플래시와 겹친 프레임은 빠른 장면 전환에서 빼고 교집합으로 둔다"}},
   {"id": "criterion:O03.safe_gap", "label": "Criterion", "props": {"code": "O03.safe_gap", "combine": "all", "rule": "O03", "text": "인접 전이 간격 예외(간격이 기준 이상이면 세지 않음)"}},
+  {"id": "criterion:O03.sync_window", "label": "Criterion", "props": {"added_from": "코드 temporal.py TemporalTransitionEngine.__init__(scene_cut_state의 sync_window_ms)", "code": "O03.sync_window", "rule": "O03", "text": "같은 전이로 보고 면적을 합치는 시간 창"}},
+  {"id": "criterion:O03.transition_duration", "label": "Criterion", "props": {"added_from": "코드 temporal.py TemporalTransitionEngine.update(장면 전환 상태도 _best_lum_refs_after로 전이를 찾는다)", "code": "O03.transition_duration", "rule": "O03", "text": "여러 프레임에 걸친 변화를 한 전이로 보는 최대 시간(휘도 플래시와 같은 전이 탐색)"}},
+  {"id": "criterion:O03.ultrafast_merge", "label": "Criterion", "props": {"added_from": "코드 pipeline.py _run_partial_analysis_stream(장면 전환 전이에도 merge_ultrafast_transitions)", "code": "O03.ultrafast_merge", "rule": "O03", "text": "초고속 반복을 한 번으로 묶음"}},
   {"id": "criterion:O04.area", "label": "Criterion", "props": {"code": "O04.area", "rule": "O04", "text": "같은 방향으로 함께 변한 적색 면적"}},
   {"id": "criterion:O04.chromaticity", "label": "Criterion", "props": {"code": "O04.chromaticity", "rule": "O04", "text": "두 상태 사이의 색도 변화"}},
   {"id": "criterion:O04.count", "label": "Criterion", "props": {"code": "O04.count", "combine": "all", "rule": "O04", "text": "1초 안의 적색 교대 전이 수"}},
@@ -89,12 +92,13 @@
   {"id": "display:공간 패턴", "label": "DisplayType", "props": {"name": "공간 패턴"}},
   {"id": "display:빠른 장면 전환", "label": "DisplayType", "props": {"name": "빠른 장면 전환"}},
   {"id": "display:휘도 플래시", "label": "DisplayType", "props": {"name": "휘도 플래시"}},
+  {"id": "document:F05", "label": "Document", "props": {"code": "F05", "filename": "Fisher2005.pdf", "sha256": "ac8708c95828829190cd830a9053b57fb795e46822db542420e55c7b8f526531", "source_type": "pdf", "title": "Fisher et al. (2005) · Photic- and pattern-induced seizures: a review for the Epilepsy Foundation of America Working Group (원고본)", "url": "https://doi.org/10.1111/j.1528-1167.2005.31405.x"}},
   {"id": "document:F25", "label": "Document", "props": {"code": "F25", "filename": "Fisher-consensus.pdf", "sha256": "e7db7a1a70cef963738388dac4a8d25ef9d906bd7073debf28b53e2bab38a53b", "source_type": "pdf", "title": "Fisher et al. · Visually-provoked seizures", "url": "https://doi.org/10.1111/epi.18702"}},
   {"id": "document:FLA", "label": "Document", "props": {"code": "FLA", "filename": "Binnie-2002.pdf", "sha256": "4d6202d3fc482cb2993e0861d5e860d2695b0189adaf9711595761529f8d5602", "source_type": "pdf", "title": "Binnie et al. (2002) · Characterising the flashing television images that precipitate seizures", "url": "https://doi.org/10.5594/J15330"}},
   {"id": "document:HAR", "label": "Document", "props": {"code": "HAR", "filename": "Harding-2010.pdf", "sha256": "a0cc6a5d317f088b6a4cde3a485b3a28a2438a2c99a8a1b72da03df6a40448c2", "source_type": "pdf", "title": "Harding & Harding (2010) · Photosensitive epilepsy and image safety", "url": "https://doi.org/10.1016/j.apergo.2008.08.005"}},
   {"id": "document:ITU", "label": "Document", "props": {"code": "ITU", "download": "https://www.itu.int/dms_pubrec/itu-r/rec/bt/R-REC-BT.1702-3-202311-I!!PDF-E.pdf", "filename": "ITU.pdf", "sha256": "9d1167de5553a82c633020a44b5f729118e90ff6536a3b519f1813e235437bf2", "source_type": "pdf", "title": "ITU-R BT.1702-3 (2023)", "url": "https://www.itu.int/dms_pubrec/itu-r/rec/bt/R-REC-BT.1702-3-202311-I!!PDF-E.pdf"}},
   {"id": "document:JOR", "label": "Document", "props": {"code": "JOR", "filename": "3694790.pdf", "sha256": "f31b53134060e707ed018c16496db2a9138ffd2d3c6840cf91c70c577bf71474", "source_type": "pdf", "title": "Jordan & Vanderheiden (2024)", "url": "https://doi.org/10.1145/3694790"}},
-  {"id": "document:W05", "label": "Document", "props": {"code": "W05", "filename": "Wilkins-2005.pdf", "sha256": "e459869749c5e1586b82927bd34c004ef9522420502d015d6b876101a48a998f", "source_type": "pdf", "title": "Wilkins et al. (2005)", "url": "https://doi.org/10.1111/j.1528-1167.2005.01405.x"}},
+  {"id": "document:W05", "label": "Document", "props": {"code": "W05", "filename": "Wilkins2005.pdf", "sha256": "74a0b8bda1ded3de3007196745a2a83afc8345d0831911bfd543fbbb04900a19", "source_type": "pdf", "title": "Wilkins et al. (2005) · Characterising the patterned images that precipitate seizures (원고본)", "url": "https://doi.org/10.1111/j.1528-1167.2005.01405.x"}},
   {"id": "document:WCAG21-2018", "label": "Document", "props": {"checked": "2026-12-09", "code": "WCAG21-2018", "section": "용어 정의 general flash and red flash thresholds", "source_type": "web_link", "title": "Web Content Accessibility Guidelines (WCAG) 2.1 · W3C Recommendation 05 June 2018", "url": "https://www.w3.org/TR/2018/REC-WCAG21-20180605/#dfn-general-flash-and-red-flash-thresholds"}},
   {"id": "engine:lumi-1.0", "label": "EngineVersion", "props": {"commit": "8f70d413b7cece00bf310158c836dff6dc46359f", "config": "web_player/colab/lumi10/vdcoreps/config.py", "display_label": "루미 1.0", "model_id": "lumi-partial-b2", "name": "lumi-1.0", "path": "Partial/B2/vdcoreps", "repository": "lumi-vision/lumi-lab-rockrovks"}},
   {"id": "engine:lumi-1.1", "label": "EngineVersion", "props": {"commit": "260f170d66b916633f1df1e352bdd1b66d8964f6", "config": "web_player/colab/lumi11/vdcoreps/config.py", "display_label": "루미 1.1", "model_id": "lumi-partial-1-1", "name": "lumi-1.1", "path": "웹플레이어/colab/lumi11/vdcoreps", "repository": "lumi-vision/lumi"}},
@@ -207,8 +211,9 @@
   {"id": "passage:JOR#4", "label": "Passage", "props": {"document": "JOR", "end": "6.5.5 Thresholds", "index": 4, "pdf_page": 25, "printed_page": "17:25", "section": "§6.5.4", "start": "There is also an open question about da…"}},
   {"id": "passage:JOR#5", "label": "Passage", "props": {"document": "JOR", "end": "6.5.6 Effects", "index": 5, "pdf_page": 25, "printed_page": "17:25", "section": "§6.5.5", "start": "6.5.5 Thresholds"}},
   {"id": "passage:JOR#6", "label": "Passage", "props": {"document": "JOR", "end": "aReaffirmed", "index": 6, "pdf_page": 7, "printed_page": "17:7", "section": "Table 1", "start": "Table 1. Summary of Flashing Guidance", "subject": "지침 비교표. 일본 NHK/JBA의 화면 반전·장면 전환 빈도 기준과 지침별 플래시 횟수·면적"}},
-  {"id": "passage:W05#1", "label": "Passage", "props": {"document": "W05", "end": "A suggested rewording", "index": 1, "pdf_page": 6, "printed_page": "1217", "section": "Pattern duration", "start": "Pattern duration"}},
-  {"id": "passage:W05#2", "label": "Passage", "props": {"document": "W05", "end": "Protection afforded by the guidelines", "index": 2, "pdf_page": 6, "printed_page": "1217", "section": "Suggested rewording", "start": "A suggested rewording"}},
+  {"id": "passage:W05#1", "label": "Passage", "props": {"document": "W05", "end": "A suggested rewording", "index": 1, "pdf_page": 9, "printed_page": "9", "section": "Pattern duration", "start": "Pattern duration"}},
+  {"id": "passage:W05#2", "label": "Passage", "props": {"document": "W05", "end": "If the patterns obviously", "index": 2, "pdf_page": 9, "printed_page": "9", "section": "Suggested rewording", "start": "A suggested rewording"}},
+  {"id": "passage:W05#3", "label": "Passage", "props": {"document": "W05", "end": "Protection afforded by the guidelines", "index": 3, "pdf_page": 10, "printed_page": "10", "section": "Suggested rewording", "start": "flow smoothly across into or out of"}},
   {"id": "rule:O01", "label": "Rule", "props": {"bounds": "|ΔL| ≥20 cd/m² 및 Llow <160 cd/m² 기본; 면적 >25%; 교대 전이 ≥7개/1 s; 같은 방향 시작 에지 간격 예외 적용.", "code": "O01", "hazard": "휘도 플래시", "kind": "혼합", "limit": "7개 교대 전이와 집합 차감은 명세 구현 선택. 면적 80% 상한을 사용하지 않는다.", "method": "선형 휘도에서 유효 상승·하강 마스크를 계산해 같은 방향 면적을 합산. 교대 사건 창으로 원시 I_LF 생성, I_ST 차감."}},
   {"id": "rule:O02", "label": "Rule", "props": {"bounds": "I_LF ∩ I_ST. 별도 진폭·면적 수치 없음.", "code": "O02", "hazard": "교집합", "kind": "LUMI 자체 설계", "limit": "휘도/장면 전환 세 라벨만 상호 배타적. 적색·패턴의 독립 출력은 가능.", "method": "원시 휘도 플래시 I_LF와 원시 빠른 장면 전환 I_ST의 프레임별 AND. 양쪽 구간에서 해당 프레임을 각각 뺀다."}},
   {"id": "rule:O03", "label": "Rule", "props": {"bounds": "면적 ≥80%; 교대 전이 ≥4개/1 s; 인접 전이 간격에 안전 간격 적용. I_ST − I_LF.", "code": "O03", "hazard": "빠른 장면 전환", "kind": "혼합", "limit": "80%와 인접 전이에 간격 적용은 LUMI 설계. ITU-R은 컷이 실제 점멸을 만들면 일반 플래시 제약을 적용한다.", "method": "O01과 같은 휘도 전이를 이용하되 큰 전환 면적으로 원시 I_ST를 만들고 I_LF를 차감한다."}},
@@ -300,6 +305,7 @@
   {"props": {}, "source": "claim:JOR-6", "target": "passage:JOR#5", "type": "CITES"},
   {"props": {}, "source": "claim:W05-1", "target": "passage:W05#1", "type": "CITES"},
   {"props": {}, "source": "claim:W05-2", "target": "passage:W05#2", "type": "CITES"},
+  {"props": {}, "source": "claim:W05-2", "target": "passage:W05#3", "type": "CITES"},
   {"props": {}, "source": "rule:O02", "target": "rule:O01", "type": "COMBINES"},
   {"props": {}, "source": "rule:O02", "target": "rule:O03", "type": "COMBINES"},
   {"props": {}, "source": "hazard:dynamic_spatial_pattern", "target": "rule:O08", "type": "DETECTED_BY"},
@@ -340,6 +346,9 @@
   {"props": {}, "source": "rule:O03", "target": "criterion:O03.count", "type": "HAS_CRITERION"},
   {"props": {}, "source": "rule:O03", "target": "criterion:O03.exclude_flash", "type": "HAS_CRITERION"},
   {"props": {}, "source": "rule:O03", "target": "criterion:O03.safe_gap", "type": "HAS_CRITERION"},
+  {"props": {}, "source": "rule:O03", "target": "criterion:O03.sync_window", "type": "HAS_CRITERION"},
+  {"props": {}, "source": "rule:O03", "target": "criterion:O03.transition_duration", "type": "HAS_CRITERION"},
+  {"props": {}, "source": "rule:O03", "target": "criterion:O03.ultrafast_merge", "type": "HAS_CRITERION"},
   {"props": {}, "source": "rule:O04", "target": "criterion:O04.area", "type": "HAS_CRITERION"},
   {"props": {}, "source": "rule:O04", "target": "criterion:O04.chromaticity", "type": "HAS_CRITERION"},
   {"props": {}, "source": "rule:O04", "target": "criterion:O04.count", "type": "HAS_CRITERION"},
@@ -398,8 +407,8 @@
   {"props": {"provenance": "standard_interpreted"}, "source": "criterion:O01.sync_window", "target": "parameter:lumi-1.1:sync_window_ms", "type": "IMPLEMENTED_AS"},
   {"props": {"provenance": "standard_interpreted"}, "source": "criterion:O01.transition_duration", "target": "parameter:lumi-1.0:max_transition_ms", "type": "IMPLEMENTED_AS"},
   {"props": {"provenance": "standard_interpreted"}, "source": "criterion:O01.transition_duration", "target": "parameter:lumi-1.1:max_transition_ms", "type": "IMPLEMENTED_AS"},
-  {"props": {"provenance": "standard_as_is"}, "source": "criterion:O01.ultrafast_merge", "target": "parameter:lumi-1.0:ultrafast_merge_ms", "type": "IMPLEMENTED_AS"},
-  {"props": {"provenance": "standard_as_is"}, "source": "criterion:O01.ultrafast_merge", "target": "parameter:lumi-1.1:ultrafast_merge_ms", "type": "IMPLEMENTED_AS"},
+  {"props": {"provenance": "standard_interpreted"}, "source": "criterion:O01.ultrafast_merge", "target": "parameter:lumi-1.0:ultrafast_merge_ms", "type": "IMPLEMENTED_AS"},
+  {"props": {"provenance": "standard_interpreted"}, "source": "criterion:O01.ultrafast_merge", "target": "parameter:lumi-1.1:ultrafast_merge_ms", "type": "IMPLEMENTED_AS"},
   {"props": {"provenance": "standard_interpreted"}, "source": "criterion:O03.amplitude", "target": "parameter:lumi-1.0:bright_michelson_min", "type": "IMPLEMENTED_AS"},
   {"props": {"provenance": "standard_as_is"}, "source": "criterion:O03.amplitude", "target": "parameter:lumi-1.0:dark_lum_limit_cd_m2", "type": "IMPLEMENTED_AS"},
   {"props": {"provenance": "standard_as_is"}, "source": "criterion:O03.amplitude", "target": "parameter:lumi-1.0:delta_lum_min_cd_m2", "type": "IMPLEMENTED_AS"},
@@ -416,6 +425,12 @@
   {"props": {"provenance": "lumi_design"}, "source": "criterion:O03.safe_gap", "target": "parameter:lumi-1.0:safe_gap_default_ms", "type": "IMPLEMENTED_AS"},
   {"props": {"provenance": "lumi_design"}, "source": "criterion:O03.safe_gap", "target": "parameter:lumi-1.1:safe_gap_50hz_ms", "type": "IMPLEMENTED_AS"},
   {"props": {"provenance": "lumi_design"}, "source": "criterion:O03.safe_gap", "target": "parameter:lumi-1.1:safe_gap_default_ms", "type": "IMPLEMENTED_AS"},
+  {"props": {"provenance": "standard_interpreted"}, "source": "criterion:O03.sync_window", "target": "parameter:lumi-1.0:sync_window_ms", "type": "IMPLEMENTED_AS"},
+  {"props": {"provenance": "standard_interpreted"}, "source": "criterion:O03.sync_window", "target": "parameter:lumi-1.1:sync_window_ms", "type": "IMPLEMENTED_AS"},
+  {"props": {"provenance": "standard_interpreted"}, "source": "criterion:O03.transition_duration", "target": "parameter:lumi-1.0:max_transition_ms", "type": "IMPLEMENTED_AS"},
+  {"props": {"provenance": "standard_interpreted"}, "source": "criterion:O03.transition_duration", "target": "parameter:lumi-1.1:max_transition_ms", "type": "IMPLEMENTED_AS"},
+  {"props": {"provenance": "standard_interpreted"}, "source": "criterion:O03.ultrafast_merge", "target": "parameter:lumi-1.0:ultrafast_merge_ms", "type": "IMPLEMENTED_AS"},
+  {"props": {"provenance": "standard_interpreted"}, "source": "criterion:O03.ultrafast_merge", "target": "parameter:lumi-1.1:ultrafast_merge_ms", "type": "IMPLEMENTED_AS"},
   {"props": {"provenance": "standard_as_is"}, "source": "criterion:O04.area", "target": "parameter:lumi-1.0:flash_area_min", "type": "IMPLEMENTED_AS"},
   {"props": {"provenance": "standard_as_is"}, "source": "criterion:O04.area", "target": "parameter:lumi-1.1:flash_area_min", "type": "IMPLEMENTED_AS"},
   {"props": {"provenance": "standard_as_is"}, "source": "criterion:O04.chromaticity", "target": "parameter:lumi-1.0:delta_uv_min", "type": "IMPLEMENTED_AS"},
@@ -436,8 +451,8 @@
   {"props": {"provenance": "standard_interpreted"}, "source": "criterion:O04.sync_window", "target": "parameter:lumi-1.1:sync_window_ms", "type": "IMPLEMENTED_AS"},
   {"props": {"provenance": "standard_interpreted"}, "source": "criterion:O04.transition_duration", "target": "parameter:lumi-1.0:max_transition_ms", "type": "IMPLEMENTED_AS"},
   {"props": {"provenance": "standard_interpreted"}, "source": "criterion:O04.transition_duration", "target": "parameter:lumi-1.1:max_transition_ms", "type": "IMPLEMENTED_AS"},
-  {"props": {"provenance": "standard_as_is"}, "source": "criterion:O04.ultrafast_merge", "target": "parameter:lumi-1.0:ultrafast_merge_ms", "type": "IMPLEMENTED_AS"},
-  {"props": {"provenance": "standard_as_is"}, "source": "criterion:O04.ultrafast_merge", "target": "parameter:lumi-1.1:ultrafast_merge_ms", "type": "IMPLEMENTED_AS"},
+  {"props": {"provenance": "standard_interpreted"}, "source": "criterion:O04.ultrafast_merge", "target": "parameter:lumi-1.0:ultrafast_merge_ms", "type": "IMPLEMENTED_AS"},
+  {"props": {"provenance": "standard_interpreted"}, "source": "criterion:O04.ultrafast_merge", "target": "parameter:lumi-1.1:ultrafast_merge_ms", "type": "IMPLEMENTED_AS"},
   {"props": {"provenance": "standard_interpreted"}, "source": "criterion:O05.amplitude", "target": "parameter:lumi-1.0:bright_michelson_min", "type": "IMPLEMENTED_AS"},
   {"props": {"provenance": "standard_as_is"}, "source": "criterion:O05.amplitude", "target": "parameter:lumi-1.0:dark_lum_limit_cd_m2", "type": "IMPLEMENTED_AS"},
   {"props": {"provenance": "standard_as_is"}, "source": "criterion:O05.amplitude", "target": "parameter:lumi-1.0:delta_lum_min_cd_m2", "type": "IMPLEMENTED_AS"},
@@ -512,6 +527,7 @@
   {"props": {}, "source": "passage:JOR#6", "target": "document:JOR", "type": "IN"},
   {"props": {}, "source": "passage:W05#1", "target": "document:W05", "type": "IN"},
   {"props": {}, "source": "passage:W05#2", "target": "document:W05", "type": "IN"},
+  {"props": {}, "source": "passage:W05#3", "target": "document:W05", "type": "IN"},
   {"props": {}, "source": "parameter:lumi-1.0:bright_michelson_min", "target": "engine:lumi-1.0", "type": "IN_ENGINE"},
   {"props": {}, "source": "parameter:lumi-1.0:d65_u_prime", "target": "engine:lumi-1.0", "type": "IN_ENGINE"},
   {"props": {}, "source": "parameter:lumi-1.0:d65_v_prime", "target": "engine:lumi-1.0", "type": "IN_ENGINE"},
@@ -597,6 +613,9 @@
   {"props": {"role": "contrast"}, "source": "criterion:O03.area", "target": "claim:ITU-7", "type": "SUPPORTED_BY"},
   {"props": {"role": "contrast"}, "source": "criterion:O03.area", "target": "claim:JOR-4", "type": "SUPPORTED_BY"},
   {"props": {"role": "support"}, "source": "criterion:O03.count", "target": "claim:JOR-4", "type": "SUPPORTED_BY"},
+  {"props": {"role": "reference"}, "source": "criterion:O03.sync_window", "target": "claim:JOR-2", "type": "SUPPORTED_BY"},
+  {"props": {"role": "reference"}, "source": "criterion:O03.transition_duration", "target": "claim:JOR-1", "type": "SUPPORTED_BY"},
+  {"props": {"role": "reference"}, "source": "criterion:O03.ultrafast_merge", "target": "claim:JOR-3", "type": "SUPPORTED_BY"},
   {"props": {"role": "support"}, "source": "criterion:O04.area", "target": "claim:ITU-2", "type": "SUPPORTED_BY"},
   {"props": {"role": "support"}, "source": "criterion:O04.chromaticity", "target": "claim:W3C-1", "type": "SUPPORTED_BY"},
   {"props": {"role": "support"}, "source": "criterion:O04.count", "target": "claim:ITU-2", "type": "SUPPORTED_BY"},
@@ -635,33 +654,37 @@
   {"props": {}, "source": "definition:red_extended", "target": "source:temporal", "type": "SUPPORTED_BY"},
   {"props": {}, "source": "definition:red_flash", "target": "source:photometry", "type": "SUPPORTED_BY"},
   {"props": {}, "source": "definition:red_flash", "target": "source:temporal", "type": "SUPPORTED_BY"},
-  {"props": {}, "source": "definition:static_spatial_pattern", "target": "source:spatial", "type": "SUPPORTED_BY"}
+  {"props": {}, "source": "definition:static_spatial_pattern", "target": "source:spatial", "type": "SUPPORTED_BY"},
+  {"props": {"note": "R6 — 방송 영상의 장면 전환 경보 빈도 자료라 규칙의 배경 근거다(limit 「실제 환자 발작률·LUMI 오탐률과 다르다」)", "role": "reference"}, "source": "rule:O03", "target": "claim:FLA-2", "type": "SUPPORTED_BY"},
+  {"props": {"note": "R10 — 다른 기준 체계 비교용. 저자 제안 패턴 규칙(limit 「현재 ITU-R 정적 >40% 및 >5쌍과 별도 규칙」)", "role": "reference"}, "source": "rule:O07", "target": "claim:W05-2", "type": "SUPPORTED_BY"}
  ],
  "report": {
   "unlinked_claims": [
    {
     "rule": "O03",
     "claim": "FLA-2",
-    "reason": "R6 — 구형 계측기의 오경보 관찰(limit 「실제 환자 발작률·LUMI 오탐률과 다르다」)이라 뒷받침하는 기준이 없다",
-    "in_graph": true
+    "in_graph": true,
+    "rule_role": "reference",
+    "reason": "R6 — 방송 영상의 장면 전환 경보 빈도 자료라 규칙의 배경 근거다(limit 「실제 환자 발작률·LUMI 오탐률과 다르다」)"
    },
    {
     "rule": "O07",
     "claim": "W05-2",
-    "reason": "R10 — 저자 제안 패턴 규칙(limit 「현재 ITU-R 정적 >40% 및 >5쌍과 별도 규칙」)이라 기준에 잇지 않는다",
-    "in_graph": true
+    "in_graph": true,
+    "rule_role": "reference",
+    "reason": "R10 — 다른 기준 체계 비교용. 저자 제안 패턴 규칙(limit 「현재 ITU-R 정적 >40% 및 >5쌍과 별도 규칙」)"
    },
    {
     "rule": "O07",
     "claim": "W79-1",
-    "reason": "사용자 지시로 매핑하지 않는다",
-    "in_graph": false
+    "in_graph": false,
+    "reason": "사용자 지시로 매핑하지 않는다"
    },
    {
     "rule": "O07",
     "claim": "W79-2",
-    "reason": "사용자 지시로 매핑하지 않는다",
-    "in_graph": false
+    "in_graph": false,
+    "reason": "사용자 지시로 매핑하지 않는다"
    }
   ],
   "parameters_without_criteria": [
@@ -685,6 +708,18 @@
    {
     "criterion": "O03.amplitude",
     "added_from": "ITU-1 카드, method 「O01과 같은 휘도 전이를 이용」"
+   },
+   {
+    "criterion": "O03.transition_duration",
+    "added_from": "코드 temporal.py TemporalTransitionEngine.update(장면 전환 상태도 _best_lum_refs_after로 전이를 찾는다)"
+   },
+   {
+    "criterion": "O03.sync_window",
+    "added_from": "코드 temporal.py TemporalTransitionEngine.__init__(scene_cut_state의 sync_window_ms)"
+   },
+   {
+    "criterion": "O03.ultrafast_merge",
+    "added_from": "코드 pipeline.py _run_partial_analysis_stream(장면 전환 전이에도 merge_ultrafast_transitions)"
    },
    {
     "criterion": "O04.transition_duration",
@@ -713,6 +748,23 @@
    {
     "criterion": "O07.fft_path",
     "added_from": "method 「2D FFT 보조 경로」, 코드 spatial.py _evaluate_2d_fft_fallback"
+   }
+  ],
+  "added_sources": [
+   {
+    "rule": "O03",
+    "claim": "JOR-1",
+    "reason": "휘도 플래시용 JOR 시간 규칙을 장면 전환에 확대 적용한 근거(사용자 결정 2026-12-09)"
+   },
+   {
+    "rule": "O03",
+    "claim": "JOR-2",
+    "reason": "휘도 플래시용 JOR 시간 규칙을 장면 전환에 확대 적용한 근거(사용자 결정 2026-12-09)"
+   },
+   {
+    "rule": "O03",
+    "claim": "JOR-3",
+    "reason": "휘도 플래시용 JOR 시간 규칙을 장면 전환에 확대 적용한 근거(사용자 결정 2026-12-09)"
    }
   ],
   "engines": {
@@ -746,16 +798,16 @@
    "nodes": {
     "Assumption": 2,
     "Claim": 20,
-    "Criterion": 44,
+    "Criterion": 47,
     "Definition": 8,
     "DisplayType": 3,
-    "Document": 7,
+    "Document": 8,
     "EngineVersion": 2,
     "Formula": 10,
     "HazardType": 8,
     "Metric": 9,
     "Parameter": 65,
-    "Passage": 19,
+    "Passage": 20,
     "Rule": 8,
     "Source": 5
    },
@@ -763,18 +815,18 @@
     "ASSUMES": 11,
     "CHECKED_BY": 30,
     "CHECKS": 15,
-    "CITES": 20,
+    "CITES": 21,
     "COMBINES": 2,
     "DETECTED_BY": 8,
     "EXPRESSED_BY": 16,
-    "HAS_CRITERION": 44,
+    "HAS_CRITERION": 47,
     "HAS_DEFINITION": 8,
-    "IMPLEMENTED_AS": 115,
-    "IN": 19,
+    "IMPLEMENTED_AS": 121,
+    "IN": 20,
     "IN_ENGINE": 65,
     "SHOWN_AS": 7,
     "SOURCED_FROM": 2,
-    "SUPPORTED_BY": 50
+    "SUPPORTED_BY": 55
    }
   }
  }

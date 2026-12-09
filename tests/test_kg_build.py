@@ -2,8 +2,9 @@
 
 - 커밋된 config/kg_snapshot.json은 원본으로 다시 만든 결과와 같다(원본만 고치고 스냅샷을 안 만들면 실패).
 - 매핑 YAML에는 숫자 값이 없다. 버전별 유형 목록은 엔진 config.py의 LABEL_* 상수에서 읽는다.
-- 2026-12-09 검토 결정(근거 역할, provenance, WCAG 2.1 구정의 문서)이 그래프에 들어 있다.
+- 2026-12-09 검토 결정(근거 역할, provenance, WCAG 2.1 구정의 문서, 규칙 단위 참고, O03 시간 기준)이 그래프에 들어 있다.
 - 기준에 연결되지 않은 카드는 실패가 아니라 보고 목록에만 나온다. W79-1·2는 그래프에 넣지 않는다.
+- W05는 원고본(카드의 원문 위치가 원고 쪽 기준), F05(Fisher 2005)는 구절 없는 문서로 F25와 따로 있다.
 - 원본끼리 맞지 않으면 KGBuildError로 멈춘다.
 """
 
@@ -96,7 +97,7 @@ def test_review_decisions_are_in_the_graph(built):
     role = {(short_id(e["source"]), short_id(e["target"])): e["props"]["role"] for e in edges(built, "SUPPORTED_BY")
             if e["source"].startswith("criterion:")}
     assert all(e["target"].startswith("source:") for e in edges(built, "SUPPORTED_BY")
-               if not e["source"].startswith("criterion:"))
+               if not e["source"].startswith(("criterion:", "rule:")))
     assert role[("O04.saturated_red", "W3C-1")] == "reference"          # 현행 정의(WCAG 2.2)
     assert role[("O04.saturated_red", "JOR-5")] == "contrast"           # 구정의와 현행 정의 사이의 공백
     assert role[("O04.chromaticity", "W3C-1")] == "support"
@@ -105,13 +106,27 @@ def test_review_decisions_are_in_the_graph(built):
     for criterion in ("O05.window", "O06.window"):
         assert role[(criterion, "ITU-5")] == role[(criterion, "JOR-6")] == "reference"
     assert role[("O07.cpd", "HAR-2")] == role[("O07.cpd", "F25-1")] == "reference"
+    # O03 시간 기준: 휘도 플래시용 JOR 시간 규칙을 장면 전환에 확대 적용(JOR 카드는 참고)
+    for criterion, card in (("O03.transition_duration", "JOR-1"), ("O03.sync_window", "JOR-2"),
+                            ("O03.ultrafast_merge", "JOR-3")):
+        assert role[(criterion, card)] == "reference"
+    # R6·R10: 규칙 단위 참고 근거(기준에는 잇지 않는다)
+    rule_refs = {(short_id(e["source"]), short_id(e["target"])): e["props"] for e in edges(built, "SUPPORTED_BY")
+                 if e["source"].startswith("rule:")}
+    assert set(rule_refs) == {("O03", "FLA-2"), ("O07", "W05-2")}
+    assert all(props["role"] == "reference" and props["note"] for props in rule_refs.values())
+    assert "다른 기준 체계 비교용" in rule_refs[("O07", "W05-2")]["note"]
+    assert not any(card in ("FLA-2", "W05-2") for _, card in role)
 
     provenance = {(short_id(e["source"]), e["target"].rsplit(":", 1)[1]): e["props"]["provenance"]
                   for e in edges(built, "IMPLEMENTED_AS")}
     for criterion in ("O04.saturated_red", "O06.saturated_red"):
         for name in ("sat_red_ratio_min", "sat_red_excess_min"):
             assert provenance[(criterion, name)] == "standard_interpreted"
-    assert provenance[("O01.ultrafast_merge", "ultrafast_merge_ms")] == "standard_as_is"
+    for criterion in ("O01.ultrafast_merge", "O04.ultrafast_merge", "O03.ultrafast_merge"):   # R4
+        assert provenance[(criterion, "ultrafast_merge_ms")] == "standard_interpreted"
+    for criterion, name in (("O03.transition_duration", "max_transition_ms"), ("O03.sync_window", "sync_window_ms")):
+        assert provenance[(criterion, name)] == "standard_interpreted"
     for criterion in ("O05.band", "O06.window"):
         assert {v for (c, _), v in provenance.items() if c == criterion} == {"lumi_design"}
     assert provenance[("O08.duration", "pattern_min_duration_sec")] == "lumi_design"
@@ -130,12 +145,17 @@ def test_unlinked_cards_are_reported_not_fatal(built):
     unlinked = {(item["rule"], item["claim"]): item for item in built["report"]["unlinked_claims"]}
     assert set(unlinked) == {("O03", "FLA-2"), ("O07", "W05-2"), ("O07", "W79-1"), ("O07", "W79-2")}
     assert unlinked[("O03", "FLA-2")]["in_graph"] and not unlinked[("O07", "W79-1")]["in_graph"]
+    assert unlinked[("O03", "FLA-2")]["rule_role"] == unlinked[("O07", "W05-2")]["rule_role"] == "reference"
+    assert "rule_role" not in unlinked[("O07", "W79-1")]
     assert not {props["code"] for props in nodes(built, "Claim").values()} & set(EXCLUDED_CLAIMS)
+    # 규칙 출처 밖에서 사용자 결정으로 더한 카드도 이유와 함께 보고한다.
+    assert {(item["rule"], item["claim"]) for item in built["report"]["added_sources"]} == {
+        ("O03", "JOR-1"), ("O03", "JOR-2"), ("O03", "JOR-3")}
     # 이유를 지워도 빌드는 실패하지 않고 '이유를 적지 않음'으로 알린다.
     mapping = copy.deepcopy(load_mapping())
-    del mapping["rules"]["O03"]["unlinked"]
+    del mapping["rules"]["O07"]["unlinked"]
     report = build_snapshot(mapping=mapping)["report"]["unlinked_claims"]
-    assert {"rule": "O03", "claim": "FLA-2", "reason": "이유를 적지 않음", "in_graph": True} in report
+    assert {"rule": "O07", "claim": "W79-1", "reason": "이유를 적지 않음", "in_graph": False} in report
     assert built["report"]["parameters_without_criteria"] == ["d65_u_prime", "d65_v_prime", "uv_denom_floor"]
 
 
@@ -148,6 +168,22 @@ def test_passages_hold_location_only_and_no_notion_links(built):
     assert "notion" not in json.dumps(built).lower()
     cited = {e["target"] for e in edges(built, "CITES")}
     assert cited <= set(passages)
+
+
+def test_wilkins_manuscript_and_fisher_2005_documents(built):
+    documents = nodes(built, "Document")
+    wilkins, fisher = documents["document:W05"], documents["document:F05"]
+    assert wilkins["filename"] == "Wilkins2005.pdf" and "원고본" in wilkins["title"]
+    assert wilkins["url"] == "https://doi.org/10.1111/j.1528-1167.2005.01405.x"   # DOI는 출판본 그대로
+    passages = {node_id: props for node_id, props in nodes(built, "Passage").items() if props["document"] == "W05"}
+    assert [(p["pdf_page"], p["printed_page"]) for _, p in sorted(passages.items())] == [(9, "9"), (9, "9"), (10, "10")]
+    cites = {(e["source"], e["target"]) for e in edges(built, "CITES") if e["target"].startswith("passage:W05")}
+    assert cites == {("claim:W05-1", "passage:W05#1"), ("claim:W05-2", "passage:W05#2"),
+                     ("claim:W05-2", "passage:W05#3")}
+    # Fisher 2005는 문서 정보만(구절·카드 없음). 2025 consensus(F25)와 id가 다르다.
+    assert fisher["url"] == "https://doi.org/10.1111/j.1528-1167.2005.31405.x" and fisher["filename"] == "Fisher2005.pdf"
+    assert documents["document:F25"]["url"] == "https://doi.org/10.1111/epi.18702"
+    assert not [e for e in edges(built, "IN") if e["target"] == "document:F05"]
 
 
 def test_display_types_follow_each_engine_version(built):
@@ -186,7 +222,18 @@ BROKEN = {
         lambda m: _criterion(m, "O07.area")["parameters"].update(dynamic_pattern_area_min="lumi_design"),
         "lumi-1.0이 '정적 공간 패턴'를 검사하는데 dynamic_pattern_area_min이 없습니다"),
     "unlinked but linked": (lambda m: m["rules"]["O07"]["unlinked"].update({"ITU-4": "x"}),
-                            "ITU-4가 unlinked인데 기준에 연결돼 있습니다"),
+                            "ITU-4가 unlinked인데 기준이나 규칙에 연결돼 있습니다"),
+    "rule reference outside the rule": (lambda m: m["rules"]["O07"]["reference"].update({"JOR-1": "x"}),
+                                        "reference의 JOR-1가 규칙 출처에 없습니다"),
+    "rule reference and criterion": (lambda m: m["rules"]["O07"]["reference"].update({"ITU-4": "x"}),
+                                     "ITU-4가 규칙 reference와 기준에 함께 있습니다"),
+    "rule reference without reason": (lambda m: m["rules"]["O03"]["reference"].update({"FLA-2": ""}),
+                                      "reference의 FLA-2에 이유가 없습니다"),
+    "added source already listed": (lambda m: m["rules"]["O03"]["added_sources"].update({"ITU-7": "x"}),
+                                    "added_sources의 ITU-7는 이미 규칙 출처에 있습니다"),
+    "added source never used": (lambda m: m["rules"]["O05"].update(added_sources={"JOR-3": "x"}),
+                                "added_sources의 JOR-3를 어느 기준·규칙에도 잇지 않았습니다"),
+    "added source removed": (lambda m: m["rules"]["O03"].pop("added_sources"), "JOR-1가 규칙 O03의 출처에 없습니다"),
 }
 
 

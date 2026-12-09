@@ -1,4 +1,4 @@
-# 지식그래프 매핑 원본 (명세 13 §2·§5 K-2) — 사용자 검토 반영 (2026-12-09)
+# 지식그래프 매핑 원본 (명세 13 §2·§5 K-2) — 사용자 검토 반영 (2026-12-09, 2차 반영 같은 날)
 #
 # 이 파일에는 사람이 정하는 연결만 적는다. 나머지는 scripts/kg_build.py가 다른 원본에서 읽는다.
 #   위험 유형·정의             config/hazard_knowledge.json
@@ -15,7 +15,10 @@
 # 표시
 #   claims / reference / contrast → 기준과 근거 카드의 연결. 역할은 아래 claim_roles
 #   added_from                    → bounds 문장에는 없지만 method·카드·코드에서 보충한 기준이다
-#   unlinked                      → 규칙 출처에 있지만 어느 기준에도 잇지 않는 카드와 그 이유(빌드는 목록으로만 알린다)
+#   규칙의 reference              → 규칙 단위 참고 근거(기준에는 잇지 않는다): 카드 id와 이유
+#   규칙의 added_sources          → hazard_research.json 규칙 출처에는 없지만 사용자 결정으로 잇는 카드와 이유
+#                                   (원본 JSON의 sources는 고치지 않는다)
+#   unlinked                      → 규칙 출처에 있지만 어느 기준·규칙에도 잇지 않는 카드와 그 이유(빌드는 목록으로만 알린다)
 #   R1~R11                        → 2026-12-09 검토 항목 번호. 결정 내용을 해당 줄 주석에 적었다
 # W79-1, W79-2는 사용자 지시로 매핑하지 않는다(O07 sources에는 그대로 있다).
 
@@ -319,9 +322,9 @@ rules:
         text: 같은 방향 간격이 아주 짧은 초고속 반복을 한 번으로 묶음
         added_from: JOR-3 카드
         parameters:
-          ultrafast_merge_ms: standard_as_is
-          # ↑ R4: JOR-3 value 「≤15 ms」와 값·비교 방향이 같다. limit 「병합 시점 처리도 구현별 확인 필요」는
-          #   묶는 시점의 구현 차이라 provenance는 바꾸지 않는다
+          ultrafast_merge_ms: standard_interpreted
+          # ↑ R4: 값과 비교 방향은 JOR-3 value 「≤15 ms」와 같다. 하지만 JOR-3 limit 「병합 시점 처리도 구현별 확인 필요」대로
+          #   언제·어떻게 묶는지(같은 방향 간격 기준, 묶음의 시작·끝 전이만 남김)는 LUMI의 해석이다
         claims: [JOR-3]
       - id: O01.exclude_scene
         text: 빠른 장면 전환과 겹친 프레임은 휘도 플래시에서 빼고 교집합으로 둔다
@@ -377,8 +380,35 @@ rules:
         text: 휘도 플래시와 겹친 프레임은 빠른 장면 전환에서 빼고 교집합으로 둔다
         provenance: lumi_design                    # bounds 「I_ST − I_LF」
         formulas: [scene_label]
-    unlinked:
-      FLA-2: R6 — 구형 계측기의 오경보 관찰(limit 「실제 환자 발작률·LUMI 오탐률과 다르다」)이라 뒷받침하는 기준이 없다
+      # 아래 세 시간 기준은 코드에서 장면 전환에도 쓰인다(사용자 결정 2026-12-09). 휘도 플래시용 JOR 시간 규칙을
+      # 장면 전환에 확대 적용한 것이라 standard_interpreted이고, JOR 카드는 값의 근거가 아니라 참고로 잇는다.
+      - id: O03.transition_duration
+        text: 여러 프레임에 걸친 변화를 한 전이로 보는 최대 시간(휘도 플래시와 같은 전이 탐색)
+        added_from: 코드 temporal.py TemporalTransitionEngine.update(장면 전환 상태도 _best_lum_refs_after로 전이를 찾는다)
+        parameters:
+          max_transition_ms: standard_interpreted  # JOR-1 value 「66 ms」(휘도 플래시 작업값)를 장면 전환에 적용
+        claims: []
+        reference: [JOR-1]
+      - id: O03.sync_window
+        text: 같은 전이로 보고 면적을 합치는 시간 창
+        added_from: 코드 temporal.py TemporalTransitionEngine.__init__(scene_cut_state의 sync_window_ms)
+        parameters:
+          sync_window_ms: standard_interpreted     # JOR-2 value 「20 ms」(가까운 점멸 영역의 동시성)를 장면 전환에 적용
+        claims: []
+        reference: [JOR-2]
+      - id: O03.ultrafast_merge
+        text: 초고속 반복을 한 번으로 묶음
+        added_from: 코드 pipeline.py _run_partial_analysis_stream(장면 전환 전이에도 merge_ultrafast_transitions)
+        parameters:
+          ultrafast_merge_ms: standard_interpreted  # JOR-3 value 「≤15 ms」(초고속 플래시)를 장면 전환에 적용. R4와 같은 이유도 있다
+        claims: []
+        reference: [JOR-3]
+    reference:
+      FLA-2: R6 — 방송 영상의 장면 전환 경보 빈도 자료라 규칙의 배경 근거다(limit 「실제 환자 발작률·LUMI 오탐률과 다르다」)
+    added_sources:
+      JOR-1: 휘도 플래시용 JOR 시간 규칙을 장면 전환에 확대 적용한 근거(사용자 결정 2026-12-09)
+      JOR-2: 휘도 플래시용 JOR 시간 규칙을 장면 전환에 확대 적용한 근거(사용자 결정 2026-12-09)
+      JOR-3: 휘도 플래시용 JOR 시간 규칙을 장면 전환에 확대 적용한 근거(사용자 결정 2026-12-09)
 
   # ---------------------------------------------------------------------------------------------------------
   O04:   # 적색 플래시 · kind 혼합
@@ -438,7 +468,7 @@ rules:
         text: 초고속 반복을 한 번으로 묶음
         added_from: JOR-3 카드(O04 sources에 있음)
         parameters:
-          ultrafast_merge_ms: standard_as_is       # R4: O01.ultrafast_merge와 같은 근거
+          ultrafast_merge_ms: standard_interpreted  # R4: O01.ultrafast_merge와 같은 근거(병합 시점 처리는 구현별)
         claims: [JOR-3]
 
   # ---------------------------------------------------------------------------------------------------------
@@ -577,8 +607,9 @@ rules:
         parameters:
           pattern_fft_energy_ratio_min: lumi_design  # rule limit 「검출 경로 … LUMI 적용값」
         claims: []
+    reference:
+      W05-2: R10 — 다른 기준 체계 비교용. 저자 제안 패턴 규칙(limit 「현재 ITU-R 정적 >40% 및 >5쌍과 별도 규칙」)
     unlinked:
-      W05-2: R10 — 저자 제안 패턴 규칙(limit 「현재 ITU-R 정적 >40% 및 >5쌍과 별도 규칙」)이라 기준에 잇지 않는다
       W79-1: 사용자 지시로 매핑하지 않는다
       W79-2: 사용자 지시로 매핑하지 않는다
 
