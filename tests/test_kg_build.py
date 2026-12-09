@@ -181,7 +181,8 @@ def test_wilkins_manuscript_and_fisher_2005_documents(built):
     assert cites == {("claim:W05-1", "passage:W05#1"), ("claim:W05-2", "passage:W05#2"),
                      ("claim:W05-2", "passage:W05#3")}
     # Fisher 2005는 문서 정보만(구절·카드 없음). 2025 consensus(F25)와 id가 다르다.
-    assert fisher["url"] == "https://doi.org/10.1111/j.1528-1167.2005.31405.x" and fisher["filename"] == "Fisher2005.pdf"
+    assert fisher["url"] == "https://doi.org/10.1111/j.1528-1167.2005.31405.x"
+    assert fisher["filename"] == "Fisher2005.pdf"
     assert documents["document:F25"]["url"] == "https://doi.org/10.1111/epi.18702"
     assert not [e for e in edges(built, "IN") if e["target"] == "document:F05"]
 

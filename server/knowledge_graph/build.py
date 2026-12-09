@@ -1,4 +1,4 @@
-"""지식그래프 스냅샷 만들기(명세 13 §2·§3, K-2).
+"""지식그래프 스냅샷 만들기(명세 13 §2·§3, K-2·K-3).
 
 원본(git으로 관리)
   config/kg_mapping.yaml        사람이 정한 연결: 기준·파라미터와 provenance, 근거 역할, 비교 방향, 수식, 가정
@@ -6,19 +6,21 @@
   config/hazard_research.json   규칙·근거 카드
   config/pdf_evidence.json      PDF 문서·구절(위치만)
   config/hazard_display.json    표시 유형
-  엔진 버전별 config.py          LABEL_* 유형 목록, PSEConfig·ViewingConfig 필드 이름(ast로 읽고 실행하지 않는다)
+  엔진 버전별 config.py          LABEL_* 유형 목록, PSEConfig·ViewingConfig 기본값과 줄 번호, _PROFILE_DEFAULTS
+                                (ast로 읽고 실행하지 않는다. 상수와 사칙연산만 값으로 읽는다)
 결과
   config/kg_snapshot.json       노드·엣지 목록. json 백엔드와 Neo4j 동기화(kg_sync.py)는 이 파일만 읽는다.
 
 원본끼리 맞지 않으면 KGBuildError로 멈춘다. 규칙 출처에 있지만 기준에 잇지 않은 카드는 실패가 아니라
 report.unlinked_claims로만 알린다(규칙 단위 참고로 이은 카드도 기준에는 잇지 않았으므로 함께 적는다).
-파라미터 값은 K-3에서 넣는다.
+파라미터·시청 조건 값은 버전별 노드에 넣고, 버전 사이 차이는 (EngineVersion)-[:CHANGED_FROM]->로 둔다.
 """
 
 from __future__ import annotations
 
 import ast
 import json
+import operator
 from collections import Counter
 from pathlib import Path
 
@@ -44,7 +46,10 @@ CRITERION_KEYS = {"id", "text", "parameters", "provenance", "combine", "claims",
                   "formulas", "added_from", "note"}
 RULE_KEYS = {"criteria", "reference", "added_sources", "unlinked"}
 PARAMETER_KEYS = {"op", "unit", "metrics", "assumes", "sources"}
+ASSUMPTION_KEYS = {"text", "viewing_fields", "profile_defaults"}
 NO_REASON = "이유를 적지 않음"
+PROFILE_DEFAULTS = "_PROFILE_DEFAULTS"   # ViewingConfig.resolve_geometry가 쓰는 프로필별 기본 화면 크기·시청 거리
+_OPS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv}
 
 
 class KGBuildError(ValueError):
@@ -71,11 +76,46 @@ def load_sources(root=PROJECT_ROOT):
 # ---------------------------------------------------------------------------------------------------------
 # 엔진 config.py 읽기(실행하지 않음)
 
-def _class_fields(tree, name):
+def literal_value(node):
+    """기본값 식 → 값. 상수, 부호, 사칙연산, 튜플(리스트로), 딕셔너리만 읽는다. 그 밖은 ValueError."""
+    if isinstance(node, ast.Constant) and (node.value is None or isinstance(node.value, (bool, int, float, str))):
+        return node.value
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
+        value = _number(node.operand)
+        return -value if isinstance(node.op, ast.USub) else value
+    if isinstance(node, ast.BinOp) and type(node.op) in _OPS:
+        return _OPS[type(node.op)](_number(node.left), _number(node.right))
+    if isinstance(node, ast.Tuple):
+        return [literal_value(item) for item in node.elts]
+    if isinstance(node, ast.Dict) and None not in node.keys:
+        return {literal_value(key): literal_value(value) for key, value in zip(node.keys, node.values)}
+    raise ValueError(ast.unparse(node))
+
+
+def _number(node):
+    value = literal_value(node)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(ast.unparse(node))
+    return value
+
+
+def _default(node, line):
+    """필드 하나의 기본값: {value, expression(식일 때), line} 또는 읽지 못하면 {error, line}."""
+    if node is None:
+        return {"line": line, "error": "기본값 없음"}
+    try:
+        value = literal_value(node)
+    except ValueError:
+        return {"line": line, "error": ast.unparse(node)}
+    plain = isinstance(node, ast.Constant) or (isinstance(node, ast.UnaryOp) and isinstance(node.operand, ast.Constant))
+    return {"line": line, "value": value} if plain else {"line": line, "value": value, "expression": ast.unparse(node)}
+
+
+def _class_defaults(tree, name):
     for node in tree.body:
         if isinstance(node, ast.ClassDef) and node.name == name:
-            return [stmt.target.id for stmt in node.body
-                    if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name)]
+            return {stmt.target.id: _default(stmt.value, stmt.lineno) for stmt in node.body
+                    if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name)}
     return None
 
 
@@ -94,9 +134,10 @@ def defined_symbols(path):
 
 
 def read_engine(config_path, label_prefix="LABEL_"):
-    """엔진 config.py → LABEL_* 문자열 상수(파일 순서), PSEConfig·ViewingConfig 필드 이름."""
+    """엔진 config.py → LABEL_* 문자열 상수(파일 순서), PSEConfig·ViewingConfig 기본값(필드 순서),
+    _PROFILE_DEFAULTS. 필드 이름 목록(pse_fields, viewing_fields)도 함께 돌려준다."""
     tree = ast.parse(Path(config_path).read_text(encoding="utf-8"))
-    labels = {}
+    labels, profiles = {}, None
     for node in tree.body:
         if isinstance(node, ast.AnnAssign):
             target = node.target
@@ -104,11 +145,36 @@ def read_engine(config_path, label_prefix="LABEL_"):
             target = node.targets[0]
         else:
             continue
-        if (isinstance(target, ast.Name) and target.id.startswith(label_prefix)
+        if not isinstance(target, ast.Name):
+            continue
+        if (target.id.startswith(label_prefix)
                 and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str)):
             labels[target.id] = node.value.value
-    return {"labels": labels, "pse_fields": _class_fields(tree, "PSEConfig"),
-            "viewing_fields": _class_fields(tree, "ViewingConfig")}
+        elif target.id == PROFILE_DEFAULTS:
+            profiles = _default(node.value, node.lineno)
+    pse, viewing = _class_defaults(tree, "PSEConfig"), _class_defaults(tree, "ViewingConfig")
+    return {"labels": labels, "pse": pse, "viewing": viewing, "profiles": profiles,
+            "pse_fields": None if pse is None else list(pse),
+            "viewing_fields": None if viewing is None else list(viewing)}
+
+
+def _values(defaults):
+    return {name: (item.get("value"), item.get("expression"), item.get("error")) for name, item in defaults.items()}
+
+
+def _show(value):
+    if value is None:
+        return "없음"
+    return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+
+
+def _diff(new, old):
+    """기본값 사전 두 개(같은 클래스) → 추가·삭제·값 변경 문장 목록."""
+    added = [f"{name} = {_show(new[name].get('value'))}" for name in new if name not in old]
+    removed = [f"{name} = {_show(old[name].get('value'))}" for name in old if name not in new]
+    changed = [f"{name}: {_show(old[name].get('value'))} → {_show(new[name].get('value'))}"
+               for name in new if name in old and new[name].get("value") != old[name].get("value")]
+    return added, removed, changed
 
 
 # ---------------------------------------------------------------------------------------------------------
@@ -156,7 +222,7 @@ def build_snapshot(root=PROJECT_ROOT, mapping=None, sources=None):
 
     # 2. 엔진 버전과 버전별 유형 목록(LABEL_*)
     type_rule = mapping["hazard_types"]
-    engines = {}
+    engines, changes = {}, {}
     for name, info in mapping["engines"].items():
         path = root / info["config"]
         if not path.is_file():
@@ -166,11 +232,17 @@ def build_snapshot(root=PROJECT_ROOT, mapping=None, sources=None):
         if engine["pse_fields"] is None or engine["viewing_fields"] is None:
             problems.append(f"엔진 {name}: PSEConfig 또는 ViewingConfig를 찾지 못했습니다")
             continue
+        for class_name, defaults in (("PSEConfig", engine["pse"]), ("ViewingConfig", engine["viewing"])):
+            for field, item in defaults.items():
+                if "error" in item:
+                    problems.append(f"엔진 {name}: {class_name}.{field} 기본값을 읽지 못했습니다({item['error']})")
+        if engine["profiles"] and "error" in engine["profiles"]:
+            problems.append(f"엔진 {name}: {PROFILE_DEFAULTS} 값을 읽지 못했습니다({engine['profiles']['error']})")
         types = [label for const, label in engine["labels"].items() if const not in type_rule["exclude"]]
         for label in types:
             if label not in hazard_ids:
                 problems.append(f"엔진 {name}: '{label}' 유형이 {JSON_SOURCES['knowledge']}에 없습니다")
-        engine.update(folder=path.parent, types=[t for t in types if t in hazard_ids])
+        engine.update(folder=path.parent, types=[t for t in types if t in hazard_ids], info=info)
         engines[name] = engine
         engine_id = g.node(f"engine:{name}", "EngineVersion", name=name, model_id=info.get("model_id"),
                            display_label=info.get("label"), repository=info.get("repository"),
@@ -179,15 +251,49 @@ def build_snapshot(root=PROJECT_ROOT, mapping=None, sources=None):
             g.edge("CHECKS", engine_id, hazard_ids[label])
         same = info.get("same_config")
         if same:
+            # 같은 커밋의 다른 사본(루트 검출기용). 유형·기본값이 모두 같아야 한다(줄 번호는 보지 않는다).
             copy = root / same
             if not copy.is_file():
                 problems.append(f"엔진 {name}: same_config {same} 파일이 없습니다")
-            elif read_engine(copy, type_rule["label_prefix"])["pse_fields"] != engine["pse_fields"]:
-                problems.append(f"엔진 {name}: {same}의 PSEConfig 필드가 다릅니다")
+            else:
+                other = read_engine(copy, type_rule["label_prefix"])
+                for what, mine, theirs in (
+                        ("LABEL_* 유형", engine["labels"], other["labels"]),
+                        ("PSEConfig", _values(engine["pse"]), _values(other["pse"] or {})),
+                        ("ViewingConfig", _values(engine["viewing"]), _values(other["viewing"] or {})),
+                        (PROFILE_DEFAULTS, {"값": (engine["profiles"] or {}).get("value")},
+                         {"값": (other["profiles"] or {}).get("value")})):
+                    differs = sorted(set(mine) ^ set(theirs)
+                                     | {k for k in set(mine) & set(theirs) if mine[k] != theirs[k]})
+                    if differs:
+                        problems.append(f"엔진 {name}: {same}의 {what} 값이 다릅니다: {', '.join(differs)}")
     for name, info in mapping["engines"].items():
         base = info.get("changed_from")
         if base and base not in mapping["engines"]:
             problems.append(f"엔진 {name}: changed_from {base}가 engines에 없습니다")
+        elif base and name in engines and base in engines:
+            # (:EngineVersion)-[:CHANGED_FROM {diff}]->(:EngineVersion). Neo4j 속성으로 쓰도록 문자열 목록만 둔다.
+            new, old = engines[name], engines[base]
+            pse_added, pse_removed, pse_changed = _diff(new["pse"], old["pse"])
+            viewing_changed = [line for part in _diff(new["viewing"], old["viewing"]) for line in part]
+            if (new["profiles"] or {}).get("value") != (old["profiles"] or {}).get("value"):
+                viewing_changed.append(f"{PROFILE_DEFAULTS} 바뀜")
+            types_added = [t for t in new["types"] if t not in old["types"]]
+            types_removed = [t for t in old["types"] if t not in new["types"]]
+            diff = (f"PSEConfig 추가 {len(pse_added)} · 삭제 {len(pse_removed)} · 값 변경 {len(pse_changed)}, "
+                    f"유형 추가 {len(types_added)} · 삭제 {len(types_removed)}, 시청 조건 변경 {len(viewing_changed)}")
+            change = {"diff": diff, "pse_added": pse_added, "pse_removed": pse_removed, "pse_changed": pse_changed,
+                      "types_added": types_added, "types_removed": types_removed, "viewing_changed": viewing_changed}
+            g.edge("CHANGED_FROM", f"engine:{name}", f"engine:{base}", **change)
+            changes[name] = {"from": base, **change}
+
+    def code_symbol(engine_name, symbol, line):
+        """(:CodeSymbol): 엔진 config.py의 기호, 줄 번호(이 저장소 사본 기준), 엔진 기준 저장소·커밋."""
+        info = engines[engine_name]["info"]
+        upstream = f"{info['path']}/{Path(info['config']).name}" if info.get("path") else None
+        return g.node(f"code:{engine_name}:{symbol}", "CodeSymbol", engine=engine_name, file=info["config"],
+                      symbol=symbol, line=line, repository=info.get("repository"), commit=info.get("commit"),
+                      upstream_path=upstream)
 
     # 3. 문서와 구절(위치 정보만)
     for doc in pdf["documents"]:
@@ -250,12 +356,45 @@ def build_snapshot(root=PROJECT_ROOT, mapping=None, sources=None):
     # 6. 측정값·가정·수식
     for name, text in mapping["metrics"].items():
         g.node(f"metric:{name}", "Metric", name=name, text=text)
+    # 가정(시청 조건)은 엔진 버전별 노드다. 값은 그 버전 ViewingConfig 기본값이고, profile_defaults.fields의 필드가
+    # 비어 있으면(None) ViewingConfig.resolve_geometry처럼 _PROFILE_DEFAULTS[profile]의 같은 순서 값을 쓴다.
     for key, item in mapping["assumptions"].items():
-        g.node(f"assumption:{key}", "Assumption", name=key, text=item["text"], viewing_fields=item["viewing_fields"])
+        for key_name in sorted(item.keys() - ASSUMPTION_KEYS):
+            problems.append(f"가정 {key}: 알 수 없는 항목 {key_name}")
         for engine_name, engine in engines.items():
+            missing = [field for field in item["viewing_fields"] if field not in engine["viewing_fields"]]
+            for field in missing:
+                problems.append(f"가정 {key}: {engine_name} ViewingConfig에 {field}가 없습니다")
+            if missing:
+                continue
+            values = {field: engine["viewing"][field].get("value") for field in item["viewing_fields"]}
+            resolved, profile_list = [], []
+            rule = item.get("profile_defaults")
+            if rule:
+                table = (engine["profiles"] or {}).get("value")
+                chosen = values.get(rule["by"])
+                if not isinstance(table, dict) or chosen not in table:
+                    problems.append(f"가정 {key}: {engine_name} {PROFILE_DEFAULTS}에 '{chosen}' 프로필이 없습니다")
+                    continue
+                if any(len(row) != len(rule["fields"]) for row in table.values()):
+                    problems.append(f"가정 {key}: {PROFILE_DEFAULTS}의 값 개수가 profile_defaults.fields와 다릅니다")
+                    continue
+                for field, default in zip(rule["fields"], table[chosen]):
+                    if values.get(field) is None and default is not None:
+                        values[field] = default
+                        resolved.append(field)
+                profile_list = [f"{profile}: " + ", ".join(f"{field}={_show(value)}"
+                                                         for field, value in zip(rule["fields"], row))
+                                for profile, row in table.items()]
+            node_id = g.node(f"assumption:{engine_name}:{key}", "Assumption", name=key, engine=engine_name,
+                             text=item["text"], viewing_fields=item["viewing_fields"], from_profile=resolved,
+                             profiles=profile_list, **values)
+            g.edge("IN_ENGINE", node_id, f"engine:{engine_name}")
             for field in item["viewing_fields"]:
-                if field not in engine["viewing_fields"]:
-                    problems.append(f"가정 {key}: {engine_name} ViewingConfig에 {field}가 없습니다")
+                g.edge("DEFINED_IN", node_id,
+                       code_symbol(engine_name, f"ViewingConfig.{field}", engine["viewing"][field]["line"]))
+            if rule:
+                g.edge("DEFINED_IN", node_id, code_symbol(engine_name, PROFILE_DEFAULTS, engine["profiles"]["line"]))
     formulas = mapping["formulas"]
     for key, item in formulas.items():
         applies = item.get("engines") or list(engines)
@@ -271,7 +410,7 @@ def build_snapshot(root=PROJECT_ROOT, mapping=None, sources=None):
         g.node(f"formula:{key}", "Formula", name=key, latex=item["latex"], text=item["text"],
                code_file=item["code"]["file"], code_symbol=item["code"]["symbol"], engines=item.get("engines"))
 
-    # 7. 파라미터(엔진 버전별 노드). 값은 K-3에서 PSEConfig 기본값으로 넣는다.
+    # 7. 파라미터(엔진 버전별 노드). 값은 그 버전 PSEConfig 기본값, 위치는 (:CodeSymbol).
     parameters = mapping["parameters"]
     constants = mapping.get("not_criteria") or {}
     documents_known = {f"document:{doc['id']}" for doc in pdf["documents"]}
@@ -300,21 +439,25 @@ def build_snapshot(root=PROJECT_ROOT, mapping=None, sources=None):
     for engine_name, engine in engines.items():
         for field in engine["pse_fields"]:
             node_id = f"parameter:{engine_name}:{field}"
+            default = engine["pse"][field]
+            value = {"value": default.get("value"), "expression": default.get("expression")}
             if field in parameters:
                 spec = parameters[field]
                 g.node(node_id, "Parameter", name=field, engine=engine_name, op=spec.get("op"),
-                       unit=spec.get("unit"), criterion=True)
+                       unit=spec.get("unit"), criterion=True, **value)
                 for metric in spec.get("metrics") or []:
                     g.edge("CHECKED_BY", node_id, f"metric:{metric}")
                 for assumption in spec.get("assumes") or []:
-                    g.edge("ASSUMES", node_id, f"assumption:{assumption}")
+                    g.edge("ASSUMES", node_id, f"assumption:{engine_name}:{assumption}")
                 for doc in spec.get("sources") or []:
                     g.edge("SOURCED_FROM", node_id, f"document:{doc}")
             elif field in constants:
-                g.node(node_id, "Parameter", name=field, engine=engine_name, note=constants[field], criterion=False)
+                g.node(node_id, "Parameter", name=field, engine=engine_name, note=constants[field], criterion=False,
+                       **value)
             else:
                 continue
             g.edge("IN_ENGINE", node_id, f"engine:{engine_name}")
+            g.edge("DEFINED_IN", node_id, code_symbol(engine_name, f"PSEConfig.{field}", default["line"]))
 
     # 8. 기준(규칙 → 기준 → 파라미터·근거 카드·수식)
     roles = mapping["claim_roles"]
@@ -463,6 +606,7 @@ def build_snapshot(root=PROJECT_ROOT, mapping=None, sources=None):
         "added_sources": added_sources,
         "engines": {name: {"hazard_types": engine["types"], "parameters": len(engine["pse_fields"])}
                     for name, engine in engines.items()},
+        "engine_changes": changes,
         "counts": {"nodes": dict(sorted(Counter(n["label"] for n in nodes).items())),
                    "edges": dict(sorted(Counter(e["type"] for e in edges).items()))},
     }
@@ -508,6 +652,11 @@ def summary_lines(snapshot):
     lines.append(f"규칙 출처 밖에서 더한 카드 {len(report['added_sources'])}장")
     for item in report["added_sources"]:
         lines.append(f"  {item['rule']} {item['claim']}: {item['reason']}")
+    for name, change in report["engine_changes"].items():
+        lines.append(f"{name} ← {change['from']}: {change['diff']}")
+        for key in ("pse_added", "pse_removed", "pse_changed", "types_added", "types_removed", "viewing_changed"):
+            if change[key]:
+                lines.append(f"  {key}: {', '.join(change[key])}")
     lines.append(f"기준이 아닌 파라미터: {', '.join(report['parameters_without_criteria']) or '없음'}")
     lines.append(f"bounds 밖에서 보충한 기준 {len(report['added_criteria'])}개")
     return lines

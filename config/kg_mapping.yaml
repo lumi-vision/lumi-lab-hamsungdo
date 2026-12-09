@@ -5,8 +5,10 @@
 #   규칙·근거 카드             config/hazard_research.json (rules, sources)
 #   구절·문서                  config/pdf_evidence.json, 카드의 evidence(web_snapshot·code), 아래 documents(링크만)
 #   표시 유형                  config/hazard_display.json
-#   파라미터 값·엔진 유형 목록   엔진 버전별 config.py의 PSEConfig 필드와 LABEL_* 상수 (ast로 읽는다. 값은 K-3)
-#   시청 조건 값               엔진 버전별 config.py의 ViewingConfig 기본값과 _PROFILE_DEFAULTS (K-3)
+#   파라미터 값·엔진 유형 목록   엔진 버전별 config.py의 PSEConfig 기본값과 LABEL_* 상수
+#   시청 조건 값               엔진 버전별 config.py의 ViewingConfig 기본값과 _PROFILE_DEFAULTS
+#   코드 위치                  위 기본값의 줄 번호(이 저장소 사본 기준) → (:CodeSymbol)
+#   (config.py는 ast로 읽고 실행하지 않는다. 기본값은 상수와 사칙연산만 읽고, 그 밖의 식이면 빌드가 멈춘다)
 #
 # 숫자 값은 적지 않는다. "면적 > 40%" 같은 기준 문장은 조회할 때 파라미터 이름·op와 그 버전의 값을 합쳐 만든다.
 # 주석의 「…」는 hazard_research.json의 bounds·limit 문장이나 카드의 value·limit 문장으로, 판단 근거다.
@@ -60,7 +62,7 @@ engines:
     repository: lumi-vision/lumi-lab-rockrovks
     commit: 8f70d413b7cece00bf310158c836dff6dc46359f
     path: Partial/B2/vdcoreps
-    same_config: vendor/lumi/vdcorefs/config.py              # 루트 A1 사본(같은 커밋). K-3에서 PSEConfig가 같은지 확인
+    same_config: vendor/lumi/vdcorefs/config.py              # 루트 A1 사본(같은 커밋). 유형·PSEConfig·ViewingConfig 값이 같은지 빌드가 확인
   lumi-1.1:
     model_id: lumi-partial-1-1
     label: 루미 1.1
@@ -69,7 +71,7 @@ engines:
     commit: 260f170d66b916633f1df1e352bdd1b66d8964f6
     # ↑ R1: 지금 사본의 커밋. LUMI11-1 카드의 d7b1e87과 config.py·spatial_stft.py가 같다(web_player/SOURCE.md)
     path: 웹플레이어/colab/lumi11/vdcoreps
-    changed_from: lumi-1.0                                   # CHANGED_FROM {diff}는 K-3에서 두 PSEConfig를 비교해 만든다
+    changed_from: lumi-1.0                                   # CHANGED_FROM {diff}: 두 버전의 PSEConfig·유형·시청 조건을 비교해 만든다
 
 hazard_types:
   # 엔진 버전별 유형 목록은 engines.*.config의 LABEL_* 문자열 상수에서 읽는다(코드에 목록을 두지 않는다).
@@ -83,14 +85,17 @@ display:
   # 현재: 정적·동적 공간 패턴 → 공간 패턴, 교집합 → 휘도 플래시 + 빠른 장면 전환. 연장 유형은 미정이라 넣지 않는다.
   source: config/hazard_display.json
 
-assumptions:   # (:Parameter)-[:ASSUMES]->(:Assumption). 값은 엔진 config.py의 ViewingConfig에서 읽는다
+assumptions:   # (:Parameter)-[:ASSUMES]->(:Assumption). 엔진 버전별 노드이고 값은 그 버전 ViewingConfig 기본값이다
   display_peak_luminance:
     text: 화면 최대 휘도 가정. 입력 픽셀값을 cd/m²로 바꿀 때 쓰므로 cd/m² 기준값의 실제 의미가 이 가정에 달려 있다.
     viewing_fields: [l_max_cd_m2]
     # ITU-1 limit 「입력 픽셀값과 실제 표시 휘도는 다르다」
   viewing_geometry:
-    text: 화면 크기와 시청 거리 가정. 시야각당 주기(cpd)를 계산할 때 쓴다.
+    text: 화면 크기와 시청 거리 가정. 시야각당 주기(cpd)를 계산할 때 쓴다. 시청 거리 기본값이 없는 프로필(tv)은 화면 높이의 3배로 본다.
     viewing_fields: [profile, diagonal_inch, viewing_distance_cm]
+    profile_defaults:   # 값이 없으면(None) _PROFILE_DEFAULTS[profile]의 같은 순서 값을 쓴다(config.py ViewingConfig.resolve_geometry)
+      by: profile
+      fields: [diagonal_inch, viewing_distance_cm]
 
 metrics:   # (:Parameter)-[:CHECKED_BY]->(:Metric). 엔진 frame_metrics_df의 열 이름(명세 02 §4)
   lum_step_area: 프레임별 휘도 전이 면적 비율(휘도 플래시·장면 전환 상태 중 큰 값, temporal.py TemporalTransitionEngine.update)
@@ -103,7 +108,7 @@ metrics:   # (:Parameter)-[:CHECKED_BY]->(:Metric). 엔진 frame_metrics_df의 �
   pattern_cpd: 무늬 공간 주파수(cpd)
   pattern_drift_hz: 무늬 위상 이동 속도(루미 1.1만 기록)
 
-parameters:   # 비교 방향(op)·단위·측정값·가정. 값은 K-3에서 버전별 PSEConfig에서 읽는다. 주석은 op를 확인한 코드
+parameters:   # 비교 방향(op)·단위·측정값·가정. 값은 버전별 PSEConfig 기본값에서 읽는다. 주석은 op를 확인한 코드
   delta_lum_min_cd_m2:
     op: ">="          # metrics.py PixelDiagnosticTracker.update `dl.abs() >= …`, spatial.py _best_open_run_from_extrema `dl >= …`
     unit: cd/m²
@@ -226,7 +231,7 @@ not_criteria:   # 기준이 아닌 PSEConfig 필드. 그래프에는 Parameter�
   d65_u_prime: D65 백색점 색도 상수
   d65_v_prime: D65 백색점 색도 상수
 
-formulas:   # (:Criterion)-[:EXPRESSED_BY]->(:Formula). code는 엔진 폴더 기준(K-3에서 기호가 있는지 확인)
+formulas:   # (:Criterion)-[:EXPRESSED_BY]->(:Formula). code는 엔진 폴더 기준(빌드가 기호가 있는지 확인)
   michelson_contrast:
     latex: 'C = \frac{L_{high} - L_{low}}{L_{high} + L_{low}}'
     text: 밝은 상태와 어두운 상태의 휘도 차를 둘의 합으로 나눈 대비
