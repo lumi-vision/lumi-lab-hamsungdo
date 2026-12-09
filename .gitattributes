@@ -1,0 +1,2 @@
+# 훅 스크립트는 체크아웃 방식(core.autocrlf)과 상관없이 LF로 둔다(sh가 CRLF를 읽지 못함).
+.githooks/* text eol=lf

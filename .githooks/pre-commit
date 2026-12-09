@@ -1,0 +1,16 @@
+#!/bin/sh
+# 양식 파일(.env.example, web_player/.env.example)의 비밀 항목에 값이 들어갔으면 커밋을 막는다.
+# 켜기(체크아웃마다 한 번): git config core.hooksPath .githooks
+# 규칙과 설명: scripts/check_env_templates.py
+here=$(cd "$(dirname "$0")" && pwd) || exit 1
+check="$here/../scripts/check_env_templates.py"
+if [ -n "$LUMI_HOOK_PYTHON" ]; then
+  exec "$LUMI_HOOK_PYTHON" "$check" --staged
+fi
+for py in python python3 py; do
+  if command -v "$py" >/dev/null 2>&1 && "$py" -c "import sys" >/dev/null 2>&1; then
+    exec "$py" "$check" --staged
+  fi
+done
+echo "pre-commit: Python을 찾지 못해 양식 파일 검사를 할 수 없어 커밋을 막습니다(LUMI_HOOK_PYTHON으로 지정 가능)." >&2
+exit 1
