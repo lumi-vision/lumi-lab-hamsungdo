@@ -154,7 +154,13 @@
     동기화와 neo4j 백엔드(`LUMI_KG_BACKEND=neo4j`)는 루트 `.env`의 `NEO4J_URI`, `NEO4J_USERNAME`(또는 `NEO4J_USER`),
     `NEO4J_PASSWORD`, `NEO4J_DATABASE`만 읽는다. 첫 동기화 때 옛 미리보기 노드(`preview: true`)를 지운다.
   - 리허설 때는 키가 `web_player/.env`에 들어 있어서, 스크립트 함수를 직접 불러 올렸다.
-  - `.env.example`에는 아직 Neo4j 항목 이름이 없다(값 없이 이름만 더할지 사용자 확인).
+  - `.env.example`에 Neo4j 항목 이름과 `LUMI_KG_BACKEND=json`을 더했다(값 없이, pre-commit 훅이 값을 막는다).
+  - 동기화는 LUMI 표시(`kg: 'lumi'`)가 있는 노드·관계만 비교·삭제한다. 표시가 없는 것은 남기고 수만 알린다.
+  - 첫 실제 동기화(2026-12-10, 사용자 승인 후 1회): 공식 드라이버 `neo4j==6.4.1`. 사전 점검(EXPLAIN) 45문장 통과,
+    미리보기 노드 72개 삭제, 노드 294개·관계 512개 MERGE, 표시 없는 노드·관계 0개, 스냅샷과 같음.
+    실제 AuraDB 읽기 확인 K05·K02 통과(`LUMI_NEO4J_LIVE_TESTS=1`). 서비스 기본 백엔드는 json 그대로다.
+  - 첫 동기화 때 드라이버가 서버 알림(없는 라벨·속성 경고)을 로그로 냈고 그 문구에 데이터베이스 이름이 들어 있었다.
+    이제 드라이버를 만들 때 서버 알림을 끈다.
 
 ### 11. 설치 자동화
 

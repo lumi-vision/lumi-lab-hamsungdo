@@ -88,13 +88,18 @@ def neo4j_settings(env_file: Path | str | None = None) -> Neo4jSettings:
 
 
 def open_driver(settings: Neo4jSettings):
-    """공식 neo4j 드라이버(만들 때는 접속하지 않는다)."""
+    """공식 neo4j 드라이버(만들 때는 접속하지 않는다).
+
+    서버 알림(없는 라벨·속성 경고 등)은 받지 않는다. 드라이버가 알림을 로그로 내보내는데, 그 문구에 데이터베이스
+    이름(AuraDB Free에서는 사용자 이름과 같다)이 들어간다(2026-12-10 첫 동기화에서 확인).
+    """
     try:
-        from neo4j import GraphDatabase
+        from neo4j import GraphDatabase, NotificationMinimumSeverity
     except ImportError as exc:
         raise KGBackendError("neo4j 드라이버가 설치되어 있지 않습니다. 루트 가상환경에 requirements.txt를 "
                              "설치하세요.") from exc
-    return GraphDatabase.driver(settings.uri, auth=(settings.user, settings.password))
+    return GraphDatabase.driver(settings.uri, auth=(settings.user, settings.password),
+                                notifications_min_severity=NotificationMinimumSeverity.OFF)
 
 
 def run_read(driver, database: str, statement: str, parameters: dict | None = None) -> list[dict]:

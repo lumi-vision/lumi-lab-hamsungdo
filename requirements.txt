@@ -13,3 +13,5 @@ pytest-asyncio==1.5.0
 onnxruntime>=1.20,<2
 tokenizers>=0.20,<1
 PyMuPDF>=1.25,<3
+# 지식그래프 Neo4j(AuraDB) 동기화와 neo4j 백엔드(LUMI_KG_BACKEND=neo4j일 때만 씀). 공식 드라이버.
+neo4j==6.4.1

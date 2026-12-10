@@ -630,6 +630,19 @@ def test_service_backend_neo4j_uses_the_env_and_driver(tmp_path, monkeypatch, sn
     load_knowledge_graph.cache_clear()
 
 
+def test_driver_is_opened_with_server_notifications_off(monkeypatch):
+    # 서버 알림 문구에는 데이터베이스 이름(AuraDB Free에서는 사용자 이름)이 들어가므로 받지 않는다
+    opened = []
+    fake = type(sys)("neo4j")
+    fake.NotificationMinimumSeverity = type("Severity", (), {"OFF": "OFF"})
+    fake.GraphDatabase = type("GraphDatabase", (), {"driver": staticmethod(
+        lambda uri, **kwargs: opened.append((uri, kwargs)) or "driver")})
+    monkeypatch.setitem(sys.modules, "neo4j", fake)
+    settings = Neo4jSettings("neo4j+s://a", "kg", "neo4j", PASSWORD)
+    assert neo4j_backend.open_driver(settings) == "driver"
+    assert opened == [("neo4j+s://a", {"auth": ("kg", PASSWORD), "notifications_min_severity": "OFF"})]
+
+
 # --- kg_sync.py 실행 ------------------------------------------------------------------------------------------------
 
 def test_kg_sync_command_never_prints_the_password(tmp_path, capsys, caplog, snapshot):
