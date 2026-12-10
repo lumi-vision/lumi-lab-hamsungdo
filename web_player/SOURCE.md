@@ -39,12 +39,13 @@
 | M7 개인정보 안내 | `#ai-notice`. 분석 메뉴의 `#analyze-hint` 아래에 있다. |
 | M8 챗봇 | `/api/hazard-chat`이 루트 `ask_hazard_question`을 부른다. `chat-reply.js`의 내용을 새 대화 구조에 그린다. 제목·알림은 먼저 보이고, 답변 문단(`.chat-answer`)만 타이핑으로 나온다. 질문에는 `analysis_job_id`가 함께 간다. |
 | 표시 유형 | `web/hazard-display.js`와 `/api/config`의 `hazard_display`. 1.2 표도 들어 있다. |
+| 조사 (K-4 보완) | `server/korean.py` `josa`는 루트 `shared/korean.py`와 같은 파일이다(웹플레이어는 따로 설치되는 패키지라 복사본, 두 파일이 같은지 루트 테스트가 확인). `hazard_chat`의 안내 문구가 "루미 1.0은(는)" 대신 받침에 맞는 조사 하나를 쓴다. |
 
 **루미 1.2 (`lumi-grid-1-2`)**
 - 실행과 결과 표시(위험 구간, 위험도 그래프)는 새 원본 그대로다.
 - 설명 파이프라인에는 연결하지 않았다. `contracts.PIPELINE_MODELS`에는 1.0·1.1만 있다.
 - 그래서 건너뛴 뒤 자막은 위험 유형만 보여 준다. 보정 기록(`correction`)과 측정 파일도 없다.
-- 챗봇은 영상·구간 질문에 "루미 1.2은(는) 장면 설명을 아직 지원하지 않아 위험 유형 설명으로 답했어요."라고 안내한다(`hazard_chat.missing_explanation`).
+- 챗봇은 영상·구간 질문에 "루미 1.2는 장면 설명을 아직 지원하지 않아 위험 유형 설명으로 답했어요."라고 안내한다(`hazard_chat.missing_explanation`).
 - 1.2 실행에는 CUDA(`cupy`)와 `.venv/lumi12-deps`가 필요하다.
 
 **가져오지 않은 것 (목록만 기록)**

@@ -50,7 +50,7 @@ def test_spatial_pattern_question_names_both_pattern_types():
     # LUMI 1.0 never checks the moving kind: the notice says which part of 공간 패턴 it is.
     notice = hazard_chat.unchecked_notice("공간 패턴도 있어?", LUMI10)
     shown = hazard_chat.chat_response({"text": "답"}, hazard_chat.ChatPlan("type", {}, notice, model_id=LUMI10))
-    assert shown["notices"] == ["루미 1.0은(는) 공간 패턴(움직이는 무늬)을(를) 검사하지 않아요. 이 결과에 없다고 해서 "
+    assert shown["notices"] == ["루미 1.0은 공간 패턴(움직이는 무늬)을 검사하지 않아요. 이 결과에 없다고 해서 "
                                 "그 위험이 없다는 뜻은 아니에요."]
 
 

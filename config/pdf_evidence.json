@@ -184,17 +184,37 @@
       "title": "Fisher et al. · Visually-provoked seizures",
       "filename": "Fisher-consensus.pdf",
       "url": "https://doi.org/10.1111/epi.18702",
-      "sha256": "e7db7a1a70cef963738388dac4a8d25ef9d906bd7073debf28b53e2bab38a53b",
+      "sha256": "54c10a037696ce4cf43fa4722cb080c529cc44b8d17c820220dd715476b2080f",
       "passages": [
         [
           11,
-          "575",
+          "11",
           "§5.7 · Overview for designers",
           [
             "F25-1"
           ],
           "A subset of light",
           "In the UK"
+        ],
+        [
+          9,
+          "9",
+          "§5.3 · Flicker",
+          [
+            "F25-1"
+          ],
+          "Patients can be sensitive to flashes",
+          "The larger the area of the retina"
+        ],
+        [
+          10,
+          "10",
+          "§5.4 · Patterns",
+          [
+            "F25-1"
+          ],
+          "The patterns that are most likely",
+          "The risk increases with pattern size"
         ]
       ]
     },

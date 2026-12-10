@@ -105,7 +105,10 @@
   (`server/knowledge_graph/graph.py` `EXCLUDED_CLAIMS`, `ResearchGraph.answer_sources`).
 - 조사: "루미 1.0은(는)"처럼 괄호로 쓰지 않고 받침에 맞춰 하나로 쓴다(`shared/korean.py` `josa`).
 - 내부 이름: 답에 내부 변수(I_LF 등)·집합 연산 기호·규칙 ID가 있으면 쓰지 않는다. 규칙 ID는 참고 자료 목록에만 보인다.
-- 남은 것: 웹플레이어 쪽 고정 문구의 괄호 조사(`web_player/server/hazard_chat.py`)는 웹플레이어 수정 승인 뒤에 고친다.
+- 웹플레이어 안내 문구의 괄호 조사도 같은 방식으로 고쳤다(`web_player/server/korean.py`는 루트 `shared/korean.py`와
+  같은 파일, 루트 테스트가 두 파일이 같은지 확인).
+- 지운 작업 폴더(project_LUMI_UI)를 가리키던 분석 결과(웹 결과 3개와 루트 파이프라인 기록 4개)는 지웠다(2026-12-10).
+  원본 영상이 원래 위치에 없는 결과에 질문하면 "영상 없음, 다시 분석 필요"로 알린다.
 
 ## 챗봇 답변 형식
 

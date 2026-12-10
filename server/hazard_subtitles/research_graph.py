@@ -43,7 +43,8 @@ class ResearchGraph:
             doc = self.documents[evidence["document_id"]]
             passages = [doc["passages"][i - 1] for i in evidence["passage_index"]]
             pages = sorted({p[0] for p in passages})
-            printed = [p[1] for p in passages if p[1] != "표기 없음"]
+            # 인쇄 쪽도 PDF 쪽 순서로 쓴다(구절 등록 순서가 쪽 순서와 다를 수 있음: F25는 §5.7, §5.3, §5.4).
+            printed = [p[1] for p in sorted(passages, key=lambda p: p[0]) if p[1] != "표기 없음"]
             where = f"PDF {'·'.join(map(str, pages))}쪽"
             if printed:
                 where += f" (인쇄 {', '.join(dict.fromkeys(printed))})"

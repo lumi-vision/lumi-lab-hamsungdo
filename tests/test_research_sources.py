@@ -130,3 +130,52 @@ def test_local_pdfs_match_registered_versions_and_passage_bounds():
         checked.append(doc["id"])
     if not checked:
         pytest.skip("로컬 PDF가 없습니다(LUMI_TEST_PDF_DIR 또는 PDF 색인 폴더의 papers).")
+
+
+# --- F25: 노션 F25 페이지 첨부본으로 다시 등록(2026-12-10) -----------------------------------------------------------
+# 첨부본은 쪽 머리글 번호가 1–17이다(카드 원문 위치 "pp. 9–11"이 이 번호). 예전 판본의 인쇄 쪽 575는 쓰지 않는다.
+F25_SHA256 = "54c10a037696ce4cf43fa4722cb080c529cc44b8d17c820220dd715476b2080f"
+F25_LOCATION = "첨부 PDF §§5.3–5.4 및 Table 4, pp. 9–11"
+
+
+def f25_registry():
+    document = next(d for d in load("pdf_evidence.json")["documents"] if d["id"] == "F25")
+    card = next(c for c in load("hazard_research.json")["sources"] if c["id"] == "F25-1")
+    return document, card
+
+
+def test_f25_passages_are_registered_in_order_and_card_location_is_unchanged():
+    document, card = f25_registry()
+    assert document["sha256"] == F25_SHA256
+    assert [tuple(p[:4]) for p in document["passages"]] == [
+        (11, "11", "§5.7 · Overview for designers", ["F25-1"]),
+        (9, "9", "§5.3 · Flicker", ["F25-1"]),
+        (10, "10", "§5.4 · Patterns", ["F25-1"])]
+    assert all(len(p[4]) <= 60 and len(p[5]) <= 60 for p in document["passages"])
+    # 카드의 원문 위치 문구(Table 4 포함)는 그대로 두고, 구절 연결만 세 구절로 넓힌다.
+    assert card["location"] == F25_LOCATION
+    assert card["evidence"]["passage_index"] == [1, 2, 3]
+
+
+def test_f25_value_passages_hold_the_card_values_in_one_or_two_sentences():
+    pymupdf = pytest.importorskip("pymupdf")
+    folder = Path(os.getenv("LUMI_TEST_PDF_DIR") or PROJECT_ROOT / "data/hazard_subtitles/pdf_rag/papers")
+    path = folder / "Fisher-consensus.pdf"
+    if not path.is_file():
+        pytest.skip("로컬 F25 PDF가 없습니다.")
+    document, card = f25_registry()
+    assert digest(path) == F25_SHA256
+    flicker, cycles = re.findall(r"\d+–\d+", card["value"])      # "고위험 점멸 10–20 Hz 및 패턴 약 1–8 cpd"
+    bodies = {p["id"]: p["body"] for p in read_passages(path, document)}
+    assert list(bodies) == ["PDF-F25-1-1", "PDF-F25-2-1", "PDF-F25-3-1"]
+    assert f"{flicker} Hz" in bodies["PDF-F25-2-1"]                 # §5.3 Flicker
+    assert f"{cycles} cycles per degree" in bodies["PDF-F25-3-1"]   # §5.4 Patterns (cpd = cycles per degree)
+    for passage_id in ("PDF-F25-2-1", "PDF-F25-3-1"):
+        body = bodies[passage_id]
+        assert 1 <= len(re.split(r"(?<=[.!?]) (?=[A-Z])", body)) <= 2 and len(body) <= 300, passage_id
+    # 인쇄 쪽 표시는 그 쪽 머리글의 번호와 같다.
+    with pymupdf.open(path) as pdf:
+        for page, printed, *_ in document["passages"]:
+            blocks = pdf[page - 1].get_text("blocks")
+            top = " ".join(" ".join(b[4] for b in blocks if b[6] == 0).split())[:40]
+            assert re.match(rf"(?:\| )?{printed}(?: \|)? FISHER et al\.", top), (page, top)

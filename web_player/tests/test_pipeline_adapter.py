@@ -576,7 +576,7 @@ def test_real_mcp_server_explains_the_lumi_segments(environment, tmp_path):
     assert "루미 1.1 규칙 엔진(LUMI)(lumi-1.1@" in inside["text"] and "루미 1.0" not in inside["text"]
     assert inside["sources"] and all(source["title"] for source in inside["sources"])
     assert whole["scope"] == "video" and "위험 구간 1개" in whole["text"] and "안전이 보장되지는 않" in whole["text"]
-    assert outside["scope"] == "type" and outside["notices"][0].startswith("1.5초 위치에는 루미 1.1이(가) 검출한 위험 구간이 없어요.")
+    assert outside["scope"] == "type" and outside["notices"][0].startswith("1.5초 위치에는 루미 1.1이 검출한 위험 구간이 없어요.")
     assert typed["topic"] == "적색 플래시" and typed["sources"]
     # The MCP server is off now: skipping still works and the copy saved in this job's result is shown.
     with TestClient(create_app(web)) as client:

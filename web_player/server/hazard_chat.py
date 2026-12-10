@@ -30,6 +30,7 @@ from pydantic import BaseModel, Field, StringConstraints, ValidationError
 
 from server.contracts import B2_ENGINE_NAMES, B2_HAZARD_TYPES, B2_MODELS, HAZARD_TYPES, PIPELINE_MODELS, DangerSegment
 from server.hazard_display import display_types, grouped_types, user_text
+from server.korean import josa
 from server.pipeline_adapter import NoResponse, PipelineError, unreachable
 
 QUESTION_MAX = 600       # the root keeps the same limit
@@ -125,9 +126,9 @@ def no_result_plan(body, available, experimental=False):
     elif available:
         shown = ", ".join(f"{engine} {result_info(job)['label']}(위험 구간 {len(saved_segments(job))}개)"
                           for job in available[:3])
-        notices = [f"이 영상에는 {shown}이(가) 있어요. 처리 내역에서 그 결과의 '보기'를 누르면 그 결과로 답해요."]
+        notices = [f"이 영상에는 {josa(shown, '이/가')} 있어요. 처리 내역에서 그 결과의 '보기'를 누르면 그 결과로 답해요."]
     else:
-        notices = [f"이 영상은 아직 {engine or '이 모델'}(으)로 분석을 마치지 않았어요."]
+        notices = [f"이 영상은 아직 {josa(engine or '이 모델', '으로/로')} 분석을 마치지 않았어요."]
     return ChatPlan("no_result", {}, notices, model_id=model_id, answer=NO_RESULT)
 
 
@@ -159,7 +160,7 @@ def pipeline_job(job):
 
 def missing_explanation(job):
     if job.get("model_id") not in PIPELINE_MODELS:  # LUMI 1.2: its result is shown, its scenes are not explained
-        return f"{engine_label(job.get('model_id'))}은(는) 장면 설명을 아직 지원하지 않아"
+        return f"{josa(engine_label(job.get('model_id')) or '이 모델', '은/는')} 장면 설명을 아직 지원하지 않아"
     status = job.get("pipeline_status")
     if status in ("waiting", "queued", "running"):
         return "장면 설명을 아직 준비하고 있어"
@@ -175,7 +176,8 @@ def unchecked_notice(question, model_id):
     checked = B2_HAZARD_TYPES.get(model_id)
     if checked is None:
         return []
-    return [f"{engine_label(model_id)}은(는) {name}을(를) 검사하지 않아요. 이 결과에 없다고 해서 그 위험이 없다는 "
+    return [f"{josa(engine_label(model_id), '은/는')} {josa(name, '을/를')} 검사하지 않아요. 이 결과에 없다고 해서 "
+            "그 위험이 없다는 "
             "뜻은 아니에요." for name in named_types(question) if name not in checked]
 
 
@@ -247,7 +249,7 @@ def plan_question(body, job, available=(), experimental=False):
                               "이 위치의 구간 기록이 없어 위험 유형 설명으로 답했어요.")
             plan.arguments = {**base, "hazard_types": lumi_types(risks)}
             return plan
-        notices.insert(0, f"{seconds(at)} 위치에는 {engine}이(가) 검출한 위험 구간이 없어요. {NOT_SAFE}")
+        notices.insert(0, f"{seconds(at)} 위치에는 {josa(engine or '이 모델', '이/가')} 검출한 위험 구간이 없어요. {NOT_SAFE}")
         return plan
     explained = [segment for segment in hits if segment.segment_id] if pipeline_job_id else []
     if explained:
@@ -260,7 +262,7 @@ def plan_question(body, job, available=(), experimental=False):
         plan.arguments = {**base, "pipeline_job_id": pipeline_job_id, "segment_id": chosen.segment_id}
         return plan
     risks = list(dict.fromkeys(segment.risk for segment in hits))
-    notices.insert(0, f"{seconds(at)} 위치는 {engine}이(가) 검출한 {', '.join(risks)} 구간이에요. "
+    notices.insert(0, f"{seconds(at)} 위치는 {josa(engine or '이 모델', '이/가')} 검출한 {', '.join(risks)} 구간이에요. "
                       f"{missing_explanation(job)} 위험 유형 설명으로 답했어요.")
     plan.arguments = {**base, "hazard_types": lumi_types(risks)}
     return plan

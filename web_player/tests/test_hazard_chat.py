@@ -20,6 +20,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 from server import hazard_chat, integrations, pipeline_adapter
+from server.contracts import B2_HAZARD_TYPES, B2_ID, HAZARD_TYPES, LUMI11_ID, LUMI12_ID
+from server.hazard_display import explain_name
+from server.korean import final_sound, josa
 from server.main import create_app
 from tests.test_pipeline_adapter import (
     LUMI10, LUMI11, PIPELINE_JOB, PIPELINE_JOBS, REASON, SCENE, SEGMENTS, FakeMcp, analyse, connect, environment,
@@ -156,7 +159,7 @@ def test_a01_position_becomes_this_jobs_segment_and_video_questions_count_its_se
     # Outside every segment: a type question without ids, and the player says that this is not "safe".
     assert fourth == {"question": "여기는 왜 위험해?"}
     assert outside["scope"] == "type" and outside["segment"] is None and outside["error"] is None
-    assert outside["notices"] == [f"1.5초 위치에는 루미 1.1이(가) 검출한 위험 구간이 없어요. {NOT_SAFE}"]
+    assert outside["notices"] == [f"1.5초 위치에는 루미 1.1이 검출한 위험 구간이 없어요. {NOT_SAFE}"]
     # A question without a position is a type question.
     assert fifth == {"question": "적색 플래시 기준이 뭐야?"} and general["scope"] == "type" and general["notices"] == []
 
@@ -209,7 +212,7 @@ def test_lumi_10_and_11_answers_never_mix(environment, tmp_path):
     assert "루미 1.0" not in json.dumps(answer11, ensure_ascii=False)
     # V02: LUMI 1.0 never checks 동적 공간 패턴, so "not in this result" is not "not there". The notice uses the
     # shown name (root config/hazard_display.json).
-    assert unchecked["notices"] == ["루미 1.0은(는) 공간 패턴(움직이는 무늬)을(를) 검사하지 않아요. 이 결과에 없다고 해서 그 위험이 "
+    assert unchecked["notices"] == ["루미 1.0은 공간 패턴(움직이는 무늬)을 검사하지 않아요. 이 결과에 없다고 해서 그 위험이 "
                                     "없다는 뜻은 아니에요."]
     for dropped in (wrong_engine, wrong_job, wrong_video):
         assert dropped["mode"] == "error" and dropped["error"]["code"] == "mismatch"
@@ -265,7 +268,7 @@ def test_undescribed_positions_ask_about_the_segment_types(environment, tmp_path
     asked = fake.questions()
     assert asked[0] == {"question": "이 장면은 왜 위험해?", "hazard_types": ["휘도 플래시", "적색 플래시"]}
     assert failed["scope"] == "type" and failed["notices"] == [
-        "2.6초 위치는 루미 1.1이(가) 검출한 휘도 플래시, 적색 플래시 구간이에요. 장면 설명을 준비하지 못해 위험 유형 설명으로 답했어요."]
+        "2.6초 위치는 루미 1.1이 검출한 휘도 플래시, 적색 플래시 구간이에요. 장면 설명을 준비하지 못해 위험 유형 설명으로 답했어요."]
     assert asked[1] == {"question": "이 영상 위험 구간 몇 개야?", "hazard_types": ["휘도 플래시", "적색 플래시"]}
     assert failed_video["notices"] == ["루미 1.1 검사 결과 위험 구간은 2개(휘도 플래시 1개, 적색 플래시 1개)예요. "
                                        "장면 설명을 준비하지 못해 위험 유형 설명으로 답했어요."]
@@ -282,7 +285,7 @@ def test_undescribed_positions_ask_about_the_segment_types(environment, tmp_path
     assert asked[6] == {"question": "왜 위험해?", "hazard_types": ["적색 플래시"]}
     assert residual["notices"] == ["5.5초 위치는 보정본에 적색 플래시 위험이 남은 구간이에요. 원본 검사에는 이 위치의 "
                                    "구간 기록이 없어 위험 유형 설명으로 답했어요."]
-    assert residual_original["notices"] == [f"5.5초 위치에는 루미 1.1이(가) 검출한 위험 구간이 없어요. {NOT_SAFE}"]
+    assert residual_original["notices"] == [f"5.5초 위치에는 루미 1.1이 검출한 위험 구간이 없어요. {NOT_SAFE}"]
     assert asked[8] == {"question": "이 영상 봐도 돼?", "pipeline_job_id": PIPELINE_JOB}
     assert empty_video["scope"] == "video" and empty_video["result"]["label"] == "원본 검사 결과"
     # Experimental models are not LUMI verdicts (V05): a question about their result is not sent to the root.
@@ -320,7 +323,7 @@ def test_rehearsal_range_mismatch_never_turns_a_video_question_into_a_type_answe
     for answer in (unselected, scene_unselected):
         assert answer["scope"] == "no_result" and answer["mode"] == "clarify" and answer["error"] is None
         assert answer["text"] == hazard_chat.NO_RESULT and answer["engine"] == "루미 1.0" and answer["result"] is None
-        assert answer["notices"] == ["이 영상에는 루미 1.0 보정 검증 결과(위험 구간 8개)이(가) 있어요. "
+        assert answer["notices"] == ["이 영상에는 루미 1.0 보정 검증 결과(위험 구간 8개)가 있어요. "
                                      "처리 내역에서 그 결과의 '보기'를 누르면 그 결과로 답해요."]
         assert answer["sources"] == [] and "검출되지 않" not in answer["text"]
     assert fake.questions() == [{"question": question, "pipeline_job_id": PIPELINE_JOB}]
@@ -346,7 +349,7 @@ def test_video_questions_without_a_result_are_answered_without_the_root(environm
 
     for answer in (*unanalysed, at_position, stale):
         assert answer["scope"] == "no_result" and answer["text"] == hazard_chat.NO_RESULT
-        assert answer["notices"] == ["이 영상은 아직 루미 1.1(으)로 분석을 마치지 않았어요."]
+        assert answer["notices"] == ["이 영상은 아직 루미 1.1로 분석을 마치지 않았어요."]
     assert no_video["scope"] == "no_result" and no_video["engine"] is None
     assert no_video["notices"] == ["열린 영상이 없어요. 영상을 열고 분석 결과를 연 뒤 물어봐 주세요."]
     assert typed["scope"] == typed_alone["scope"] == "type"
@@ -486,3 +489,27 @@ def test_the_web_never_calls_openai_or_the_old_mcp():
         for word in ("api.openai.com", "OPENAI_API_KEY", "import openai", "hazard_mcp", "hazard_rag",
                      "LUMI_PDF_RAG_DIR"):
             assert word not in text, (path.name, word)
+
+
+# --- 조사(K-4 보완): "루미 1.0은(는)" 대신 받침에 맞는 조사 하나 -------------------------------------------------
+
+@pytest.mark.parametrize("model_id, topic, subject, by", [
+    (B2_ID, "루미 1.0은", "루미 1.0이", "루미 1.0으로"),
+    (LUMI11_ID, "루미 1.1은", "루미 1.1이", "루미 1.1로"),
+    (LUMI12_ID, "루미 1.2는", "루미 1.2가", "루미 1.2로"),
+])
+def test_engine_names_take_one_particle(model_id, topic, subject, by):
+    name = hazard_chat.engine_label(model_id)
+    assert (josa(name, "은/는"), josa(name, "이/가"), josa(name, "으로/로")) == (topic, subject, by)
+
+
+def test_lumi12_scene_notice_uses_one_particle():
+    assert hazard_chat.missing_explanation({"model_id": LUMI12_ID}) == "루미 1.2는 장면 설명을 아직 지원하지 않아"
+
+
+def test_display_names_keep_the_final_sound_of_engine_names():
+    """안내 문구는 엔진 유형 이름에 조사를 붙인 뒤 표시 이름으로 바꾼다. 바꾼 뒤에도 같은 조사가 맞아야 한다."""
+    for model_id in (B2_ID, LUMI11_ID, LUMI12_ID):
+        for name in B2_HAZARD_TYPES.get(model_id) or HAZARD_TYPES:
+            shown = explain_name(name, model_id)
+            assert final_sound(name) == final_sound(shown), (model_id, name, shown)

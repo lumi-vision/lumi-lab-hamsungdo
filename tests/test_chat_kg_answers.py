@@ -16,6 +16,8 @@ import logging
 from types import SimpleNamespace
 
 import httpx2 as httpx
+from pathlib import Path
+
 import pytest
 
 from server.hazard_subtitles import chat as chat_module
@@ -300,6 +302,12 @@ async def test_graph_failure_keeps_internal_symbols_out(monkeypatch):
 ])
 def test_particles_follow_the_final_sound(word, pair, expected):
     assert josa(word, pair) == expected
+
+
+def test_web_player_uses_the_same_particle_file():
+    """웹플레이어는 따로 설치되는 패키지라 같은 파일을 복사해 둔다. 두 파일이 글자까지 같아야 한다."""
+    root = Path(__file__).resolve().parents[1]
+    assert (root / "web_player/server/korean.py").read_bytes() == (root / "shared/korean.py").read_bytes()
 
 
 # --- 3. OpenAI 응답이 잘림 → 원인·로그 ----------------------------------------------------------------------------
