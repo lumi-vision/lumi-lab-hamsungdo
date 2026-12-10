@@ -21,6 +21,8 @@ from .graph import KnowledgeGraph
 ROLE_WORDS = {"support": "근거", "reference": "참고", "contrast": "대조(표준과 다른 점)"}
 RULE_REFERENCE_WORD = "규칙 배경 참고(기준값의 근거 아님)"
 ROLE_SEQUENCE = (*ROLE_WORDS.values(), RULE_REFERENCE_WORD)   # 역할을 나열하는 순서
+# 위험 이유(백로그 18)에 이은 근거 카드의 역할. 기준값 문장이 아니라 "왜 위험한가" 문장의 근거라 따로 둔다.
+RISK_ROLE_WORDS = {"support": "근거", "reference": "참고", "contrast": "대조", "caveat": "해석 주의"}
 ROLE_NOTE = ("출처 역할 · 근거는 기준값을 뒷받침하는 자료, 참고는 값을 정할 때 참고한 자료, "
              "대조(표준과 다른 점)는 LUMI 기준이 표준과 어떻게 다른지 보여 주는 자료예요. "
              "근거가 아닌 자료를 기준값의 근거로 읽지 마세요.")

@@ -1,7 +1,8 @@
 """지식그래프 스냅샷 만들기(명세 13 §2·§3, K-2·K-3).
 
 원본(git으로 관리)
-  config/kg_mapping.yaml        사람이 정한 연결: 기준·파라미터와 provenance, 근거 역할, 비교 방향, 수식, 가정
+  config/kg_mapping.yaml        사람이 정한 연결: 기준·파라미터와 provenance, 근거 역할, 비교 방향, 수식, 가정,
+                                유형별 위험 이유(사용자가 원문으로 확인한 것만)
   config/hazard_knowledge.json  위험 유형·정의·코드 출처
   config/hazard_research.json   규칙·근거 카드
   config/pdf_evidence.json      PDF 문서·구절(위치만)
@@ -46,6 +47,9 @@ RULE_KEYS = {"criteria", "reference", "added_sources", "unlinked", "summary", "c
 PLAIN_KEYS = ("summary", "caveat")   # 규칙마다 꼭 있어야 하는 쉬운 말 설명(사용자에게 보인다)
 PARAMETER_KEYS = {"label", "op", "unit", "metrics", "assumes", "sources"}
 ASSUMPTION_KEYS = {"text", "viewing_fields", "profile_defaults"}
+# 위험 이유와 근거 카드의 역할. caveat(해석 주의)는 이유를 읽을 때 붙이는 단서 카드다(예: F05-1).
+RISK_REASON_ROLES = ("support", "reference", "contrast", "caveat")
+RISK_REASON_KEYS = {"id", "text", *RISK_REASON_ROLES}
 NO_REASON = "이유를 적지 않음"
 PROFILE_DEFAULTS = "_PROFILE_DEFAULTS"   # ViewingConfig.resolve_geometry가 쓰는 프로필별 기본 화면 크기·시청 거리
 _OPS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv}
@@ -582,7 +586,44 @@ def build_snapshot(root=PROJECT_ROOT, mapping=None, sources=None):
                 entry["reason"] = reasons.get(card_id, NO_REASON)
             unlinked_report.append(entry)
 
-    # 9. 표시 유형(엔진 버전별로 합친 표, 그 버전이 검사하는 유형만)
+    # 9. 위험 이유: (:HazardType)-[:HAS_RISK_REASON {order}]->(:RiskReason)-[:SUPPORTED_BY {role}]->(:Claim).
+    # 사용자가 PDF 원문으로 확인한 이유만 매핑에 넣는다(초안은 docs/risk_reason_drafts.md). 챗봇은 "왜 위험해?"를
+    # 이 노드로만 답한다. 규칙 ID로 묶지만 노드는 위험 유형에 잇는다(이유는 검출 규칙이 아니라 유형에 대한 것이다).
+    reason_ids = set()
+    for rule_id, items in (mapping.get("risk_reasons") or {}).items():
+        rule = rules.get(rule_id)
+        if rule is None or rule["label"] not in hazard_ids:
+            problems.append(f"위험 이유 {rule_id}: {JSON_SOURCES['research']}에 없는 규칙입니다")
+            continue
+        for order, item in enumerate(items or [], start=1):
+            rid = str(item.get("id") or "")
+            if not rid.startswith(f"RR-{rule_id}-") or rid in reason_ids:
+                problems.append(f"위험 이유 id {rid or '(없음)'}는 'RR-{rule_id}-'로 시작하고 겹치지 않아야 합니다")
+            reason_ids.add(rid)
+            for key in sorted(item.keys() - RISK_REASON_KEYS):
+                problems.append(f"위험 이유 {rid}: 알 수 없는 항목 {key}")
+            text = item.get("text")
+            if not isinstance(text, str) or not text.strip():
+                problems.append(f"위험 이유 {rid}: 답에 보일 문장(text)이 없습니다")
+                continue
+            if INTERNAL_TERMS.search(text):
+                problems.append(f"위험 이유 {rid}: text에 내부 이름이 있습니다({INTERNAL_TERMS.search(text).group(0)})")
+            if not item.get("support"):
+                problems.append(f"위험 이유 {rid}: 이유를 직접 말하는 근거(support) 카드가 없습니다")
+            node_id = g.node(f"risk_reason:{rid}", "RiskReason", code=rid, hazard=rule["label"], text=text.strip())
+            g.edge("HAS_RISK_REASON", hazard_ids[rule["label"]], node_id, order=order)
+            role_of = {}
+            for role in RISK_REASON_ROLES:
+                for card_id in item.get(role) or []:
+                    if card_id in role_of:
+                        problems.append(f"위험 이유 {rid}: {card_id}가 두 역할에 함께 있습니다")
+                    elif card_id not in cards:
+                        problems.append(f"위험 이유 {rid}: 근거 카드 {card_id}가 없습니다")
+                    else:
+                        g.edge("SUPPORTED_BY", node_id, f"claim:{card_id}", role=role)
+                    role_of[card_id] = role
+
+    # 10. 표시 유형(엔진 버전별로 합친 표, 그 버전이 검사하는 유형만)
     known_types = set(hazard_ids)
     for table_name, table in [("default", display["default"]), *display.get("engines", {}).items()]:
         for engine_type in table:
@@ -599,7 +640,7 @@ def build_snapshot(root=PROJECT_ROOT, mapping=None, sources=None):
                 g.edge("SHOWN_AS", hazard_ids[engine_type], f"display:{shown}", engine=engine_name,
                        detail=entry.get("detail"), order=position)
 
-    # 10. 엣지 끝점
+    # 11. 엣지 끝점
     for edge in g.edges.values():
         for end in ("source", "target"):
             if edge[end] not in g.nodes:

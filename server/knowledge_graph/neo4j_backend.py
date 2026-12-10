@@ -36,7 +36,7 @@ PAUSED_HINT = ("AuraDB Free는 3일 동안 쓰지 않으면 일시 정지됩니�
 # 고정 질의가 따라가는 관계. json 백엔드가 그 질의에서 읽는 관계를 모두 담는다(테스트로 확인).
 ENGINE_TYPES = ("CHECKS", "CHANGED_FROM")
 TRACE_TYPES = ("DETECTED_BY", "COMBINES", "HAS_CRITERION", "IMPLEMENTED_AS", "DEFINED_IN", "CHECKED_BY", "ASSUMES",
-               "EXPRESSED_BY", "SUPPORTED_BY", "CITES", "IN", "SHOWN_AS")
+               "EXPRESSED_BY", "SUPPORTED_BY", "CITES", "IN", "SHOWN_AS", "HAS_RISK_REASON")
 SOURCE_TYPES = ("SUPPORTED_BY", "CITES", "IN", "IMPLEMENTED_AS", "SOURCED_FROM")
 MAX_DEPTH = 12             # 스냅샷에서 가장 깊은 경로는 6단계(테스트로 확인)
 
@@ -184,3 +184,7 @@ class Neo4jKnowledgeGraph(KnowledgeGraph):
 
     def kg_get_sources(self, item_id: str) -> dict:
         return local_graph(self._read(SOURCES_QUERY, ids=list(source_node_ids(item_id)))).kg_get_sources(item_id)
+
+    def kg_risk_reasons(self, hazard_type: str) -> list[dict]:
+        # 위험 유형에서 따라가는 질의(HAS_RISK_REASON → SUPPORTED_BY → CITES → IN)를 그대로 쓴다
+        return local_graph(self._read(HAZARD_QUERY, hazard=hazard_type)).kg_risk_reasons(hazard_type)

@@ -712,3 +712,17 @@ rules:
           # ↑ R11: W05-1은 O08 출처가 아니고, rule limit 「정적·동적 분리는 루미 1.1 설계값」
         claims: []
         formulas: [pattern_split]
+
+# 유형별 위험 이유(백로그 18, 2026-12-10). (:HazardType)-[:HAS_RISK_REASON]->(:RiskReason)-[:SUPPORTED_BY {role}]->(:Claim)
+# 사용자가 PDF 원문을 열어 확인한 카드만 넣는다. 초안·검증 체크리스트는 docs/risk_reason_drafts.md.
+# 챗봇은 "왜 위험해?"를 이 이유로만 답하고, 유형에 이유가 없으면 "아직 등록된 근거가 없어요"라고 답한다(생성 모델을 쓰지 않음).
+# 형식(규칙 ID 아래 목록, 적은 순서대로 답에 나온다):
+#   O07:
+#     - id: RR-O07-1                 # 'RR-규칙ID-번호'
+#       text: 한 줄 이유             # 답에 그대로 보이는 쉬운 말(내부 변수·규칙 ID 없이)
+#       support: [W79-3]             # 이유를 원문이 직접 말하는 카드(꼭 하나 이상)
+#       reference: []                # 같은 주제지만 간접적인 카드
+#       contrast: []                 # 이유와 다르거나 엇갈리는 원문
+#       caveat: [F05-1]              # 이유를 읽을 때 붙이는 해석 주의 카드
+#   카드는 hazard_research.json에 있어야 한다(규칙 출처에 없어도 된다).
+risk_reasons: {}

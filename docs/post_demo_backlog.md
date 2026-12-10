@@ -211,6 +211,17 @@
 - 2단계(12-10): 노션 F05-1 카드("광과민 EEG 반응과 유발 발작은 구별")를 가져와 F05 구절 셋(p. 2 Abstract,
   p. 3 III 용어, p. 4 III.A 정의)에 이었다. 해석 주의 카드라 어느 기준·규칙에도 잇지 않았고, 구절은 규칙 근거 검색에
   쓰지 않는다(`passage_metadata`의 `rules: []`, 색인에는 유형 없이 들어간다).
+- 3단계(12-10, 구조와 초안만): 그래프에 위험 이유 구조를 넣었다.
+  - 구조: `(:HazardType)-[:HAS_RISK_REASON]->(:RiskReason)-[:SUPPORTED_BY {role}]->(:Claim)`.
+    역할은 근거·참고·대조·해석 주의(caveat, 새 역할)다.
+  - 조회: `kg_risk_reasons`(json·neo4j).
+  - 매핑 `risk_reasons`는 비어 있다.
+  - 챗봇: 장면을 고르지 않은 "왜 위험해?" 질문을 이 노드로만 답한다(생성 모델·PDF 검색 없음).
+    이유가 없으면 "아직 등록된 근거가 없어요"라고 답한다. 장면·구간을 고른 질문과 "왜 위험으로 검출됐나요"는 지금처럼
+    검출 기준·측정값으로 답한다.
+  - 카드 초안과 논문별 검증 체크리스트: `docs/risk_reason_drafts.md`.
+  - 다음: 사용자가 검증하면 카드(`hazard_research.json`·`pdf_evidence.json`)와 `risk_reasons`를 넣는다.
+    그다음 색인·스냅샷을 다시 만들고 Aura에 한 번 동기화한다.
 - 공개 전 라이선스 재확인 목록: `docs/license_recheck.md`(W79 포함).
 
 ### 19. 보정본 재생 중 자막 버튼

@@ -60,6 +60,15 @@ COMPARE_WORDS = re.compile(r"달라|다르|다른\s*(?:점|게|건)|차이|비�
 SOURCE_QUESTION = re.compile(r"출처|문헌|논문|레퍼런스|참고\s*(?:자료|문헌)|근거\s*(?:자료|문헌|논문|카드)|"
                              r"어디(?:서|에서)\s*(?:나온|나왔|온|왔|가져|따온|따왔)")
 CRITERIA_QUESTION = re.compile(r"기준|조건|임계|문턱|수치")
+# 유형이 왜 위험한지 묻는 질문(백로그 18). 지식그래프의 위험 이유(사용자가 원문으로 확인해 등록한 것)로만 답하고
+# 생성 모델은 쓰지 않는다. "왜 위험으로 검출됐나요"처럼 검출·판정 이유를 묻는 질문은 기준·측정값으로 답한다.
+RISK_REASON_QUESTION = re.compile(r"왜\s*(?:그렇게\s*|이렇게\s*|더\s*)?(?:위험|해로|발작을?\s*일으)|"
+                                  r"위험한\s*(?:이유|까닭|원리|원인)|위험\s*(?:이유|원리|원인)|어째서\s*위험|"
+                                  r"(?:무엇|뭐)\s*때문에\s*위험")
+DETECTION_WORDS = re.compile(r"검출|판정|탐지|감지|잡혔|잡힌|잡아|잡는|표시|걸렸|걸린|경고")
+NO_RISK_REASON = "아직 등록된 근거가 없어요."
+RISK_REASON_NOTE = ("위험 이유는 원문을 확인해 등록한 근거 카드로만 답해요. LUMI가 이 유형을 표시하는 기준은 "
+                    "'기준이 뭐야?'로 물어볼 수 있어요.")
 # "이 기준"처럼 가리키는 대상이 질문 안에 없는 말. 조사 "이"(값이 기준…)와 헷갈리지 않게 앞이 비어 있을 때만 본다.
 DEICTIC = re.compile(r"(?:^|(?<=\s))(?:이|그|저|해당)\s*(?:기준|유형|규칙|값|수치|조건|출처|근거)")
 VERSION_DENIAL = re.compile(r"(?:차이|달라진\s*(?:점|것|게)|다른\s*(?:점|것|게)|바뀐\s*(?:점|것|게))\s*(?:이|가|은|는)?\s*"
@@ -233,6 +242,52 @@ def plain_bounds(rule):
     return " ".join(part.strip() for part in parts if part.strip() and not internal_kinds(part))
 
 
+def risk_reason_question(question):
+    """유형이 왜 위험한지 묻는 질문이면 True. 검출·판정 이유를 묻는 질문은 아니다."""
+    return bool(RISK_REASON_QUESTION.search(question)) and not DETECTION_WORDS.search(question)
+
+
+def risk_reason_answer(labels, safety):
+    """위험 이유 질문의 답: 지식그래프의 위험 이유와 그 근거 카드(역할)만 쓴다. 생성 모델·PDF 검색을 쓰지 않는다.
+
+    이유가 등록되지 않은 유형은 "아직 등록된 근거가 없어요"라고만 답한다(지어내지 않는다, 설계 원칙 6).
+    """
+    lines, unavailable, links, tags = [], [], {}, {}
+    try:
+        kg = load_knowledge_graph()
+        found, error = {label: kg.kg_risk_reasons(label) for label in labels}, None
+    except (KGBackendError, OSError, ValueError) as exc:
+        found, error = None, exc
+    for label in labels:
+        lines.append(f"[{label} · 왜 위험한가요]")
+        if found is None:
+            lines.append("- 지식그래프를 읽지 못해 확인하기 어려워요.")
+            unavailable.append({"item": f"{label} 위험 이유", "reason": f"지식그래프를 읽지 못했어요({error})."})
+            continue
+        if not found[label]:
+            lines.append(f"- {NO_RISK_REASON}")
+            unavailable.append({"item": f"{label} 위험 이유",
+                                "reason": "원문을 확인해 등록한 위험 이유 카드가 아직 없어요."})
+            continue
+        for reason in found[label]:
+            by_role = {}
+            for claim in reason["claims"]:   # 근거 → 참고 → 대조 → 해석 주의 순서
+                word = wording.RISK_ROLE_WORDS[claim["role"]]
+                by_role.setdefault(word, []).append(claim["id"])
+                links.setdefault(claim["id"], {"title": claim["source_title"], "url": claim["url"] or ""})
+                if word not in tags.setdefault(claim["id"], []):
+                    tags[claim["id"]].append(word)
+            cited = " · ".join(f"{word} {'·'.join(ids)}" for word, ids in by_role.items())
+            lines.append(f"- {reason['text']} ({cited})")
+    lines.append(RISK_REASON_NOTE)
+    text = "\n".join(lines)
+    order = list(wording.RISK_ROLE_WORDS.values())   # 참고 자료 목록의 역할 표시도 근거 → 해석 주의 순서
+    shown = {cid: "·".join(sorted(words, key=order.index)) for cid, words in tags.items()}
+    return {"text": SAFETY_NOTE + "\n\n" + text if safety else text, "mode": "retrieved", "topic": labels[0],
+            "sources": [{**link, "title": f"{link['title']} [{shown[cid]}]"} for cid, link in links.items()],
+            "evidence_paths": [], "agent_steps": [], "generation_error": None, "unavailable": unavailable}
+
+
 def clarify_answer(text, safety):
     return {"text": (SAFETY_NOTE + "\n\n" + text) if safety else text, "sources": [], "topic": None,
             "mode": "clarify", "evidence_paths": [], "agent_steps": [], "generation_error": None, "unavailable": []}
@@ -294,12 +349,15 @@ async def answer_question(service, question, job_id=None, event_id=None, previou
         raise ValueError("장면은 한 번에 8개까지 선택하세요.")
     if selected and not job_id:
         raise ValueError("이 영상을 위험 분석한 뒤 장면을 선택하세요.")
-    if job_id and getattr(service.rag.generator, "choose_video_action", None) and not service.configuration_message:
-        return await answer_video_question(service, question or "선택한 장면은 왜 검출됐나요?",
-                                           job_id, selected, previous_topic)
     named_type = bool(named_types(question))
     video_scope = any(term in question for term in ("영상", "전체", "가장", "처음", "마지막", "비교", "차이"))
-    if job_id and (len(selected) > 1 or not selected and (video_scope or not named_type)):
+    # 장면을 고르지 않고 유형이 왜 위험한지 물으면 영상 기록이 아니라 지식그래프의 위험 이유로 답한다(백로그 18)
+    reason = not selected and not video_scope and risk_reason_question(question) and (named_type or not job_id)
+    if job_id and not reason and getattr(service.rag.generator, "choose_video_action", None) \
+            and not service.configuration_message:
+        return await answer_video_question(service, question or "선택한 장면은 왜 검출됐나요?",
+                                           job_id, selected, previous_topic)
+    if job_id and not reason and (len(selected) > 1 or not selected and (video_scope or not named_type)):
         from .video_chat import recorded_answer
         return recorded_answer(service, job_id, selected)
     return await answer_scene_question(service, question, job_id, event_id or next(iter(selected), None),
@@ -329,6 +387,15 @@ async def answer_scene_question(service, question, job_id=None, event_id=None, p
             raise ValueError("이 분석 결과에서 선택한 장면을 찾지 못했습니다.")
     named = named_types(question)
     safety = safety_question(question)
+    # 유형이 왜 위험한지(백로그 18): 지식그래프의 위험 이유로만 답한다. 장면·구간이 있으면 검출 이유로 답한다.
+    if event is None and _risk_type is None and not _context_only and risk_reason_question(question):
+        reason_labels = list(dict.fromkeys(named or list(_types or [])))
+        if not reason_labels and previous_topic in ALIASES:
+            reason_labels = [previous_topic]
+        if not reason_labels:
+            return clarify_answer("어떤 위험 유형이 왜 위험한지 궁금한가요? " + ", ".join(display_types(ALIASES))
+                                  + " 중 하나를 넣어 물어봐 주세요.", safety)
+        return risk_reason_answer(reason_labels, safety)
     # 버전 비교 질문(K-4 보완): 지식그래프 비교 결과를 확정 문장으로 먼저 쓴다.
     kg, version = None, None
     if _risk_type is None and (VERSION_NUMBER.search(question) or "버전" in question):

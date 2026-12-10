@@ -73,6 +73,13 @@ class KnowledgeGraph(ABC):
     def kg_get_sources(self, item_id: str) -> dict:
         """기준·규칙·근거 카드 ID → 근거 카드, 문서, PDF 쪽·인쇄 쪽, 절, 짧은 시작 문구, DOI·공식 URL."""
 
+    @abstractmethod
+    def kg_risk_reasons(self, hazard_type: str) -> list[dict]:
+        """유형 → 위험 이유 [{id, text, claims}] (등록 순서). claims는 역할(근거·참고·대조·해석 주의)이 붙은 근거 카드.
+
+        사용자가 원문으로 확인해 매핑에 넣은 이유만 있다. 없으면 빈 목록이다(챗봇은 이유를 지어내지 않는다).
+        """
+
     # --- 인터페이스 위의 공통 도우미(백엔드와 상관없음) -------------------------------------------------------
 
     def engine_hazard_types(self, engine: str) -> list[str]:
@@ -298,8 +305,19 @@ class JsonKnowledgeGraph(KnowledgeGraph):
             return {"id": key, "kind": "claim", "claims": [self._claim(claim)], "documents": []}
         raise KGQueryError(f"지식그래프에 없는 기준·규칙·근거 카드입니다: {item_id}")
 
+    def kg_risk_reasons(self, hazard_type: str) -> list[dict]:
+        hazard_id = self._hazard(hazard_type)
+        reasons = []
+        for target, edge in self._targets("HAS_RISK_REASON", hazard_id):
+            props = self._props(target)
+            claims = sorted((self._claim(t, e.get("role")) for t, e in self._targets("SUPPORTED_BY", target)),
+                            key=lambda c: (ROLE_ORDER[c["role"]], c["id"]))
+            reasons.append((edge.get("order", 0), {"id": props["code"], "text": props["text"], "claims": claims}))
+        return [reason for _, reason in sorted(reasons, key=lambda item: (item[0], item[1]["id"]))]
 
-ROLE_ORDER = {"support": 0, "reference": 1, "contrast": 2, None: 3}
+
+# caveat(해석 주의): 위험 이유를 읽을 때 붙이는 단서 카드(예: F05-1). 기준에는 쓰지 않는다.
+ROLE_ORDER = {"support": 0, "reference": 1, "contrast": 2, "caveat": 3, None: 4}
 
 
 def source_key(item_id: str) -> str:

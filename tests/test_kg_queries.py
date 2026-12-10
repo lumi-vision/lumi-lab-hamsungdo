@@ -60,8 +60,8 @@ def test_service_backend_defaults_to_json(monkeypatch):
 def test_interface_has_no_raw_query():
     # 고정 질의만 있다. 원시 Cypher·임의 질의를 받는 메서드는 없다.
     public = {name for name in dir(KnowledgeGraph) if not name.startswith("_")}
-    assert public == {"engines", "kg_trace", "kg_compare_versions", "kg_get_sources", "engine_hazard_types",
-                      "resolve_engine"}
+    assert public == {"engines", "kg_trace", "kg_compare_versions", "kg_get_sources", "kg_risk_reasons",
+                      "engine_hazard_types", "resolve_engine"}
 
 
 # --- 엔진·유형 ------------------------------------------------------------------------------------------------------

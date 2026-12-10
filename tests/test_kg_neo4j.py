@@ -25,6 +25,7 @@ from collections import Counter
 import pytest
 
 from server.knowledge_graph import neo4j_backend
+from server.knowledge_graph.build import build_snapshot, load_mapping
 from server.knowledge_graph.graph import (
     BACKEND_ENV, JsonKnowledgeGraph, KGBackendError, KGQueryError, load_knowledge_graph, snapshot_path,
 )
@@ -484,6 +485,8 @@ def test_json_and_neo4j_backends_give_the_same_results(snapshot, kg_json, synced
         assert kg.kg_get_sources(item) == kg_json.kg_get_sources(item), item
     for prefixed in ("criterion:O07.area", "claim:ITU-4", "rule:O02"):
         assert kg.kg_get_sources(prefixed) == kg_json.kg_get_sources(prefixed)
+    for hazard in hazards:
+        assert kg.kg_risk_reasons(hazard) == kg_json.kg_risk_reasons(hazard), hazard
     for engine in engines:
         assert kg.engine_hazard_types(engine) == kg_json.engine_hazard_types(engine)
         commit = next(e["commit"] for e in kg_json.engines() if e["name"] == engine)
@@ -503,6 +506,7 @@ def test_json_and_neo4j_backends_give_the_same_results(snapshot, kg_json, synced
     lambda kg: kg.kg_compare_versions("정적 공간 패턴", "lumi-1.0", "lumi-9.9"),
     lambda kg: kg.kg_get_sources("O99.none"),
     lambda kg: kg.engine_hazard_types("lumi-9.9"),
+    lambda kg: kg.kg_risk_reasons("없는 유형"),
 ])
 def test_unknown_inputs_raise_the_same_error(call, kg_json, synced):
     with pytest.raises(KGQueryError) as from_json:
@@ -510,6 +514,25 @@ def test_unknown_inputs_raise_the_same_error(call, kg_json, synced):
     with pytest.raises(KGQueryError) as from_neo4j:
         call(Neo4jKnowledgeGraph(synced, "neo4j"))
     assert str(from_json.value) == str(from_neo4j.value)
+
+
+def test_risk_reasons_are_the_same_in_both_backends():
+    # 백로그 18: 위험 이유는 위험 유형에서 따라가는 고정 질의(kg:hazard)로 읽는다. 이유 문장은 구조 확인용이다.
+    mapping = copy.deepcopy(load_mapping())
+    mapping["risk_reasons"] = {"O07": [
+        {"id": "RR-O07-1", "text": "테스트용 이유 문장", "support": ["W79-1"], "reference": ["W79-2"],
+         "caveat": ["F05-1"]},
+        {"id": "RR-O07-2", "text": "두 번째 테스트 문장", "support": ["W79-2"]}]}
+    reasoned = build_snapshot(mapping=mapping)
+    driver = FakeDriver(reverse=True)
+    kg_sync.sync(driver, "neo4j", reasoned)
+    kg, kg_json = Neo4jKnowledgeGraph(driver, "neo4j"), JsonKnowledgeGraph(reasoned)
+    for hazard in ("정적 공간 패턴", "적색 플래시"):
+        assert kg.kg_risk_reasons(hazard) == kg_json.kg_risk_reasons(hazard)
+    reasons = kg.kg_risk_reasons("정적 공간 패턴")
+    assert [r["id"] for r in reasons] == ["RR-O07-1", "RR-O07-2"]
+    assert [(c["id"], c["role"]) for c in reasons[0]["claims"]] == [("W79-1", "support"), ("W79-2", "reference"),
+                                                                     ("F05-1", "caveat")]
 
 
 def test_unchecked_type_is_the_same_in_both_backends(kg_json, synced):
