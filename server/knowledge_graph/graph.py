@@ -23,8 +23,20 @@ SNAPSHOT_FILE = "config/kg_snapshot.json"
 EXCLUDED_CLAIMS = ("W79-1", "W79-2")
 # 사용자에게 보이는 문장에 쓰지 않는 내부 이름: 엔진 내부 변수(I_LF 등)·집합 연산 기호·규칙 ID(O01 등).
 # 규칙 ID는 참고 자료 목록(출처 제목)에만 쓴다. 매핑의 쉬운 말 설명(summary·caveat)과 챗봇 답변을 이것으로 검사한다.
-INTERNAL_TERMS = re.compile(r"(?<![A-Za-z0-9])I_[A-Z]{2,3}(?![A-Za-z0-9])|[∩∪]|(?<![A-Za-z])AND(?![A-Za-z])"
-                            r"|(?<![A-Za-z0-9-])O\d{2}(?![0-9])")
+# 종류별로 나눠 두고(거부·입력 정리 로그에 종류만 남긴다) 하나로 묶어 검사한다.
+INTERNAL_KINDS = (
+    ("내부 변수(I_…)", re.compile(r"(?<![A-Za-z0-9])I_[A-Z]{2,3}(?![A-Za-z0-9])")),
+    ("집합 기호(∩·∪)", re.compile(r"[∩∪]")),
+    ("논리 연산 이름(AND)", re.compile(r"(?<![A-Za-z])AND(?![A-Za-z])")),
+    ("규칙 ID(O00)", re.compile(r"(?<![A-Za-z0-9-])O\d{2}(?![0-9])")),
+)
+INTERNAL_TERMS = re.compile("|".join(pattern.pattern for _, pattern in INTERNAL_KINDS))
+RULE_ID = INTERNAL_KINDS[-1][1]
+
+
+def internal_kinds(text: str | None) -> list[str]:
+    """문장에 든 내부 이름의 종류(본문은 돌려주지 않는다)."""
+    return [name for name, pattern in INTERNAL_KINDS if pattern.search(text or "")]
 BACKEND_ENV = "LUMI_KG_BACKEND"
 BACKENDS = ("json", "neo4j")
 

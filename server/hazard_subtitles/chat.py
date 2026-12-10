@@ -6,7 +6,7 @@ import re
 import unicodedata
 
 from server.knowledge_graph import wording
-from server.knowledge_graph.graph import INTERNAL_TERMS, KGBackendError, load_knowledge_graph
+from server.knowledge_graph.graph import RULE_ID, KGBackendError, internal_kinds, load_knowledge_graph
 
 from .display import display_types, grouped_types, table
 from .knowledge import load_graph
@@ -69,6 +69,13 @@ VERSION_REJECTED = "생성된 답변이 지식그래프 버전 비교와 어긋�
 INTERNAL_REJECTED = "생성된 답변에 내부 변수나 규칙 ID가 있어 쓰지 않았습니다."
 ROLE_REJECTED = "생성된 답변이 참고·대조 자료를 기준의 근거처럼 말해 쓰지 않았습니다."
 NO_LINK_TAG = "기준값과 직접 연결 없음"
+VALUE_REJECTED = "생성된 보충 설명이 확정 문장의 기준값을 다시 써서 쓰지 않았습니다."
+# 기준값·비교 방향은 확정 문장에만 둔다(2026-12-10 앱 확인: 보충 설명이 1.1 움직이는 무늬의 조건 관계를 틀리게 풀어 씀).
+# 확정 문장이 있는 답에서 생성된 보충 설명의 문장에 기준값이 있으면 그 문장을 뺀다. 버전 번호(루미 1.1)·카드 ID(ITU-4)는
+# 값이 아니다. 단위가 붙은 수, 비교 말이 붙은 수, 0.xx 같은 소수, 분수(1/17)를 기준값으로 본다.
+CRITERION_VALUE = re.compile(r"(?<![\w.\-])(?:\d+(?:\.\d+)?\s*(?:%|퍼센트|Hz|헤르츠|cd|cpd|°|쌍|초|ms|s\b|프레임|회|번|배)"
+                             r"|\d+(?:\.\d+)?\s*(?:초과|이상|미만|이하)|0\.\d+|\d+\s*/\s*\d+)")
+SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
 logger = logging.getLogger("lumi.chat")
 
 
@@ -165,10 +172,65 @@ def role_mixed(text, tags):
     return False
 
 
+def drop_value_sentences(text):
+    """보충 설명에서 기준값이 든 문장을 뺀다. (남은 글, 뺀 문장 수)."""
+    kept, dropped = [], 0
+    for line in (text or "").split("\n"):
+        sentences = [part for part in SENTENCE_END.split(line) if part.strip()]
+        clean = [part for part in sentences if not CRITERION_VALUE.search(part)]
+        dropped += len(sentences) - len(clean)
+        if clean or not sentences:
+            kept.append(" ".join(clean))
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip(), dropped
+
+
+def model_view(value, rule_names, where, removed):
+    """생성 모델에 넘기는 글: 규칙 ID는 유형 이름으로 바꾸고, 그래도 내부 이름이 남은 문장은 뺀다(removed에 종류·위치)."""
+    if isinstance(value, dict):
+        return {key: model_view(item, rule_names, f"{where}.{key}", removed) for key, item in value.items()}
+    if isinstance(value, list):
+        return [model_view(item, rule_names, where, removed) for item in value]
+    if not isinstance(value, str):
+        return value
+    text = RULE_ID.sub(lambda m: f"{rule_names[m.group(0)]} 규칙" if m.group(0) in rule_names else m.group(0), value)
+    if not internal_kinds(text):
+        return text
+    parts = [part for part in SENTENCE_END.split(text) if part.strip()]
+    for part in parts:
+        for kind in internal_kinds(part):
+            removed.append((kind, where))
+    return " ".join(part for part in parts if not internal_kinds(part))
+
+
+def model_context(context, rule_names):
+    """생성 모델 입력: 규칙 근거의 키를 규칙 ID 대신 "유형 구현 기준"으로 바꾸고 PDF 검색 경로를 유형 이름으로 쓴다.
+
+    (모델 입력, 모델 키 → 원래 키). 답변 검사(내부 이름 거부)에 걸리지 않게 입력 단계에서 쉬운 말로 넘긴다
+    (2026-12-10 앱 확인: 키 "O02"·검색 경로의 규칙 ID를 본 모델이 답에 규칙 ID를 써서 답이 버려졌다).
+    """
+    names = {rule_id: f"{label} 구현 기준" for rule_id, label in rule_names.items()}
+    sources, back, removed = {}, {}, []
+    for key, fact in context["sources"].items():
+        alias = names.get(key, key)
+        back[alias] = key
+        fact = dict(fact)
+        if "검색 경로" in fact:
+            fact["검색 경로"] = [{"유형": link["topic"], "규칙": " → ".join(rule_names.get(r, r) for r in link["rule_ids"]),
+                               "근거 카드": link["card_id"]} for link in fact["검색 경로"]]
+        sources[alias] = model_view(fact, rule_names, alias, removed)
+    view = {**context, "sources": sources}
+    for key in ("fixed_answer", "event_observations", "additional_evidence"):
+        if key in view:
+            view[key] = model_view(view[key], rule_names, key, removed)
+    for kind, where in dict.fromkeys(removed):   # 본문 없이 종류와 항목 이름만
+        logger.warning("생성 모델 입력에서 내부 이름이 든 문장을 뺌: 종류=%s 항목=%s", kind, where)
+    return view, back
+
+
 def plain_bounds(rule):
     """지식그래프를 못 읽을 때의 기준 요약: 내부 변수·연산 기호가 든 문장은 뺀다(규칙 원문은 고치지 않는다)."""
     parts = re.split(r"(?<=\.)\s+", rule.get("bounds") or "")
-    return " ".join(part.strip() for part in parts if part.strip() and not INTERNAL_TERMS.search(part))
+    return " ".join(part.strip() for part in parts if part.strip() and not internal_kinds(part))
 
 
 def clarify_answer(text, safety):
@@ -320,7 +382,7 @@ async def answer_scene_question(service, question, job_id=None, event_id=None, p
     link_tags = {}   # 참고 자료 목록에 붙이는 역할(근거·참고·대조 등). 규칙 ID는 이 목록에만 보인다.
     # 구현 기준 문장은 지식그래프(K-4)에서: 분석한 엔진 버전의 값, 비교 방향, 출처 성격, 근거 역할을 그대로 쓴다.
     # 규칙 설명(구현·한계)은 매핑의 쉬운 말 설명을 쓴다. 규칙 원문의 내부 변수(I_LF 등)는 답에 넘기지 않는다.
-    criteria, roles, plain, tags = {}, {}, {}, {}
+    criteria, linked, plain, tags = {}, {}, {}, {}
     fixed = []          # 답 앞에 그대로 붙는 확정 문장(버전 비교·출처 역할·구현 기준)
     if expanded:
         try:
@@ -328,16 +390,16 @@ async def answer_scene_question(service, question, job_id=None, event_id=None, p
             for label in expanded:
                 criteria[label] = wording.criteria_text(kg, label, _engine, rule_id=rules[label]["id"])
                 plain[label] = wording.rule_plain(kg, label, _engine, rules[label]["id"])
-                for card_id, used in wording.card_roles(kg, label, _engine).items():
-                    known = roles.setdefault(card_id, [])
-                    known.extend(u for u in used if u not in known)
+            # 카드마다 어느 유형의 어느 기준에 어떤 역할로 이어지는지(같은 조합은 한 번, 유형별로 묶음)
+            linked = {card_id: wording.link_parts(entries, with_types=len(expanded) > 1)
+                      for card_id, entries in wording.card_links(kg, expanded, _engine).items()}
             tags = wording.role_tags(kg, expanded, _engine)
             if source_question:
                 for label in dict.fromkeys(label for label in labels if label in rules):
                     fixed.extend(wording.source_lines(kg, label, _engine))
                 fixed.append(wording.ROLE_NOTE)
         except (KGBackendError, OSError, ValueError) as exc:
-            criteria, roles, plain, tags, fixed = {}, {}, {}, {}, []
+            criteria, linked, plain, tags, fixed = {}, {}, {}, {}, []
             unavailable.append({"item": "지식그래프 구현 기준",
                                 "reason": f"지식그래프를 읽지 못해 등록된 기준 요약으로 답해요({exc})."})
     if version is not None:
@@ -359,7 +421,7 @@ async def answer_scene_question(service, question, job_id=None, event_id=None, p
         cid = card["id"]
         facts[cid] = {k: card[k] for k in ("title", "claim", "condition", "value", "limit", "location", "kind")}
         if criteria:
-            facts[cid]["기준 연결"] = roles.get(cid) or ["이 유형의 기준값과 직접 잇지 않은 자료"]
+            facts[cid]["기준 연결"] = linked.get(cid) or ["이 유형의 기준값과 직접 잇지 않은 자료"]
         links[cid] = research.source_link(cid)
         link_tags[cid] = card_tag(cid)
 
@@ -388,6 +450,7 @@ async def answer_scene_question(service, question, job_id=None, event_id=None, p
                 fixed_ids.append(cid)
     passages = pdf["hits"] if pdf else []
     evidence_paths = []
+    passage_cards, passage_places = {}, {}   # 참고 자료 목록에서 PDF 구절을 그 근거 카드 항목으로 합칠 때 쓴다
 
     def add_passage(p):
         pid = p["id"]
@@ -399,9 +462,9 @@ async def answer_scene_question(service, question, job_id=None, event_id=None, p
         url = p["url"] + (f"#page={p['page']}" if p["url"].lower().endswith(".pdf") else "")
         links[pid] = {"title": f"{p['title']} · {p['section']} · PDF {p['page']}쪽 (인쇄 {p['printed']})",
                       "url": url}
-        found = [word for word in wording.ROLE_SEQUENCE
-                 if any(word in (tags.get(link["card_id"]) or []) for link in paths)]
-        link_tags[pid] = "·".join(found) or None
+        passage_cards[pid] = [cid for cid in dict.fromkeys(link["card_id"] for link in paths)
+                              if cid in research.answer_cards]
+        passage_places[pid] = f"{p['section']}({p['page']}쪽)"
 
     for passage in passages:
         add_passage(passage)
@@ -461,10 +524,12 @@ async def answer_scene_question(service, question, job_id=None, event_id=None, p
                 options = {cid: cards[cid]["title"] for label in expanded
                            for cid in research.answer_sources(rules[label])}
                 review = getattr(generator, "review_chat", None)
+                rule_names = {rule["id"]: label for label, rule in rules.items()}
+                view, back = model_context(context, rule_names)
                 if review and options:
-                    decision = await review(context, options)
+                    decision = await review(view, options)
                 else:
-                    decision = await generator.generate_chat(context)
+                    decision = await generator.generate_chat(view)
                 if isinstance(decision, str):
                     if decision not in options:
                         raise RagGenerationError("허용되지 않은 근거 검색 요청입니다.")
@@ -485,8 +550,10 @@ async def answer_scene_question(service, question, job_id=None, event_id=None, p
                     selected.extend(added)
                     context["additional_evidence"] = agent_steps[-1]
                     service._consume_request()
-                    decision = await generator.generate_chat(context)
+                    view, back = model_context(context, rule_names)
+                    decision = await generator.generate_chat(view)
                 reply, citations = decision
+                citations = [back.get(cid, cid) for cid in citations]
                 # 구간 기록이 있는 답(구간·영상 전체)은 구간이 1개 이상이라 부재 표현을 단서와 함께여도 쓰지 않는다.
                 # 유형 설명에는 이 영상의 기록이 없어 조건·일반 문장만 통과한다.
                 records = (_segment_count or 1) if event else 0
@@ -494,8 +561,16 @@ async def answer_scene_question(service, question, job_id=None, event_id=None, p
                     raise RagGenerationError(ABSENCE_REJECTED)
                 if _scope == "video" and _segment_count and not mentions_count(reply, _segment_count):
                     raise RagGenerationError(f"생성된 답변에 실제 위험 구간 수({_segment_count}개)가 없어 쓰지 않았습니다.")
-                if INTERNAL_TERMS.search(reply):
+                kinds = internal_kinds(reply)
+                if kinds:   # 본문 없이 걸린 종류만 남긴다
+                    logger.warning("챗봇 생성 답변의 내부 이름: 종류=%s", ", ".join(kinds))
                     raise RagGenerationError(INTERNAL_REJECTED)
+                if fixed and not observations:
+                    reply, dropped = drop_value_sentences(reply)
+                    if dropped:
+                        logger.warning("챗봇 보충 설명에서 기준값이 든 문장 %d개를 뺌", dropped)
+                    if not reply:
+                        raise RagGenerationError(VALUE_REJECTED)
                 if version is not None and version["differs"] and VERSION_DENIAL.search(reply):
                     raise RagGenerationError(VERSION_REJECTED)
                 if role_mixed(reply, tags):
@@ -526,11 +601,23 @@ async def answer_scene_question(service, question, job_id=None, event_id=None, p
                    "원본 영상에서 로컬 위험 분석을 다시 실행하면 측정 기록을 조회할 수 있어요.\n\n" + text
     if safety:
         text = SAFETY_NOTE + "\n\n" + text
+    # 참고 자료 목록: PDF 구절은 그 구절의 근거 카드 항목으로 합치고(카드 제목 뒤에 구절 위치), 역할은 카드 항목에만 붙인다.
+    shown, places = [], {}
+    for key in dict.fromkeys([*selected, *fixed_ids]):
+        owners = passage_cards.get(key) or []
+        for cid in owners:
+            links.setdefault(cid, research.source_link(cid))
+            link_tags.setdefault(cid, card_tag(cid))
+            if passage_places[key] not in places.setdefault(cid, []):
+                places[cid].append(passage_places[key])
+        shown.extend(owners or [key])
+
     def shown_link(key):
+        title = links[key]["title"] + (f" · 구절: {', '.join(places[key])}" if places.get(key) else "")
         tag = link_tags.get(key)
-        return {**links[key], "title": f"{links[key]['title']} [{tag}]"} if tag else links[key]
+        return {**links[key], "title": f"{title} [{tag}]" if tag else title}
 
     return {"text": text, "mode": mode, "topic": next(iter(named or labels), None),
-            "sources": [shown_link(k) for k in dict.fromkeys([*selected, *fixed_ids]) if k in links],
+            "sources": [shown_link(k) for k in dict.fromkeys(shown) if k in links],
             "evidence_paths": evidence_paths, "agent_steps": agent_steps,
             "generation_error": generation_error, "unavailable": unavailable}

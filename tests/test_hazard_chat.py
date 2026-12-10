@@ -32,10 +32,11 @@ async def test_real_retrieval_and_generated_answer_have_linked_evidence():
     def handler(request):
         payload = json.loads(request.content)
         data = json.loads(payload["contents"][0]["parts"][0]["text"])
-        assert "W3C-1" in data["sources"] and "O04" in data["sources"]
+        # 모델 입력의 규칙 근거 키는 규칙 ID 대신 유형 이름이다(답에 규칙 ID를 옮겨 쓰지 않게, 2026-12-10)
+        assert "W3C-1" in data["sources"] and "적색 플래시 구현 기준" in data["sources"] and "O04" not in data["sources"]
         assert "W3C-1" in data["available_evidence_search"]
         assert "30.5%" in data["event_observations"][0]
-        part = {"answer": "포화 적색의 교대 변화가 감지됐어요.", "source_ids": ["O04", "W3C-1"],
+        part = {"answer": "포화 적색의 교대 변화가 감지됐어요.", "source_ids": ["적색 플래시 구현 기준", "W3C-1"],
                 "search_card_id": ""}
         return httpx2.Response(200, json={"candidates": [{"finishReason": "STOP",
                               "content": {"parts": [{"text": json.dumps(part)}]}}]})

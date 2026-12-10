@@ -429,7 +429,7 @@ async def test_generated_answers_get_the_criteria_wording_and_card_roles():
     await answer_scene_question(backend, "줄무늬 공간 주파수 기준은?", _event={
         "event_id": "e", "start_ms": 0, "end_ms": 1000, "risk_types": ["정적 공간 패턴"]},
         _observations=["판정 · 루미 1.0"], _engine="lumi-1.0")
-    rule = captured["sources"]["O07"]
+    rule = captured["sources"]["정적 공간 패턴 구현 기준"]   # 모델 입력의 키는 규칙 ID 대신 유형 이름
     assert rule["조건"][0] == "[루미 1.0 값]" and any("40% 초과" in line for line in rule["조건"])
     cards = {cid: fact for cid, fact in captured["sources"].items() if "기준 연결" in fact}
     assert cards and all(fact["기준 연결"] for fact in cards.values())

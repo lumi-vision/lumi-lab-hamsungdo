@@ -256,11 +256,10 @@ async def test_answers_and_model_input_have_no_internal_names(hazard):
     generator = Scripted("설명")
     answer = await answer_scene_question(backend(generator), f"{hazard} 기준이 어떻게 돼?")
     assert not INTERNAL_TERMS.search(answer["text"])
-    for key, fact in generator.contexts[0]["sources"].items():
-        if key.startswith("O"):                                   # 규칙 설명: 쉬운 말(구현·한계)과 기준 문장
-            shown = json.dumps({k: v for k, v in fact.items()}, ensure_ascii=False)
-            assert not INTERNAL_TERMS.search(shown), (hazard, key)
-            assert fact["구현"] and fact["한계"]
+    # 모델 입력 전체(키 포함)에 내부 이름이 없다. 규칙 근거의 키는 규칙 ID 대신 "유형 구현 기준"이다.
+    assert not INTERNAL_TERMS.search(json.dumps(generator.contexts[0], ensure_ascii=False)), hazard
+    rule_facts = {key: fact for key, fact in generator.contexts[0]["sources"].items() if key.endswith(" 구현 기준")}
+    assert rule_facts and all(fact["구현"] and fact["한계"] for fact in rule_facts.values())
     fallback = await answer_scene_question(backend(Scripted("I_LF와 I_ST의 AND 연산이에요(출처: O02).")),
                                            f"{hazard} 기준이 어떻게 돼?")
     assert fallback["generation_error"] == INTERNAL_REJECTED and not INTERNAL_TERMS.search(fallback["text"])
@@ -269,7 +268,7 @@ async def test_answers_and_model_input_have_no_internal_names(hazard):
 async def test_intersection_is_explained_in_plain_words():
     generator = Scripted("설명")
     await answer_scene_question(backend(generator), "교집합은 뭐야?")
-    fact = generator.contexts[0]["sources"]["O02"]
+    fact = generator.contexts[0]["sources"]["교집합 구현 기준"]
     assert fact["구현"].startswith("밝기 깜박임(휘도 플래시)과 빠른 장면 전환이 같은 순간(같은 프레임)에 겹친 구간")
 
 
@@ -359,7 +358,7 @@ async def test_two_type_criteria_answer_now_fits_and_keeps_the_criteria_first():
     def handler(request):
         payload = json.loads(json.loads(request.content)["input"][0]["content"][0]["text"])
         seen.append(payload)
-        rule = next(key for key in payload["sources"] if key.startswith("O"))
+        rule = next(key for key in payload["sources"] if key.endswith(" 구현 기준"))   # 규칙 ID 대신 유형 이름 키
         answer = {"answer": reply.strip(), "source_ids": [rule], "search_card_id": ""}
         return httpx.Response(200, json=openai_reply(json.dumps(answer, ensure_ascii=False)))
 
@@ -403,3 +402,158 @@ async def test_answer_check_failures_are_logged_with_the_reason_only(caplog):
                for r in caplog.records)
     assert not [r for r in caplog.records if r.name == "lumi.openai"]   # OpenAI 응답 자체는 정상
     assert "비밀답변" not in caplog.text and KEY not in caplog.text
+
+
+
+# --- K-4 앱 재확인(2026-12-10 두 번째) -----------------------------------------------------------------------------
+# 1. "휘도 플래시 + 빠른 장면 전환은 뭐야?"의 생성 답이 "내부 변수나 규칙 ID가 있어" 버려졌다. 원인: 모델 입력에 규칙 ID가
+#    근거 키(O02…)와 PDF 검색 경로(rule_ids)로 들어갔다. 입력 단계에서 유형 이름으로 바꾸고, 거부할 때는 종류만 로그에 남긴다.
+# 2. 근거 답변의 카드 연결 표시가 같은 기준·역할을 되풀이했다. 같은 조합은 한 번, 유형별로 묶는다.
+# 3. 확정 문장이 있는 답에서 보충 설명이 기준값을 다시 풀어 쓰며 조건 관계를 틀렸다. 기준값이 든 문장은 뺀다.
+# 4. 참고 자료 목록에서 PDF 구절은 그 근거 카드 항목으로 합치고, 역할은 카드 항목에만 붙인다.
+# 5. 정적 공간 패턴의 한계 문구를 쉬운 말로 다시 썼다.
+
+INTERSECTION_QUESTION = "휘도 플래시 + 빠른 장면 전환은 뭐야?"
+FAKE_PASSAGES = [   # (색인 구절 ID, 근거 카드, 절, PDF 쪽). 본문은 테스트용 짧은 문장
+    ("PDF-ITU-1-1", ["ITU-1"], "Annex 1 · Guideline 1", 5),
+    ("PDF-ITU-4-1", ["ITU-7"], "Annex 1 · Guideline 1", 5),
+    ("PDF-JOR-6-1", ["JOR-4"], "Table 1", 7),
+]
+
+
+def fake_pdf_search(monkeypatch):
+    """PDF 색인 검색을 흉내 낸다: 실제 연구 그래프로 검색 경로(규칙 ID가 든 rule_ids)를 만든 구절을 돌려준다."""
+    def retrieve(directory, question, labels, graph=None, *, card_id=None, exclude_ids=()):
+        passages = [{"id": pid, "title": f"테스트 문서 {pid}", "page": page, "printed": str(page), "section": section,
+                     "url": "https://example.org/doc", "body": "Test passage body.", "cards": cards}
+                    for pid, cards, section, page in FAKE_PASSAGES if pid not in exclude_ids]
+        paths = graph.passage_paths(list(graph.walk_rules(labels)), passages)
+        if card_id is not None:
+            paths = {pid: [link for link in links if link["card_id"] == card_id] for pid, links in paths.items()}
+        return {"topic": None, "hits": [{**p, "paths": paths[p["id"]]} for p in passages if paths.get(p["id"])]}
+
+    monkeypatch.setattr(chat_module, "retrieve", retrieve)
+    monkeypatch.setattr(chat_module, "index_directory", lambda directory: directory)
+
+
+def pdf_backend(generator, tmp_path):
+    return SimpleNamespace(data_dir=tmp_path, rag=SimpleNamespace(generator=generator), configuration_message=None,
+                           _consume_request=lambda: None)
+
+
+class Echoing(Scripted):
+    """받은 근거 키를 모두 답에 쓰고 모두 인용하는 가짜 생성기(모델이 키를 그대로 옮겨 쓰는 경우)."""
+
+    async def generate_chat(self, context):
+        self.contexts.append(context)
+        return "이 설명은 " + ", ".join(context["sources"]) + " 자료로 정리했어요.", list(context["sources"])
+
+
+async def test_intersection_question_model_input_has_no_rule_ids(monkeypatch, tmp_path):
+    fake_pdf_search(monkeypatch)
+    generator = Echoing("")
+    answer = await answer_scene_question(pdf_backend(generator, tmp_path), INTERSECTION_QUESTION)
+    context = generator.contexts[0]
+    assert not INTERNAL_TERMS.search(json.dumps(context, ensure_ascii=False))
+    assert {"교집합 구현 기준", "휘도 플래시 구현 기준", "빠른 장면 전환 구현 기준"} <= set(context["sources"])
+    path = context["sources"]["PDF-ITU-1-1"]["검색 경로"][0]
+    assert path == {"유형": "교집합", "규칙": "교집합 → 휘도 플래시", "근거 카드": "ITU-1"}
+    # 키를 그대로 옮겨 쓴 답도 내부 이름 검사에 걸리지 않고, 인용은 원래 규칙 ID로 돌아가 참고 자료 목록에만 보인다.
+    assert answer["mode"] == "generated" and answer["generation_error"] is None
+    assert "O02 · 교집합 구현 기준" in titles(answer)
+    assert not INTERNAL_TERMS.search(answer["text"])
+    # 답에 돌려주는 검색 경로(evidence_paths)는 그대로 규칙 ID를 갖는다(화면·기록용, 모델 입력 아님)
+    assert any(link["rule_ids"] == ["O02", "O01"] for link in answer["evidence_paths"])
+
+
+async def test_internal_name_rejection_logs_only_the_kinds(caplog):
+    reply = "교집합은 O02 규칙의 I_LF ∩ I_ST 구간이라 따로 표시해요."
+    with caplog.at_level(logging.WARNING, logger="lumi.chat"):
+        answer = await answer_scene_question(backend(Scripted(reply)), INTERSECTION_QUESTION)
+    assert answer["mode"] == "fallback" and answer["generation_error"] == INTERNAL_REJECTED
+    logged = "\n".join(record.getMessage() for record in caplog.records)
+    assert "챗봇 생성 답변의 내부 이름: 종류=내부 변수(I_…), 집합 기호(∩·∪), 규칙 ID(O00)" in logged
+    assert "따로 표시해요" not in logged and "I_LF" not in logged      # 답 본문은 남기지 않는다
+
+
+def test_model_input_cleanup_replaces_rule_ids_and_drops_leftover_internal_sentences(caplog):
+    context = {"question": "q", "sources": {
+        "O02": {"한계": "겹친 프레임만 이 유형으로 표시합니다. I_LF ∩ I_ST로 계산합니다.", "구현": "O01과 O03 조건을 함께 봅니다."},
+        "ITU-1": {"claim": "플래시는 변화 쌍으로 정의한다."}}, "fixed_answer": ["O03의 면적 조건"]}
+    with caplog.at_level(logging.WARNING, logger="lumi.chat"):
+        view, back = chat_module.model_context(context, {"O01": "휘도 플래시", "O02": "교집합", "O03": "빠른 장면 전환"})
+    assert back == {"교집합 구현 기준": "O02", "ITU-1": "ITU-1"}
+    assert view["sources"]["교집합 구현 기준"] == {"한계": "겹친 프레임만 이 유형으로 표시합니다.",
+                                               "구현": "휘도 플래시 규칙과 빠른 장면 전환 규칙 조건을 함께 봅니다."}
+    assert view["fixed_answer"] == ["빠른 장면 전환 규칙의 면적 조건"]
+    assert context["sources"]["O02"]["한계"].endswith("I_LF ∩ I_ST로 계산합니다.")   # 원래 근거는 그대로
+    logged = [record.getMessage() for record in caplog.records]
+    assert "생성 모델 입력에서 내부 이름이 든 문장을 뺌: 종류=내부 변수(I_…) 항목=교집합 구현 기준.한계" in logged
+    assert "생성 모델 입력에서 내부 이름이 든 문장을 뺌: 종류=집합 기호(∩·∪) 항목=교집합 구현 기준.한계" in logged
+
+
+def test_card_links_are_grouped_once_per_criterion_and_role():
+    entries = [("휘도 플래시", "유효한 휘도 전이의 진폭 조건", "근거"), ("빠른 장면 전환", "유효한 휘도 전이의 진폭 조건", "근거"),
+               ("휘도 플래시", "유효한 휘도 전이의 진폭 조건", "근거"), ("휘도 플래시", "1초 안의 교대 전이 수", "근거"),
+               ("빠른 장면 전환", "화면 대부분이 함께 바뀐 면적", "대조(표준과 다른 점)"),
+               ("정적 공간 패턴", None, "규칙 배경 참고(기준값의 근거 아님)")]
+    assert wording.link_parts(entries) == [
+        "휘도 플래시·빠른 장면 전환: 유효한 휘도 전이의 진폭 조건 근거",
+        "휘도 플래시: 1초 안의 교대 전이 수 근거",
+        "빠른 장면 전환: 화면 대부분이 함께 바뀐 면적 대조(표준과 다른 점)",
+        "정적 공간 패턴: 규칙 배경 참고(기준값의 근거 아님)"]
+    assert wording.link_parts(entries[:2], with_types=False) == ["유효한 휘도 전이의 진폭 조건 근거"]
+
+
+async def test_fallback_card_links_name_each_criterion_and_role_once():
+    answer = await answer_scene_question(backend(Failing("x")), INTERSECTION_QUESTION)
+    assert answer["mode"] == "fallback"
+    assert "(ITU-1 · 휘도 플래시·빠른 장면 전환: 유효한 휘도 전이의 진폭 조건 근거)" in answer["text"]
+    assert "(ITU-7 · 빠른 장면 전환: 화면 대부분이 함께 바뀐 면적 대조(표준과 다른 점))" in answer["text"]
+
+
+async def test_supplement_sentences_with_criterion_values_are_dropped(caplog):
+    reply = ("공간 패턴은 줄무늬처럼 반복되는 무늬가 넓게 보이는지를 봅니다. "
+             "면적 25% 초과이고 움직임 넷 중 하나라도 해당하면 움직이는 무늬예요. "
+             "루미 1.1만 무늬의 움직임을 따로 확인하고, 근거 ITU-4는 무늬 면적 조항이에요.")
+    with caplog.at_level(logging.WARNING, logger="lumi.chat"):
+        answer = await answer_scene_question(backend(Scripted(reply)), TWO_TYPE_QUESTION)
+    assert answer["mode"] == "generated"
+    fixed, supplement = answer["text"].split("\n\n", 1)
+    assert "움직이는 무늬 면적 25% 초과" in fixed                       # 기준값은 확정 문장에만
+    assert supplement == ("공간 패턴은 줄무늬처럼 반복되는 무늬가 넓게 보이는지를 봅니다. "
+                          "루미 1.1만 무늬의 움직임을 따로 확인하고, 근거 ITU-4는 무늬 면적 조항이에요.")
+    assert "챗봇 보충 설명에서 기준값이 든 문장 1개를 뺌" in [record.getMessage() for record in caplog.records]
+
+
+async def test_supplement_made_only_of_values_falls_back():
+    answer = await answer_scene_question(backend(Scripted("무늬 면적 40% 초과, 명암 쌍 6쌍 이상이에요.")), TWO_TYPE_QUESTION)
+    assert answer["mode"] == "fallback" and answer["generation_error"] == chat_module.VALUE_REJECTED
+
+
+@pytest.mark.parametrize("sentence, has_value", [
+    ("무늬 위상 이동 속도 0.5 Hz 이상", True), ("겹침 0.9 미만", True), ("밝은 화면의 대비 1/17", True),
+    ("면적 25%", True), ("6쌍", True), ("15 °/s", True), ("지속 0.5초", True), ("3회 넘게", True),
+    ("루미 1.1에서 추가된 유형", False), ("근거 ITU-4와 W05-1", False), ("LUMI11-1 코드", False), ("두 유형이 겹친 구간", False),
+])
+def test_criterion_values_are_recognised(sentence, has_value):
+    assert bool(chat_module.CRITERION_VALUE.search(sentence)) is has_value
+
+
+async def test_pdf_passages_are_merged_into_their_card_items(monkeypatch, tmp_path):
+    fake_pdf_search(monkeypatch)
+    research = load_research_graph()
+    answer = await answer_scene_question(pdf_backend(Echoing(""), tmp_path), INTERSECTION_QUESTION)
+    shown = titles(answer)
+    assert not any(title.startswith("테스트 문서") for title in shown)   # 구절 항목은 따로 나오지 않는다
+    assert research.source_link("ITU-1")["title"] + " · 구절: Annex 1 · Guideline 1(5쪽) [근거]" in shown
+    assert research.source_link("ITU-7")["title"] + " · 구절: Annex 1 · Guideline 1(5쪽) [대조(표준과 다른 점)]" in shown
+    assert research.source_link("JOR-4")["title"] + " · 구절: Table 1(7쪽) [근거·대조(표준과 다른 점)]" in shown
+    assert all(title.count(" [") <= 1 for title in shown)                 # 역할 표시는 항목마다 하나
+    assert len(shown) == len(set(shown))
+
+
+def test_static_pattern_caveat_is_plain(kg):
+    caveat = wording.rule_plain(kg, "정적 공간 패턴", None, "O07")["caveat"]
+    assert "루미 1.0은 무늬가 일정 시간 이어지는지만 보고 움직이는지는 따로 확인하지 않아서" in caveat
+    assert "보장" not in caveat and not INTERNAL_TERMS.search(caveat)

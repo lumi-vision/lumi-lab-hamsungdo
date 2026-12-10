@@ -194,6 +194,55 @@ def role_tags(kg: KnowledgeGraph, hazard_types: list[str], engine: str | None = 
     return {card: [word for word in ROLE_SEQUENCE if word in words] for card, words in found.items()}
 
 
+def card_links(kg: KnowledgeGraph, hazard_types: list[str],
+               engine: str | None = None) -> dict[str, list[tuple[str, str | None, str]]]:
+    """근거 카드 → (기준의 유형, 기준 이름, 역할) 목록. 버전·유형을 여러 번 지나도 같은 조합은 한 번만 넣는다.
+
+    기준 이름 끝의 괄호 설명은 뺀다(빠른 장면 전환의 "진폭 조건(휘도 플래시와 같은 전이를 쓴다)"는 휘도 플래시의
+    "진폭 조건"과 같은 이름으로 묶인다). 규칙 배경 참고는 기준 이름이 None이다.
+    """
+    links: dict[str, list[tuple[str, str | None, str]]] = {}
+
+    def add(card: str, entry: tuple[str, str | None, str]) -> None:
+        known = links.setdefault(card, [])
+        if entry not in known:
+            known.append(entry)
+
+    for hazard_type in hazard_types:
+        for item in _checking(kg, hazard_type, engine):
+            for rule in kg.kg_trace(hazard_type, item["name"])["rules"]:
+                for criterion in rule["criteria"]:
+                    name = re.sub(r"\s*\([^()]*\)$", "", criterion["text"])
+                    for claim in criterion["claims"]:
+                        add(claim["id"], (rule["hazard_type"], name, ROLE_WORDS.get(claim["role"], "연결")))
+                for claim in rule["rule_references"]:
+                    add(claim["id"], (rule["hazard_type"], None, RULE_REFERENCE_WORD))
+    return links
+
+
+def link_parts(entries: list[tuple[str, str | None, str]], with_types: bool = True) -> list[str]:
+    """카드 하나의 기준 연결을 짧은 묶음으로: 같은 기준·역할에 이어진 유형을 모으고, 같은 유형·역할의 기준을 모은다.
+
+    예: [("휘도 플래시", "진폭 조건", "근거"), ("빠른 장면 전환", "진폭 조건", "근거")]
+        → ["휘도 플래시·빠른 장면 전환: 진폭 조건 근거"]. with_types=False(유형이 하나인 질문)이면 유형을 붙이지 않는다.
+    """
+    by_criterion: dict[tuple[str | None, str], list[str]] = {}
+    for hazard, criterion, role in entries:
+        types = by_criterion.setdefault((criterion, role), [])
+        if hazard not in types:
+            types.append(hazard)
+    groups: dict[tuple[tuple[str, ...], str], list[str]] = {}
+    for (criterion, role), types in by_criterion.items():
+        names = groups.setdefault((tuple(types), role), [])
+        if criterion and criterion not in names:
+            names.append(criterion)
+    parts = []
+    for (types, role), names in groups.items():
+        text = f"{', '.join(names)} {role}" if names else role
+        parts.append(f"{'·'.join(types)}: {text}" if with_types else text)
+    return parts
+
+
 def rule_plain(kg: KnowledgeGraph, hazard_type: str, engine: str | None = None,
                rule_id: str | None = None) -> dict[str, str]:
     """규칙의 쉬운 말 설명 {summary, caveat}(매핑 원본). 사용자에게 보이는 답에 내부 변수 대신 쓴다."""
