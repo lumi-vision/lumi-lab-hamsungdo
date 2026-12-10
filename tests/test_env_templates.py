@@ -48,6 +48,10 @@ def test_filled_secret_is_found(line, name):
     "LUMI_ALLOWED_DIRS=media;web_player/data/videos",
     "LUMI_MCP_URL=http://127.0.0.1:8000/mcp",
     "LUMI_USERNAME=lumi",
+    "LUMI_KG_BACKEND=json",
+    "NEO4J_URI=",
+    "NEO4J_DATABASE=  # 비우면 neo4j",
+    "# 주소 형식: neo4j+s://<인스턴스>.databases.neo4j.io",
     "그냥 설명 줄",
 ])
 def test_empty_secret_or_plain_setting_passes(line):
@@ -125,3 +129,36 @@ def test_pre_commit_hook_blocks_staged_secret_values(tmp_path):
     assert code != 0
     assert "web_player/.env.example:1 OPENAI_API_KEY" in err
     assert FAKE_SECRET not in err
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git이 없습니다.")
+def test_pre_commit_hook_on_the_real_template_blocks_filled_neo4j_values(tmp_path):
+    """저장소의 .env.example(Neo4j 항목 이름만, K-5)은 커밋되고, Neo4j 값 넷을 채우면 넷 다 막힌다."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    env = {**os.environ, "LUMI_HOOK_PYTHON": sys.executable}
+
+    def git(*args):
+        return subprocess.run(["git", "-c", "user.name=test", "-c", "user.email=test@example.invalid", *args],
+                              cwd=repo, env=env, capture_output=True)
+
+    assert git("init", "-q").returncode == 0
+    assert git("config", "core.hooksPath", (ROOT / ".githooks").as_posix()).returncode == 0
+    text = (ROOT / ".env.example").read_text(encoding="utf-8")
+    assert "LUMI_KG_BACKEND=json" in text
+    template = repo / ".env.example"
+    template.write_text(text, encoding="utf-8")
+    git("add", ".env.example")
+    done = git("commit", "-q", "-m", "양식")
+    assert done.returncode == 0, done.stderr.decode("utf-8", errors="replace")
+    filled = {"NEO4J_URI": "neo4j+s://abcd1234.databases.neo4j.io", "NEO4J_USERNAME": "neo4j",
+              "NEO4J_PASSWORD": FAKE_SECRET, "NEO4J_DATABASE": "neo4j"}
+    for name, value in filled.items():
+        text = text.replace(f"\n{name}=\n", f"\n{name}={value}\n")
+    template.write_text(text, encoding="utf-8")
+    git("add", ".env.example")
+    blocked = git("commit", "-q", "-m", "값이 든 양식")
+    err = blocked.stderr.decode("utf-8", errors="replace")
+    assert blocked.returncode != 0
+    assert all(f" {name}" in err for name in filled) and "LUMI_KG_BACKEND" not in err
+    assert FAKE_SECRET not in err and "abcd1234" not in err

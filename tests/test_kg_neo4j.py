@@ -3,6 +3,7 @@
 자동 테스트는 실제 Neo4j에 접속하지 않는다. 가짜 드라이버(FakeDriver)가 메모리 그래프로 이 저장소의 고정 Cypher를
 흉내 낸다(문장 첫 줄의 "// kg_sync:…", "// kg:…" 표시로 종류를 알고, 라벨·관계 이름은 문장에서 읽는다).
 - K05: 두 번 동기화해도 노드·관계 수가 같고 스냅샷과 같다. Passage에는 위치 정보만 있다. 미리보기 노드도 지운다.
+- 비교·삭제는 LUMI 표시(kg: 'lumi')가 있는 노드·관계만 한다. 표시가 없는 것은 남는다. 쓰기 전에 EXPLAIN으로 점검한다.
 - K02: 동기화한 그래프에서 json 백엔드와 neo4j 백엔드의 질의 결과가 같다(관계를 거꾸로 돌려줘도 같다).
 - 접속 정보는 루트 .env에서만 읽고, 비밀번호는 출력·로그·문장에 나오지 않는다.
 
@@ -69,16 +70,22 @@ class FakeSession:
 
 
 class FakeDriver:
-    """메모리 그래프. 노드·관계는 내부 번호로 둔다(같은 id 속성의 노드가 둘일 수 있다: 미리보기 노드 등)."""
+    """메모리 그래프. 노드·관계는 내부 번호로 둔다(같은 id 속성의 노드가 둘일 수 있다: 미리보기·다른 사람 노드 등).
+
+    LUMI 표시(kg: 'lumi')는 실제 Cypher처럼 다룬다: 동기화 문장은 표시가 있는 노드·관계만 비교·삭제하고,
+    백엔드 질의는 표시가 있는 노드·관계만 따라간다. EXPLAIN 문장은 실행하지 않고 기록만 한다.
+    """
 
     def __init__(self, reverse=True):
         self.nodes: dict[int, dict] = {}
         self.rels: dict[int, dict] = {}
         self.constraints: dict[str, str] = {}
         self.statements: list[tuple[str, dict, str | None]] = []
+        self.explained: list[str] = []
         self.reverse = reverse          # 결과 순서를 거꾸로 돌려준다(Neo4j는 순서를 보장하지 않는다)
         self.closed = False
         self.fail: Exception | None = None
+        self.explain_error: Exception | None = None
         self._ids = itertools.count(1)
 
     # 드라이버 API ------------------------------------------------------------------------------------------------
@@ -115,7 +122,7 @@ class FakeDriver:
         return len(keys)
 
     def kg_node(self, node_id):
-        found = [k for k, n in self.nodes.items() if "KG" in n["labels"] and n["props"].get("id") == node_id]
+        found = [k for k, n in self.nodes.items() if "KG" in n["labels"] and lumi(n) and n["props"].get("id") == node_id]
         return found[0] if found else None
 
     def _order(self, items):
@@ -128,16 +135,20 @@ class FakeDriver:
 
     # 고정 Cypher 흉내 --------------------------------------------------------------------------------------------
     def execute(self, statement, params):
+        if statement.startswith("EXPLAIN "):
+            if self.explain_error:
+                raise self.explain_error
+            self.explained.append(statement[len("EXPLAIN "):])
+            return []
         tag = re.match(r"// (\S+)\n", statement).group(1)
         handler = getattr(self, "q_" + tag.replace(":", "_"), None)
         assert handler, f"가짜 드라이버가 모르는 문장: {tag}"
+        for needed in MARKED.get(tag, ()):   # 이 흉내가 기대는 LUMI 표시 조건이 실제 문장에 있어야 한다
+            assert needed in statement, (tag, needed)
         return handler(statement, params)
 
     def _stale(self, ids):
-        return [k for k, n in self.nodes.items() if not ("KG" in n["labels"] and n["props"].get("id") in ids)]
-
-    def q_kg_sync_count_preview(self, statement, params):
-        return [{"count": sum(1 for n in self.nodes.values() if n["props"].get("preview") is True)}]
+        return [k for k, n in self.nodes.items() if lumi(n) and n["props"].get("id") not in ids]
 
     def q_kg_sync_delete_preview(self, statement, params):
         return [{"count": self.detach_delete(k for k, n in self.nodes.items() if n["props"].get("preview") is True)}]
@@ -151,7 +162,7 @@ class FakeDriver:
 
     def q_kg_sync_delete_relabeled(self, statement, params):
         wrong = [k for row in params["rows"] for k, n in self.nodes.items()
-                 if "KG" in n["labels"] and n["props"].get("id") == row["id"]
+                 if "KG" in n["labels"] and lumi(n) and n["props"].get("id") == row["id"]
                  and not (row["label"] in n["labels"] and len(n["labels"]) == 2)]
         return [{"count": self.detach_delete(set(wrong))}]
 
@@ -165,9 +176,10 @@ class FakeDriver:
         return []
 
     def q_kg_sync_merge_nodes(self, statement, params):
-        label = re.search(r"MERGE \(n:KG:(\w+) \{id: row\.id\}\)", statement).group(1)
+        label = re.search(r"MERGE \(n:KG:(\w+) \{id: row\.id, kg: 'lumi'\}\)", statement).group(1)
         for row in params["rows"]:
-            found = [k for k, n in self.nodes.items() if {"KG", label} <= n["labels"] and n["props"].get("id") == row["id"]]
+            found = [k for k, n in self.nodes.items()
+                     if {"KG", label} <= n["labels"] and lumi(n) and n["props"].get("id") == row["id"]]
             if not found:
                 for constrained in self.constraints.values():
                     if constrained in {"KG", label} and any(constrained in n["labels"] and n["props"].get("id") == row["id"]
@@ -175,13 +187,13 @@ class FakeDriver:
                         raise ConstraintError(f"{constrained}.id 고유 제약 위반: {row['id']}")
                 found = [self.add_node({"KG", label}, {})]
             for key in found:
-                self.nodes[key]["props"] = {**copy.deepcopy(row["props"]), "id": row["id"]}
+                self.nodes[key]["props"] = {**copy.deepcopy(row["props"]), "id": row["id"], "kg": "lumi"}
         return [{"count": len(params["rows"])}]
 
     def q_kg_sync_dedupe_edges(self, statement, params):
         groups: dict[str, list[int]] = {}
         for key, rel in self.rels.items():
-            if rel["props"].get("key") is not None:
+            if lumi(rel) and rel["props"].get("key") is not None:
                 groups.setdefault(rel["props"]["key"], []).append(key)
         extra = [key for keys in groups.values() for key in keys[1:]]
         for key in extra:
@@ -189,48 +201,56 @@ class FakeDriver:
         return [{"count": len(extra)}]
 
     def q_kg_sync_delete_stale_edges(self, statement, params):
-        stale = [k for k, rel in self.rels.items() if rel["props"].get("key") not in params["keys"]]
+        stale = [k for k, rel in self.rels.items() if lumi(rel) and rel["props"].get("key") not in params["keys"]]
         for key in stale:
             del self.rels[key]
         return [{"count": len(stale)}]
 
     def q_kg_sync_merge_edges(self, statement, params):
-        kind = re.search(r"MERGE \(a\)-\[r:`(\w+)` \{key: row\.key\}\]->\(b\)", statement).group(1)
+        kind = re.search(r"MERGE \(a\)-\[r:`(\w+)` \{key: row\.key, kg: 'lumi'\}\]->\(b\)", statement).group(1)
         count = 0
         for row in params["rows"]:
             start, end = self.kg_node(row["source"]), self.kg_node(row["target"])
             if start is None or end is None:
                 continue
             found = [k for k, rel in self.rels.items() if rel["type"] == kind and rel["start"] == start
-                     and rel["end"] == end and rel["props"].get("key") == row["key"]]
+                     and rel["end"] == end and lumi(rel) and rel["props"].get("key") == row["key"]]
             for key in found or [self.add_rel(kind, start, end, {})]:
-                self.rels[key]["props"] = {**copy.deepcopy(row["props"]), "key": row["key"], "seq": row["seq"]}
+                self.rels[key]["props"] = {**copy.deepcopy(row["props"]), "key": row["key"], "seq": row["seq"],
+                                           "kg": "lumi"}
                 count += 1
         return [{"count": count}]
 
     def q_kg_sync_read_nodes(self, statement, params):
-        return [{"id": n["props"].get("id"), "kg": "KG" in n["labels"], "labels": sorted(n["labels"] - {"KG"}),
-                 "props": n["props"]} for n in self._order(self.nodes.values())]
+        return [{"id": n["props"].get("id"), "kg_label": "KG" in n["labels"], "labels": sorted(n["labels"] - {"KG"}),
+                 "props": n["props"]} for n in self._order(self.nodes.values()) if lumi(n)]
 
     def q_kg_sync_read_edges(self, statement, params):
         return [{"source": self.nodes[rel["start"]]["props"].get("id"), "type": rel["type"],
                  "target": self.nodes[rel["end"]]["props"].get("id"), "props": rel["props"]}
-                for rel in self._order(self.rels.values())]
+                for rel in self._order(self.rels.values()) if lumi(rel)]
+
+    def q_kg_sync_unmarked_nodes(self, statement, params):
+        return [{"count": sum(1 for n in self.nodes.values() if not lumi(n))}]
+
+    def q_kg_sync_unmarked_edges(self, statement, params):
+        return [{"count": sum(1 for rel in self.rels.values() if not lumi(rel))}]
 
     def _subgraph(self, statement, starts):
-        types_text, depth = re.search(r"MATCH \(start\)-\[:([`A-Z_|]+)\*0\.\.(\d+)\]->\(n:KG\)", statement).groups()
+        types_text, depth = re.search(r"MATCH p = \(start\)-\[:([`A-Z_|]+)\*0\.\.(\d+)\]->", statement).groups()
         types = set(types_text.replace("`", "").split("|"))
+        usable = [rel for rel in self.rels.values() if rel["type"] in types and lumi(rel)]
+        starts = [k for k in starts if lumi(self.nodes[k])]
         reached, frontier = set(starts), set(starts)
         for _ in range(int(depth)):
-            frontier = {rel["end"] for rel in self.rels.values() if rel["start"] in frontier and rel["type"] in types
-                        and "KG" in self.nodes[rel["end"]]["labels"]} - reached
+            frontier = {rel["end"] for rel in usable if rel["start"] in frontier
+                        and {"KG"} <= self.nodes[rel["end"]]["labels"] and lumi(self.nodes[rel["end"]])} - reached
             reached |= frontier
         rows = []
         for key in self._order(sorted(reached)):
             node = self.nodes[key]
             out = [{"type": rel["type"], "target": self.nodes[rel["end"]]["props"]["id"], "props": rel["props"]}
-                   for rel in self._order(self.rels.values())
-                   if rel["start"] == key and rel["type"] in types and rel["end"] in reached]
+                   for rel in self._order(usable) if rel["start"] == key and rel["end"] in reached]
             rows.append({"id": node["props"]["id"], "labels": sorted(node["labels"] - {"KG"}), "props": node["props"],
                          "out": out})
         return rows
@@ -245,6 +265,24 @@ class FakeDriver:
     def q_kg_sources(self, statement, params):
         return self._subgraph(statement, [k for k, n in self.nodes.items()
                                           if "KG" in n["labels"] and n["props"].get("id") in params["ids"]])
+
+
+SUBGRAPH_MARKS = ("(start:KG", "kg: 'lumi'})", "->(n:KG {kg: 'lumi'})", "rel.kg = 'lumi'", "{kg: 'lumi'}]->(b)")
+MARKED = {
+    "kg_sync:stale_nodes": ("n.kg = 'lumi'",), "kg_sync:delete_stale_nodes": ("n.kg = 'lumi'",),
+    "kg_sync:delete_relabeled": ("MATCH (n:KG {id: row.id, kg: 'lumi'})",),
+    "kg_sync:merge_nodes": ("{id: row.id, kg: 'lumi'}", "n.kg = 'lumi'"),
+    "kg_sync:dedupe_edges": ("r.kg = 'lumi'",), "kg_sync:delete_stale_edges": ("r.kg = 'lumi'",),
+    "kg_sync:merge_edges": ("(a:KG {id: row.source, kg: 'lumi'})", "(b:KG {id: row.target, kg: 'lumi'})",
+                            "{key: row.key, kg: 'lumi'}", "r.kg = 'lumi'"),
+    "kg_sync:read_nodes": ("n.kg = 'lumi'",), "kg_sync:read_edges": ("r.kg = 'lumi'",),
+    "kg:engines": SUBGRAPH_MARKS, "kg:hazard": SUBGRAPH_MARKS, "kg:sources": SUBGRAPH_MARKS,
+}
+
+
+def lumi(item):
+    """LUMI 표시(kg: 'lumi')가 있는 노드·관계인지."""
+    return item["props"].get("kg") == "lumi"
 
 
 # --- 준비 --------------------------------------------------------------------------------------------------------
@@ -310,8 +348,10 @@ def test_sync_removes_preview_stale_relabeled_nodes_and_stale_edges(snapshot):
     driver.add_rel("HAS_RULE", hazard, claim, {})
     kg_sync.sync(driver, "neo4j", snapshot)
     # 스냅샷에 없는 노드, 라벨이 바뀐 노드, 스냅샷에 없는 관계, 속성이 바뀐 관계, 겹친 관계
-    gone = driver.add_node({"KG", "Rule"}, {"id": "rule:O99"})
-    driver.add_rel("COMBINES", gone, driver.kg_node("rule:O01"), {"key": "old", "seq": 0})
+    gone = driver.add_node({"KG", "Rule"}, {"id": "rule:O99", "kg": "lumi"})
+    driver.add_rel("COMBINES", gone, driver.kg_node("rule:O01"), {"key": "old", "seq": 0, "kg": "lumi"})
+    driver.add_rel("CITES", driver.kg_node("claim:ITU-1"), driver.kg_node("claim:ITU-2"),
+                   {"key": "old-2", "seq": 1, "kg": "lumi"})
     relabeled = driver.kg_node(next(n["id"] for n in snapshot["nodes"] if n["label"] == "Metric"))
     driver.nodes[relabeled]["labels"] = {"KG", "Parameter"}
     first_rel = next(iter(driver.rels))
@@ -323,6 +363,7 @@ def test_sync_removes_preview_stale_relabeled_nodes_and_stale_edges(snapshot):
     report = kg_sync.sync(driver, "neo4j", snapshot)
     assert report["preview_deleted"] == 0 and report["stale_nodes"] == {"Rule": 1}
     assert report["relabeled_deleted"] == 1 and report["duplicate_edges_deleted"] == 1
+    assert report["stale_edges_deleted"] == 1
     assert driver.counts() == snapshot_counts(snapshot)
     assert kg_sync.compare(driver, "neo4j", snapshot) == []
 
@@ -331,11 +372,60 @@ def test_first_sync_reports_and_deletes_preview_nodes(snapshot):
     driver = FakeDriver()
     for index in range(3):
         driver.add_node({"Passage"}, {"id": f"passage:X#{index}", "preview": True, "start": "x"})
-    driver.add_node({"Other"}, {"name": "스냅샷 밖 노드"})
     report = kg_sync.sync(driver, "neo4j", snapshot)
-    assert report["preview_deleted"] == 3 and report["stale_nodes"] == {"Other": 1}
+    assert report["preview_deleted"] == 3 and report["stale_nodes"] == {}
     assert not any(n["props"].get("preview") for n in driver.nodes.values())
     assert kg_sync.compare(driver, "neo4j", snapshot) == []
+
+
+def test_unmarked_nodes_and_relations_are_left_alone(snapshot, kg_json):
+    # 같은 인스턴스에 다른 사람이 둔 노드·관계(LUMI 표시 없음): 스냅샷에 없어도 지우지 않고, 비교·질의에도 섞지 않는다
+    driver = FakeDriver()
+    other = driver.add_node({"Other"}, {"name": "다른 프로젝트"})
+    foreign_rule = driver.add_node({"Rule"}, {"id": "rule:O99"})
+    foreign_kg = driver.add_node({"KG", "Claim"}, {"id": "claim:FOREIGN"})
+    driver.add_rel("NOTE", other, foreign_rule, {})
+    first = kg_sync.sync(driver, "neo4j", snapshot)
+    criterion = driver.kg_node("criterion:O07.area")
+    unlinked = driver.kg_node("claim:JOR-4")                    # 이 기준과 연결되지 않은 카드
+    driver.add_rel("SUPPORTED_BY", criterion, unlinked, {})     # 백엔드가 따라가는 종류지만 표시가 없는 관계
+    driver.add_rel("NOTE", driver.kg_node("hazard:red_flash"), other, {})
+    second = kg_sync.sync(driver, "neo4j", snapshot)
+    for report in (first, second):
+        assert report["stale_nodes"] == {} and report["stale_edges_deleted"] == 0
+        assert report["relabeled_deleted"] == 0 and report["duplicate_edges_deleted"] == 0
+    assert {other, foreign_rule, foreign_kg} <= set(driver.nodes)
+    assert sum(1 for rel in driver.rels.values() if not lumi(rel)) == 3
+    assert kg_sync.compare(driver, "neo4j", snapshot) == []
+    assert kg_sync.unmarked(driver, "neo4j") == {"nodes": 3, "edges": 3}
+    kg = Neo4jKnowledgeGraph(driver, "neo4j")
+    assert kg.kg_get_sources("O07.area") == kg_json.kg_get_sources("O07.area")
+    assert kg.kg_trace("정적 공간 패턴", "lumi-1.1") == kg_json.kg_trace("정적 공간 패턴", "lumi-1.1")
+    assert kg.engines() == kg_json.engines()
+
+
+def test_unmarked_node_with_a_lumi_id_stops_the_sync_instead_of_taking_it_over(snapshot, tmp_path, capsys):
+    driver = FakeDriver()
+    foreign = driver.add_node({"KG", "HazardType"}, {"id": "hazard:red_flash", "label": "남의 노드"})
+    with pytest.raises(ConstraintError):
+        kg_sync.sync(driver, "neo4j", snapshot)
+    assert driver.nodes[foreign]["props"] == {"id": "hazard:red_flash", "label": "남의 노드"}
+    env = write_env(tmp_path, NEO4J_URI="neo4j+s://a", NEO4J_USERNAME="kg", NEO4J_PASSWORD=PASSWORD)
+    assert kg_sync.main([], connect=lambda s: driver, env_file=env) == 1
+    err = capsys.readouterr().err
+    assert "Neo4j 작업 중 오류(ConstraintError" in err and PASSWORD not in err
+    assert driver.nodes[foreign]["props"]["label"] == "남의 노드"
+
+
+def test_statement_errors_found_by_explain_stop_before_any_write(snapshot, tmp_path, capsys):
+    env = write_env(tmp_path, NEO4J_URI="neo4j+s://a", NEO4J_USERNAME="kg", NEO4J_PASSWORD=PASSWORD)
+    driver = FakeDriver()
+    driver.add_node({"Rule"}, {"id": "rule:O01", "preview": True})
+    driver.explain_error = SyntaxError("Invalid input")
+    assert kg_sync.main([], connect=lambda s: driver, env_file=env) == 1
+    assert "Neo4j 작업 중 오류(SyntaxError" in capsys.readouterr().err
+    assert driver.statements and all(s.startswith("EXPLAIN ") for s, _, _ in driver.statements)
+    assert len(driver.nodes) == 1                                   # 미리보기 노드도 지우지 않았다
 
 
 def test_passage_nodes_carry_location_only(snapshot):
@@ -346,7 +436,7 @@ def test_passage_nodes_carry_location_only(snapshot):
     assert len(sent) == snapshot_counts(snapshot)[0]["Passage"]
     assert all(set(row["props"]) <= kg_sync.PASSAGE_FIELDS for row in sent)          # 보내는 행에 본문이 없다
     stored = [n for n in driver.nodes.values() if "Passage" in n["labels"]]
-    assert all(set(n["props"]) - {"id"} <= kg_sync.PASSAGE_FIELDS for n in stored)
+    assert all(set(n["props"]) - {"id", "kg"} <= kg_sync.PASSAGE_FIELDS for n in stored)
     assert all(len(n["props"][key]) <= kg_sync.PHRASE_LIMIT for n in stored for key in ("start", "end"))
     # 본문 필드가 든 스냅샷은 동기화하지 않는다
     edited = copy.deepcopy(snapshot)
@@ -365,12 +455,15 @@ def test_validate_rejects_excluded_cards_and_values_neo4j_cannot_store(snapshot)
     node["props"]["nested"] = {"a": 1}
     node["props"]["empty"] = None
     node["props"]["mixed"] = [1, "a"]
+    node["props"]["kg"] = "lumi"
+    node["props"]["preview"] = True
     edge = edited["edges"][0]
     edge["props"]["seq"] = 3
     errors = kg_sync.validate(edited)
     assert any("제외한 근거 카드" in e for e in errors)
     assert sum("넣을 수 없는 속성 값" in e for e in errors) == 3
-    assert any("seq는 동기화가 쓴다" in e for e in errors)
+    assert any("seq는 동기화가 쓴다" in e for e in errors) and any("kg는 동기화가 쓴다" in e for e in errors)
+    assert any("preview: true" in e for e in errors)
 
 
 def test_edge_keys_separate_relations_that_differ_only_in_properties(snapshot):
@@ -549,17 +642,27 @@ def test_kg_sync_command_never_prints_the_password(tmp_path, capsys, caplog, sna
         dry = capsys.readouterr().out
         assert kg_sync.main([], connect=lambda s: driver, env_file=env) == 0
         synced_out = capsys.readouterr()
+        sync_statements = list(driver.statements)
         assert kg_sync.main(["--check"], connect=lambda s: driver, env_file=env) == 0
         checked = capsys.readouterr()
     assert "접속하지 않았습니다" in dry and f"스냅샷 노드: 모두 {len(snapshot['nodes'])}개" in dry
     assert "지운 미리보기 노드(preview: true): 1개" in synced_out.out and "Neo4j가 스냅샷과 같습니다." in synced_out.out
     assert "Neo4j가 스냅샷과 같습니다." in checked.out and driver.closed
+    assert "사전 점검(EXPLAIN): 문장" in synced_out.out
+    assert "LUMI 표시가 없는 노드·관계(건드리지 않음): 노드 0개 · 관계 0개" in synced_out.out
     printed = dry + synced_out.out + synced_out.err + checked.out + checked.err + caplog.text
     assert PASSWORD not in printed and "secret-host" not in printed
     assert not any(PASSWORD in json.dumps(params) or PASSWORD in statement for statement, params, _ in driver.statements)
+    # 쓰기 전에 문장마다 EXPLAIN으로 점검했다(고유 제약 문장 빼고)
+    first_write = next(i for i, (s, _, _) in enumerate(sync_statements) if not s.startswith("EXPLAIN "))
+    assert all(not s.startswith("EXPLAIN ") for s, _, _ in sync_statements[first_write:])
+    writes = [s for s, _, _ in sync_statements[first_write:] if "kg_sync:constraint" not in s
+              and not s.startswith(("// kg_sync:read", "// kg_sync:unmarked"))]
+    assert writes and {kg_sync.explain_text(s)[len("EXPLAIN "):] for s in writes} <= set(driver.explained)
+    assert {kg_sync.explain_text(q)[len("EXPLAIN "):] for q in READ_QUERIES} <= set(driver.explained)
     # --check는 읽기만 한다
-    reads = [re.match(r"// (\S+)", s).group(1) for s, _, _ in driver.statements[-2:]]
-    assert reads == ["kg_sync:read_nodes", "kg_sync:read_edges"]
+    reads = [re.match(r"// (\S+)", s).group(1) for s, _, _ in driver.statements[len(sync_statements):]]
+    assert reads == ["kg_sync:read_nodes", "kg_sync:read_edges", "kg_sync:unmarked_nodes", "kg_sync:unmarked_edges"]
 
 
 def test_kg_sync_command_reports_a_paused_instance(tmp_path, capsys):

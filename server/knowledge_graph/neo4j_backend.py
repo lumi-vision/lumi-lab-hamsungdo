@@ -3,6 +3,7 @@
 - 읽기만 한다. Neo4j에 쓰는 코드는 scripts/kg_sync.py뿐이다(원본은 git의 JSON/YAML, Neo4j는 스냅샷을 옮긴 조회 저장소).
 - Cypher는 아래 고정 질의 3개뿐이다(엔진 버전, 위험 유형에서 따라가기, 출처 ID에서 따라가기). 입력은 매개변수로만
   넘기고, 원시 Cypher를 받는 입구는 없다.
+- LUMI 표시(kg: 'lumi')가 있는 노드·관계만 읽는다. 같은 인스턴스에 다른 노드·관계가 있어도 결과에 섞이지 않는다.
 - 고정 질의는 시작 노드에서 정해진 관계만 따라간 부분 그래프(노드·관계)를 돌려준다. 결과 모양은 json 백엔드와 같은
   코드(JsonKnowledgeGraph)로 만든다. 관계는 동기화 때 넣은 스냅샷 순서(seq)로 다시 줄 세운다. 그래서 Neo4j가
   스냅샷과 같으면 두 백엔드의 결과가 같다(K02).
@@ -27,6 +28,8 @@ log = logging.getLogger("lumi.kg")
 ENV_FILE = ".env"
 DEFAULT_DATABASE = "neo4j"
 KG_LABEL = "KG"            # 동기화한 노드 모두에 붙는 공통 라벨(노드 종류 라벨과 함께)
+MARK_KEY, MARK_VALUE = "kg", "lumi"   # LUMI가 만든 노드·관계의 표시. 동기화는 이 표시가 있는 것만 비교·삭제한다
+MARK = f"{MARK_KEY}: '{MARK_VALUE}'"  # Cypher 속성 맵 안의 표기
 PAUSED_HINT = ("AuraDB Free는 3일 동안 쓰지 않으면 일시 정지됩니다. Aura 콘솔(console.neo4j.io)에서 인스턴스를 "
                "재개한 뒤 다시 시도하세요.")
 
@@ -42,18 +45,21 @@ def _subgraph_query(tag: str, start: str, types: tuple[str, ...]) -> str:
     relations = "|".join(f"`{kind}`" for kind in types)   # IN처럼 Cypher 낱말과 같은 관계 이름도 있어 따옴표로 감싼다
     return (f"// {tag}\n"
             f"{start}\n"
-            f"MATCH (start)-[:{relations}*0..{MAX_DEPTH}]->(n:{KG_LABEL})\n"
+            f"MATCH p = (start)-[:{relations}*0..{MAX_DEPTH}]->(n:{KG_LABEL} {{{MARK}}})\n"
+            f"WHERE all(rel IN relationships(p) WHERE rel.{MARK_KEY} = '{MARK_VALUE}')\n"
             "WITH collect(DISTINCT n) AS reached\n"
             "UNWIND reached AS a\n"
-            f"OPTIONAL MATCH (a)-[r:{relations}]->(b:{KG_LABEL}) WHERE b IN reached\n"
+            f"OPTIONAL MATCH (a)-[r:{relations} {{{MARK}}}]->(b) WHERE b IN reached\n"
             f"RETURN a.id AS id, [l IN labels(a) WHERE l <> '{KG_LABEL}'] AS labels, properties(a) AS props,\n"
             "       collect(CASE WHEN r IS NULL THEN NULL\n"
             "               ELSE {type: type(r), target: b.id, props: properties(r)} END) AS out")
 
 
-ENGINES_QUERY = _subgraph_query("kg:engines", f"MATCH (start:{KG_LABEL}:EngineVersion)", ENGINE_TYPES)
-HAZARD_QUERY = _subgraph_query("kg:hazard", f"MATCH (start:{KG_LABEL}:HazardType {{label: $hazard}})", TRACE_TYPES)
-SOURCES_QUERY = _subgraph_query("kg:sources", f"MATCH (start:{KG_LABEL}) WHERE start.id IN $ids", SOURCE_TYPES)
+ENGINES_QUERY = _subgraph_query("kg:engines", f"MATCH (start:{KG_LABEL}:EngineVersion {{{MARK}}})", ENGINE_TYPES)
+HAZARD_QUERY = _subgraph_query("kg:hazard", f"MATCH (start:{KG_LABEL}:HazardType {{label: $hazard, {MARK}}})",
+                               TRACE_TYPES)
+SOURCES_QUERY = _subgraph_query("kg:sources", f"MATCH (start:{KG_LABEL} {{{MARK}}}) WHERE start.id IN $ids",
+                                SOURCE_TYPES)
 READ_QUERIES = (ENGINES_QUERY, HAZARD_QUERY, SOURCES_QUERY)
 
 
@@ -112,12 +118,11 @@ def subgraph(rows: list[dict]) -> tuple[dict[str, dict], dict[str, tuple[int, di
         if len(labels) != 1:
             raise KGBackendError(f"Neo4j 노드의 라벨이 스냅샷과 다릅니다: {row['id']}. "
                                  "python scripts/kg_sync.py로 다시 동기화하세요.")
-        props = dict(row["props"])
-        props.pop("id", None)
+        props = {key: value for key, value in row["props"].items() if key not in ("id", MARK_KEY)}
         nodes[row["id"]] = {"id": row["id"], "label": labels[0], "props": props}
         for relation in row["out"]:
-            props = dict(relation["props"])
-            key, seq = props.pop("key", None), props.pop("seq", None)
+            props = {key: value for key, value in relation["props"].items() if key not in ("key", "seq", MARK_KEY)}
+            key, seq = relation["props"].get("key"), relation["props"].get("seq")
             if key is None or seq is None:
                 raise KGBackendError("Neo4j 관계에 동기화 표시(key·seq)가 없습니다. "
                                      "python scripts/kg_sync.py로 다시 동기화하세요.")
