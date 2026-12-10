@@ -27,6 +27,7 @@ from typing import Any
 from server.hazard_subtitles.contracts import (
     HAZARD_LABELS, DescribedHazard, SubtitleResult, build_cues, clean_description,
 )
+from shared.korean import josa
 from shared.schemas import MediaMetadata
 
 from .config import PipelineConfig, SubtitlesConfig
@@ -104,9 +105,9 @@ def find_banned(text: str, phrases: Sequence[str]) -> str | None:
 def check_line(text: str, max_chars: int, banned_phrases: Sequence[str], name: str) -> str:
     line = normalize_line(text)
     if not line:
-        raise SubtitleError(f"{name}이(가) 비어 있습니다.")
+        raise SubtitleError(f"{josa(name, '이/가')} 비어 있습니다.")
     if len(line) > max_chars:
-        raise SubtitleError(f"{name}이(가) {max_chars}자를 넘습니다({len(line)}자).")
+        raise SubtitleError(f"{josa(name, '이/가')} {max_chars}자를 넘습니다({len(line)}자).")
     banned = find_banned(line, banned_phrases)
     if banned is not None:
         raise SubtitleError(f"{name}에 금지 표현({banned})이 있습니다.")

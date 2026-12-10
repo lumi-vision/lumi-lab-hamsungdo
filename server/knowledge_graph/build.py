@@ -27,7 +27,7 @@ from pathlib import Path
 import yaml
 
 from server.hazard_subtitles.research_graph import ResearchGraph
-from server.knowledge_graph.graph import SNAPSHOT_FILE
+from server.knowledge_graph.graph import EXCLUDED_CLAIMS, INTERNAL_TERMS, SNAPSHOT_FILE
 from shared.config import PROJECT_ROOT
 
 MAPPING_FILE = "config/kg_mapping.yaml"
@@ -39,12 +39,12 @@ JSON_SOURCES = {
 }
 PROVENANCE = ("standard_as_is", "standard_interpreted", "lumi_design")
 COMBINE = ("all", "any")
-# 사용자 지시: 매핑하지 않고 그래프에도 넣지 않는다(출처 유형이 없고 옛 Notion 카드 필드가 남아 있다).
-EXCLUDED_CLAIMS = ("W79-1", "W79-2")
+# EXCLUDED_CLAIMS(graph.py): 사용자 지시로 매핑하지 않고 그래프에도 넣지 않는 카드(출처 유형이 없고 옛 카드 필드가 남아 있다).
 PHRASE_LIMIT = 40  # 구절 시작·끝 문구는 위치를 찾는 짧은 문구만 넣는다(본문을 올리지 않는다)
 CRITERION_KEYS = {"id", "text", "parameters", "provenance", "combine", "claims", "reference", "contrast",
                   "formulas", "added_from", "note", "metrics"}
-RULE_KEYS = {"criteria", "reference", "added_sources", "unlinked"}
+RULE_KEYS = {"criteria", "reference", "added_sources", "unlinked", "summary", "caveat"}
+PLAIN_KEYS = ("summary", "caveat")   # 규칙마다 꼭 있어야 하는 쉬운 말 설명(사용자에게 보인다)
 PARAMETER_KEYS = {"label", "op", "unit", "metrics", "assumes", "sources"}
 ASSUMPTION_KEYS = {"text", "viewing_fields", "profile_defaults"}
 NO_REASON = "이유를 적지 않음"
@@ -471,6 +471,14 @@ def build_snapshot(root=PROJECT_ROOT, mapping=None, sources=None):
             continue
         for key in sorted(rule_map.keys() - RULE_KEYS):
             problems.append(f"규칙 {rule_id}: 알 수 없는 항목 {key}")
+        for key in PLAIN_KEYS:   # 답변 문장에 쓰는 쉬운 말 설명: 내부 변수·연산 기호·규칙 ID 없이
+            text = rule_map.get(key)
+            if not isinstance(text, str) or not text.strip():
+                problems.append(f"규칙 {rule_id}: {key}(쉬운 말 설명)가 없습니다")
+            elif INTERNAL_TERMS.search(text):
+                problems.append(f"규칙 {rule_id}: {key}에 내부 이름이 있습니다({INTERNAL_TERMS.search(text).group(0)})")
+            else:
+                g.nodes[f"rule:{rule_id}"]["props"][key] = text.strip()
         checking = [name for name, engine in engines.items() if rule["label"] in engine["types"]]
         if engines and not checking:
             problems.append(f"규칙 {rule_id}: '{rule['label']}' 유형을 검사하는 엔진이 없습니다")

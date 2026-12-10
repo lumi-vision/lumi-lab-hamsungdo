@@ -7,6 +7,8 @@
   lumi_design → "LUMI가 정한 값".
 - 비교 방향(op): > 초과, >= 이상, < 미만, <= 이하. within은 시간 창의 길이다.
 - 값은 그 구간을 분석한 엔진 버전의 값이다. 버전을 모르면 그 유형을 검사하는 버전들의 값을 쓰고, 같으면 한 번만 쓴다.
+- 사용자에게 보이는 문장에는 규칙 ID(O01 등)·내부 변수를 쓰지 않는다(graph.INTERNAL_TERMS). 규칙 ID는 참고 자료 목록에만.
+- 출처 문장(source_lines)과 버전 비교 문장(version_lines)은 답변 앞에 그대로 붙는 확정 문장이다(K-4 보완).
 """
 
 from __future__ import annotations
@@ -18,6 +20,10 @@ from .graph import KnowledgeGraph
 
 ROLE_WORDS = {"support": "근거", "reference": "참고", "contrast": "대조(표준과 다른 점)"}
 RULE_REFERENCE_WORD = "규칙 배경 참고(기준값의 근거 아님)"
+ROLE_SEQUENCE = (*ROLE_WORDS.values(), RULE_REFERENCE_WORD)   # 역할을 나열하는 순서
+ROLE_NOTE = ("출처 역할 · 근거는 기준값을 뒷받침하는 자료, 참고는 값을 정할 때 참고한 자료, "
+             "대조(표준과 다른 점)는 LUMI 기준이 표준과 어떻게 다른지 보여 주는 자료예요. "
+             "근거가 아닌 자료를 기준값의 근거로 읽지 마세요.")
 PROVENANCE_WORDS = {"standard_as_is": "표준 값 그대로", "standard_interpreted": "표준을 LUMI가 해석·적용",
                     "lumi_design": "LUMI가 정한 값"}
 OP_WORDS = {">": "초과", ">=": "이상", "<": "미만", "<=": "이하"}
@@ -149,23 +155,193 @@ def criteria_text(kg: KnowledgeGraph, hazard_type: str, engine: str | None = Non
     return lines
 
 
+def _criterion_name(rule: dict, criterion: dict, rules: int) -> str:
+    """기준 이름. 규칙이 여럿인 유형(교집합)에서는 어느 유형의 기준인지 붙인다. 규칙 ID는 쓰지 않는다."""
+    return f"{rule['hazard_type']} · {criterion['text']}" if rules > 1 else criterion["text"]
+
+
 def card_roles(kg: KnowledgeGraph, hazard_type: str, engine: str | None = None) -> dict[str, list[str]]:
     """근거 카드 → 이 유형의 기준과 이어진 방식(예: ITU-4 → ["무늬가 차지하는 면적 근거", …])."""
     roles: dict[str, list[str]] = {}
     for item in _checking(kg, hazard_type, engine):
-        for rule in kg.kg_trace(hazard_type, item["name"])["rules"]:
+        rules = kg.kg_trace(hazard_type, item["name"])["rules"]
+        for rule in rules:
             for criterion in rule["criteria"]:
                 for claim in criterion["claims"]:
-                    text = f"{rule['id']} {criterion['text']} {ROLE_WORDS.get(claim['role'], '연결')}"
+                    text = f"{_criterion_name(rule, criterion, len(rules))} {ROLE_WORDS.get(claim['role'], '연결')}"
                     roles.setdefault(claim["id"], [])
                     if text not in roles[claim["id"]]:
                         roles[claim["id"]].append(text)
             for claim in rule["rule_references"]:
-                text = f"{rule['id']} {RULE_REFERENCE_WORD}"
+                text = f"{rule['hazard_type']} {RULE_REFERENCE_WORD}" if len(rules) > 1 else RULE_REFERENCE_WORD
                 roles.setdefault(claim["id"], [])
                 if text not in roles[claim["id"]]:
                     roles[claim["id"]].append(text)
     return roles
+
+
+def role_tags(kg: KnowledgeGraph, hazard_types: list[str], engine: str | None = None) -> dict[str, list[str]]:
+    """근거 카드 → 이 유형들의 기준에서 맡은 역할(근거·참고·대조·규칙 배경 참고, 정해진 순서). 참고 자료 목록에 붙인다."""
+    found: dict[str, set[str]] = {}
+    for hazard_type in hazard_types:
+        for item in _checking(kg, hazard_type, engine):
+            for rule in kg.kg_trace(hazard_type, item["name"])["rules"]:
+                for criterion in rule["criteria"]:
+                    for claim in criterion["claims"]:
+                        found.setdefault(claim["id"], set()).add(ROLE_WORDS.get(claim["role"], "연결"))
+                for claim in rule["rule_references"]:
+                    found.setdefault(claim["id"], set()).add(RULE_REFERENCE_WORD)
+    return {card: [word for word in ROLE_SEQUENCE if word in words] for card, words in found.items()}
+
+
+def rule_plain(kg: KnowledgeGraph, hazard_type: str, engine: str | None = None,
+               rule_id: str | None = None) -> dict[str, str]:
+    """규칙의 쉬운 말 설명 {summary, caveat}(매핑 원본). 사용자에게 보이는 답에 내부 변수 대신 쓴다."""
+    for item in _checking(kg, hazard_type, engine):
+        for rule in kg.kg_trace(hazard_type, item["name"])["rules"]:
+            if rule_id in (None, rule["id"]) and (rule_id is not None or rule["part_of"] is None):
+                return {key: rule[key] for key in ("summary", "caveat") if rule.get(key)}
+    return {}
+
+
+def _source_name(claim: dict) -> str:
+    """카드 이름: ID 제목(문서 저자·연도). 문서 이름은 구절의 문서 제목 앞부분만 쓴다."""
+    document = next((p["document_title"] for p in claim["passages"] if p.get("document_title")), None)
+    short = document.split(" · ", 1)[0] if document else None
+    return f"{claim['id']} {claim['title']}" + (f"({short})" if short else "")
+
+
+def _source_block(trace: dict) -> list[str]:
+    rules = trace["rules"]
+    by_role: dict[str, dict[str, list[str]]] = {}
+    unlinked = []
+    for rule in rules:
+        for criterion in rule["criteria"]:
+            name = _criterion_name(rule, criterion, len(rules))
+            if not criterion["claims"]:
+                kinds = list(dict.fromkeys(p["provenance"] for p in criterion["parameters"]))
+                kind = criterion.get("provenance") if not kinds else kinds[0] if len(kinds) == 1 else None
+                unlinked.append(f"{name}({PROVENANCE_WORDS[kind]})" if kind in PROVENANCE_WORDS else name)
+            for claim in criterion["claims"]:
+                cards = by_role.setdefault(ROLE_WORDS.get(claim["role"], "연결"), {})
+                used = cards.setdefault(_source_name(claim), [])
+                if name not in used:
+                    used.append(name)
+        for claim in rule["rule_references"]:
+            cards = by_role.setdefault(RULE_REFERENCE_WORD, {})
+            cards.setdefault(_source_name(claim), [])
+    lines = []
+    for role in ROLE_SEQUENCE:
+        cards = by_role.get(role)
+        if cards:
+            lines.append(f"{role}: " + "; ".join(f"{card} → {', '.join(used)}" if used else card
+                                                  for card, used in cards.items()))
+    if unlinked:
+        lines.append("연결된 출처 카드가 없는 기준: " + ", ".join(unlinked))
+    return lines
+
+
+def source_lines(kg: KnowledgeGraph, hazard_type: str, engine: str | None = None) -> list[str]:
+    """유형 기준의 출처를 역할별 확정 문장으로: "[유형 기준의 출처 · 루미 …]"와 "- 근거: …", "- 참고: …", "- 대조(…): …".
+
+    역할은 기준마다 그래프의 연결 그대로다. 한 카드가 기준에 따라 근거이기도 하고 대조이기도 하면 두 줄에 모두 나온다.
+    """
+    blocks: list[dict] = []
+    for item in _checking(kg, hazard_type, engine):
+        lines = _source_block(kg.kg_trace(hazard_type, item["name"]))
+        same = next((block for block in blocks if block["lines"] == lines), None)
+        if same is not None:
+            same["labels"].append(item["label"])
+        else:
+            blocks.append({"labels": [item["label"]], "lines": lines})
+    out = []
+    for block in blocks:
+        label = _engines_label(block["labels"]) + (" 공통" if len(block["labels"]) > 1 else "")
+        out.append(f"[{hazard_type} 기준의 출처 · {label}]")
+        out.extend(f"- {line}" for line in block["lines"] or ["지식그래프에 연결된 출처가 없어요."])
+    return out
+
+
+def _parameter_index(kg: KnowledgeGraph, engine: str) -> dict[str, dict]:
+    """엔진 버전의 기준 파라미터 이름 → {parameter, types(그 파라미터를 쓰는 유형)}."""
+    index: dict[str, dict] = {}
+    for hazard_type in kg.engine_hazard_types(engine):
+        for rule in kg.kg_trace(hazard_type, engine)["rules"]:
+            for criterion in rule["criteria"]:
+                for parameter in criterion["parameters"]:
+                    entry = index.setdefault(parameter["name"], {"parameter": parameter, "types": []})
+                    if rule["hazard_type"] not in entry["types"]:
+                        entry["types"].append(rule["hazard_type"])
+    return index
+
+
+def _setting_names(lines: list[str] | None, separator: str) -> list[str]:
+    return [line.split(separator, 1)[0].strip() for line in lines or []]
+
+
+def _settings_text(names: list[str], index: dict[str, dict], engine_label: str) -> str:
+    known = [index[name] for name in names if name in index]
+    other = len(names) - len(known)
+    types = list(dict.fromkeys(t for entry in known for t in entry["types"]))
+    # 괄호를 겹치지 않게 쓴다(표시 이름이 괄호를 붙인다: 공간 패턴(움직이는 무늬)).
+    text = f"{len(names)}개 · {engine_label}" + (f"의 {', '.join(types)} 기준" if types else "")
+    parts = [condition_text(entry["parameter"]) for entry in known]
+    if other:
+        parts.append(f"기준 문장에 쓰지 않는 엔진 설정값 {other}개")
+    return f"{text}: {', '.join(parts)}"
+
+
+def version_lines(kg: KnowledgeGraph, a: str | None = None, b: str | None = None) -> dict:
+    """엔진 버전 두 개의 기준 차이를 확정 문장으로(kg_compare_versions + 버전 사이 config 차이).
+
+    추가·빠짐·값 변경·공통을 모두 적는다(없으면 "없음"). 기준 문장에 쓰지 않는 엔진 설정값은 이름 대신 개수만 적는다.
+    결과 {a, b, label, lines, types(차이가 있는 유형)}.
+    """
+    engines = {item["name"]: item for item in kg.engines()}
+    names = list(engines)
+    a, b = a or names[0], b or names[-1]
+    label_a, label_b = engines[a]["label"], engines[b]["label"]
+    types_a, types_b = engines[a]["hazard_types"], engines[b]["hazard_types"]
+    compared = {hazard_type: kg.kg_compare_versions(hazard_type, a, b)
+                for hazard_type in dict.fromkeys(types_b + types_a)}
+    first = next(iter(compared.values()))
+    diff = first["engine_diff"] or {}
+    index_a, index_b = _parameter_index(kg, a), _parameter_index(kg, b)
+    added_types, removed_types = first["only_in"][b], first["only_in"][a]
+    common = [t for t in types_b if t in types_a]
+    changed, changed_types = [], []
+    for hazard_type in common:
+        for row in compared[hazard_type]["criteria"]:
+            for parameter in row["parameters"]:
+                if parameter["same"] is False:
+                    changed.append(f"{hazard_type} · {parameter['label']} {amount(parameter[a], parameter['unit'])}"
+                                   f" → {amount(parameter[b], parameter['unit'])}")
+                    if hazard_type not in changed_types:
+                        changed_types.append(hazard_type)
+    changed_settings = [name for name in _setting_names(diff.get("pse_changed"), ":") if name not in index_b]
+    added = _setting_names(diff.get("pse_added"), " = ")
+    removed = _setting_names(diff.get("pse_removed"), " = ")
+    lines = [f"[{label_a} → {label_b} 기준 비교 · 지식그래프]",
+             "- 추가된 유형: " + (", ".join(added_types) + f" · {label_b}만 검사" if added_types else "없음"),
+             "- 추가된 기준값 " + _settings_text(added, index_b, label_b) if added else "- 추가된 기준값: 없음"]
+    value_line = "; ".join(changed) if changed else "없음"
+    if changed_settings:
+        value_line += f" (기준 문장에 쓰지 않는 엔진 설정값 {len(changed_settings)}개도 바뀜)"
+    lines.append(f"- 값이 바뀐 기준값: {value_line}")
+    gone = []
+    if removed_types:
+        gone.append(", ".join(removed_types) + f" · {label_b}에서 검사하지 않음")
+    if removed:
+        gone.append("기준값 " + _settings_text(removed, index_a, label_a))
+    lines.append("- 빠진 유형·기준값: " + ("; ".join(gone) if gone else "없음"))
+    if diff.get("viewing_changed"):
+        lines.append(f"- 바뀐 시청 조건 가정: {len(diff['viewing_changed'])}개")
+    same = [t for t in common if t not in changed_types]
+    if same:
+        lines.append(f"- 두 버전 공통(기준값 같음): {', '.join(same)}")
+    types = list(dict.fromkeys(added_types + removed_types + changed_types))
+    differs = bool(types or added or removed or changed_settings or diff.get("viewing_changed"))
+    return {"a": a, "b": b, "label": f"{label_a} → {label_b}", "lines": lines, "types": types, "differs": differs}
 
 
 def _metric_name(trace: dict, metric: str) -> str:

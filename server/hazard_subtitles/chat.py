@@ -1,11 +1,12 @@
 """Answer hazard questions from scene records and graph evidence, with one optional follow-up lookup."""
 
 import asyncio
+import logging
 import re
 import unicodedata
 
 from server.knowledge_graph import wording
-from server.knowledge_graph.graph import KGBackendError, load_knowledge_graph
+from server.knowledge_graph.graph import INTERNAL_TERMS, KGBackendError, load_knowledge_graph
 
 from .display import display_types, grouped_types, table
 from .knowledge import load_graph
@@ -50,6 +51,25 @@ GENERIC_ABSENCE = re.compile(ABSENCE + r"(?:았|었)?(?:다고|더라도|어도|
                                        r"|은지|는지|은\s*것(?:은|이|만으로))")
 ABSENCE_REJECTED = "생성된 답변이 구간 기록으로 확인되지 않은 '검출 없음'을 말해 쓰지 않았습니다."
 NATIVE_COUNTS = {1: "한", 2: "두", 3: "세", 4: "네", 5: "다섯", 6: "여섯", 7: "일곱", 8: "여덟", 9: "아홉", 10: "열"}
+# K-4 보완(2026-12-10): 버전 비교·출처·기준 질문에는 지식그래프에서 만든 확정 문장(fixed)을 답 앞에 그대로 붙인다.
+# 생성 모델은 그 뒤의 보충 설명만 쓰고, 확정 문장을 고치거나 빠뜨릴 수 없다.
+# 엔진 버전 번호(루미 1.0의 "1.0"). 단위가 붙은 수(0.5초, 1.0 Hz)는 버전이 아니다.
+VERSION_NUMBER = re.compile(r"(?<![\d.])(\d+\.\d+)(?![\d.])(?!\s*(?:초|s\b|ms|%|배|Hz|cd|cpd|°|프레임|쌍|개|번|회))")
+COMPARE_WORDS = re.compile(r"달라|다르|다른\s*(?:점|게|건)|차이|비교|바뀌|바뀐|변경|변했|추가|새로\s*(?:생|들어|나온|추가)|"
+                           r"업데이트")
+SOURCE_QUESTION = re.compile(r"출처|문헌|논문|레퍼런스|참고\s*(?:자료|문헌)|근거\s*(?:자료|문헌|논문|카드)|"
+                             r"어디(?:서|에서)\s*(?:나온|나왔|온|왔|가져|따온|따왔)")
+CRITERIA_QUESTION = re.compile(r"기준|조건|임계|문턱|수치")
+# "이 기준"처럼 가리키는 대상이 질문 안에 없는 말. 조사 "이"(값이 기준…)와 헷갈리지 않게 앞이 비어 있을 때만 본다.
+DEICTIC = re.compile(r"(?:^|(?<=\s))(?:이|그|저|해당)\s*(?:기준|유형|규칙|값|수치|조건|출처|근거)")
+VERSION_DENIAL = re.compile(r"(?:차이|달라진\s*(?:점|것|게)|다른\s*(?:점|것|게)|바뀐\s*(?:점|것|게))\s*(?:이|가|은|는)?\s*"
+                            r"(?:전혀\s*|하나도\s*|특별히\s*|별로\s*)?없")
+VERSION_SOURCE = "version-compare"   # 버전 비교 근거의 키(참고 자료 목록에 "버전 비교"로 보인다)
+VERSION_REJECTED = "생성된 답변이 지식그래프 버전 비교와 어긋나(차이가 없다고 말해) 쓰지 않았습니다."
+INTERNAL_REJECTED = "생성된 답변에 내부 변수나 규칙 ID가 있어 쓰지 않았습니다."
+ROLE_REJECTED = "생성된 답변이 참고·대조 자료를 기준의 근거처럼 말해 쓰지 않았습니다."
+NO_LINK_TAG = "기준값과 직접 연결 없음"
+logger = logging.getLogger("lumi.chat")
 
 
 def absence_claim(text, segments=0):
@@ -109,6 +129,51 @@ def named_types(question):
 
 def safety_question(question):
     return bool(SAFETY_QUESTION.search(question))
+
+
+def version_pair(kg, question):
+    """버전 비교 질문이면 비교할 엔진 버전 (앞, 뒤), 아니면 None.
+
+    버전 두 개를 말하거나, 버전 하나(또는 "버전")와 차이·추가·비교 같은 말이 함께 있으면 버전 비교다.
+    버전 하나만 말하면 바로 앞 버전과 비교한다. 아무 버전도 말하지 않으면 처음과 마지막 버전을 비교한다.
+    """
+    engines = kg.engines()
+    order = [item["name"] for item in engines]
+    if len(order) < 2:
+        return None
+    numbers = {item["label"].rsplit(" ", 1)[-1]: item["name"] for item in engines}
+    named = [numbers[n] for n in dict.fromkeys(VERSION_NUMBER.findall(question)) if n in numbers]
+    if len(named) < 2 and not ((named or "버전" in question) and COMPARE_WORDS.search(question)):
+        return None
+    if len(named) >= 2:
+        chosen = sorted(named, key=order.index)
+        return chosen[0], chosen[-1]
+    if named:
+        index = order.index(named[0])
+        return (order[index - 1], named[0]) if index > 0 else (named[0], order[1])
+    return order[0], order[-1]
+
+
+def role_mixed(text, tags):
+    """참고·대조로만 이어진 카드를 같은 문장에서 단서 없이 "근거"라고 말하면 True(tags: 카드 → 역할 목록)."""
+    loose = [card for card, roles in tags.items() if roles and "근거" not in roles]
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+", text or ""):
+        if "근거" not in sentence or re.search(r"참고|대조|다른\s*점|아니|아님", sentence):
+            continue
+        if any(re.search(rf"(?<![A-Za-z0-9-]){re.escape(card)}(?![0-9])", sentence) for card in loose):
+            return True
+    return False
+
+
+def plain_bounds(rule):
+    """지식그래프를 못 읽을 때의 기준 요약: 내부 변수·연산 기호가 든 문장은 뺀다(규칙 원문은 고치지 않는다)."""
+    parts = re.split(r"(?<=\.)\s+", rule.get("bounds") or "")
+    return " ".join(part.strip() for part in parts if part.strip() and not INTERNAL_TERMS.search(part))
+
+
+def clarify_answer(text, safety):
+    return {"text": (SAFETY_NOTE + "\n\n" + text) if safety else text, "sources": [], "topic": None,
+            "mode": "clarify", "evidence_paths": [], "agent_steps": [], "generation_error": None, "unavailable": []}
 
 
 def measurement_lines(event):
@@ -201,30 +266,46 @@ async def answer_scene_question(service, question, job_id=None, event_id=None, p
         if event is None:
             raise ValueError("이 분석 결과에서 선택한 장면을 찾지 못했습니다.")
     named = named_types(question)
+    safety = safety_question(question)
+    # 버전 비교 질문(K-4 보완): 지식그래프 비교 결과를 확정 문장으로 먼저 쓴다.
+    kg, version = None, None
+    if _risk_type is None and (VERSION_NUMBER.search(question) or "버전" in question):
+        try:
+            kg = load_knowledge_graph()
+            pair = version_pair(kg, question)
+            version = wording.version_lines(kg, *pair) if pair else None
+        except (KGBackendError, OSError, ValueError):
+            kg = None   # 아래 기준 조회에서 다시 시도하고, 실패하면 "확인하기 어려운 항목"으로 남긴다
+    source_question = version is None and bool(SOURCE_QUESTION.search(question))
     labels = list(dict.fromkeys((event["risk_types"] if event else []) + list(_types or []) + named))
     if _risk_type is not None:
         labels = [_risk_type]
+    elif version is not None and not named:
+        labels = list(dict.fromkeys(labels + version["types"]))
+    # "이 기준"처럼 가리키는 유형이 질문에 없고 한 유형으로 정해지지 않으면 되묻는다(직전 주제로 넘겨짚지 않는다).
+    candidates = named or (list(event["risk_types"]) if event else list(dict.fromkeys(_types or [])))
+    if _risk_type is None and version is None and not named and DEICTIC.search(question) and len(candidates) != 1:
+        shown = display_types(candidates or list(ALIASES))
+        hint = display_types([previous_topic])[0] if previous_topic in ALIASES else shown[0]
+        return clarify_answer(f"어떤 위험 유형의 기준을 말하는지 알려 주세요. {', '.join(shown)} 가운데 하나를 넣어 "
+                              f"다시 물어봐 주세요(예: '{hint} 기준 출처가 뭐야?').", safety)
     research = load_research_graph()
     pdf = None
     data_dir = getattr(service, "data_dir", None)
     directory = index_directory(data_dir) if data_dir is not None else None
-    if directory is not None:
+    if directory is not None and version is None:
         # The event already supplies its topic when the user sends only a scene chip.
         query = " ".join(labels + [question]) if event and not named else question
         pdf = await asyncio.to_thread(retrieve, directory, query, labels, research)
         if not labels and pdf and pdf["topic"]:
             labels = [pdf["topic"]]
-    if not labels and previous_topic in ALIASES:
+    if not labels and previous_topic in ALIASES and version is None:
         labels = [previous_topic]
         if directory is not None:
             pdf = await asyncio.to_thread(retrieve, directory, question, labels, research)
-    safety = safety_question(question)
-    if not labels and not (pdf and pdf["hits"]):
-        text = ("어떤 위험 유형이 궁금한가요? " + ", ".join(display_types(ALIASES))
-                + " 중 하나를 묻거나 @장면을 선택해 주세요.")
-        return {"text": (SAFETY_NOTE + "\n\n" + text) if safety else text, "sources": [], "topic": None,
-                "mode": "clarify", "evidence_paths": [], "agent_steps": [], "generation_error": None,
-                "unavailable": []}
+    if not labels and not (pdf and pdf["hits"]) and version is None:
+        return clarify_answer("어떤 위험 유형이 궁금한가요? " + ", ".join(display_types(ALIASES))
+                              + " 중 하나를 묻거나 @장면을 선택해 주세요.", safety)
     graph = load_graph()
     cards, rules = research.cards, research.rules
     # 연구 그래프에 구현 규칙이 없는 유형은 정의만 쓰고, 기준·근거 카드는 "확인하기 어려운 항목"으로 남긴다.
@@ -236,20 +317,43 @@ async def answer_scene_question(service, question, job_id=None, event_id=None, p
     expanded = list(dict.fromkeys(research.rules_by_id[path[-1]]["label"] for _, path in walks))
     facts = {}
     links = {}
+    link_tags = {}   # 참고 자료 목록에 붙이는 역할(근거·참고·대조 등). 규칙 ID는 이 목록에만 보인다.
     # 구현 기준 문장은 지식그래프(K-4)에서: 분석한 엔진 버전의 값, 비교 방향, 출처 성격, 근거 역할을 그대로 쓴다.
-    criteria, roles = {}, {}
+    # 규칙 설명(구현·한계)은 매핑의 쉬운 말 설명을 쓴다. 규칙 원문의 내부 변수(I_LF 등)는 답에 넘기지 않는다.
+    criteria, roles, plain, tags = {}, {}, {}, {}
+    fixed = []          # 답 앞에 그대로 붙는 확정 문장(버전 비교·출처 역할·구현 기준)
     if expanded:
         try:
-            kg = load_knowledge_graph()
+            kg = kg or load_knowledge_graph()
             for label in expanded:
                 criteria[label] = wording.criteria_text(kg, label, _engine, rule_id=rules[label]["id"])
+                plain[label] = wording.rule_plain(kg, label, _engine, rules[label]["id"])
                 for card_id, used in wording.card_roles(kg, label, _engine).items():
                     known = roles.setdefault(card_id, [])
                     known.extend(u for u in used if u not in known)
+            tags = wording.role_tags(kg, expanded, _engine)
+            if source_question:
+                for label in dict.fromkeys(label for label in labels if label in rules):
+                    fixed.extend(wording.source_lines(kg, label, _engine))
+                fixed.append(wording.ROLE_NOTE)
         except (KGBackendError, OSError, ValueError) as exc:
-            criteria, roles = {}, {}
+            criteria, roles, plain, tags, fixed = {}, {}, {}, {}, []
             unavailable.append({"item": "지식그래프 구현 기준",
                                 "reason": f"지식그래프를 읽지 못해 등록된 기준 요약으로 답해요({exc})."})
+    if version is not None:
+        fixed = list(version["lines"])
+        facts[VERSION_SOURCE] = {"비교": version["label"], "결과": version["lines"]}
+        links[VERSION_SOURCE] = {"title": f"지식그래프 버전 비교 · {version['label']} (엔진 기본 설정 차이)", "url": ""}
+        link_tags[VERSION_SOURCE] = "버전 비교"
+    elif (VERSION_NUMBER.search(question) or "버전" in question) and kg is None and not expanded:
+        unavailable.append({"item": "엔진 버전 비교", "reason": "지식그래프를 읽지 못해 버전 차이를 확인하기 어려워요."})
+    if not fixed and not event and criteria and CRITERIA_QUESTION.search(question):
+        for label in expanded:
+            fixed.append(f"{label} 구현 기준 ({rules[label]['kind']})")
+            fixed.extend(criteria[label])
+
+    def card_tag(cid):
+        return "·".join(tags.get(cid) or []) or (NO_LINK_TAG if criteria else None)
 
     def add_card(card):
         cid = card["id"]
@@ -257,18 +361,31 @@ async def answer_scene_question(service, question, job_id=None, event_id=None, p
         if criteria:
             facts[cid]["기준 연결"] = roles.get(cid) or ["이 유형의 기준값과 직접 잇지 않은 자료"]
         links[cid] = research.source_link(cid)
+        link_tags[cid] = card_tag(cid)
 
     for label in expanded:
         rule = rules[label]
-        facts[rule["id"]] = {"유형": label, "기준 성격": rule["kind"], "정의": graph.lookup(label).description,
-                              "구현": rule["method"], "조건": criteria.get(label) or rule["bounds"],
-                              "한계": rule["limit"]}
+        explained = plain.get(label, {})
+        facts[rule["id"]] = {key: value for key, value in {
+            "유형": label, "기준 성격": rule["kind"], "정의": graph.lookup(label).description,
+            "구현": explained.get("summary"), "조건": criteria.get(label) or plain_bounds(rule),
+            "한계": explained.get("caveat")}.items() if value}
         # 구현 규칙은 LUMI 자체 문서라 원문 링크가 없다(옛 Notion 링크는 K-1에서 지웠다).
         links[rule["id"]] = {"title": rule["id"] + " · " + label + " 구현 기준", "url": ""}
-        candidates = [cards[c] for c in rule["sources"]]
+        candidates = [cards[c] for c in research.answer_sources(rule)]
         candidates.sort(key=lambda c: source_score(question, c, DEFAULT_SOURCE[rule["id"]]), reverse=True)
         for card in candidates[:2]:
             add_card(card)
+    # 확정 문장이 인용하는 카드(출처 역할·기준 문장의 카드 ID)는 참고 자료 목록에 역할과 함께 나온다.
+    fixed_ids = [VERSION_SOURCE] if version is not None else []
+    if fixed and version is None:
+        for cid in tags:
+            if cid in research.answer_cards:
+                if source_question and cid not in facts:
+                    add_card(cards[cid])
+                links.setdefault(cid, research.source_link(cid))
+                link_tags.setdefault(cid, card_tag(cid))
+                fixed_ids.append(cid)
     passages = pdf["hits"] if pdf else []
     evidence_paths = []
 
@@ -282,6 +399,9 @@ async def answer_scene_question(service, question, job_id=None, event_id=None, p
         url = p["url"] + (f"#page={p['page']}" if p["url"].lower().endswith(".pdf") else "")
         links[pid] = {"title": f"{p['title']} · {p['section']} · PDF {p['page']}쪽 (인쇄 {p['printed']})",
                       "url": url}
+        found = [word for word in wording.ROLE_SEQUENCE
+                 if any(word in (tags.get(link["card_id"]) or []) for link in paths)]
+        link_tags[pid] = "·".join(found) or None
 
     for passage in passages:
         add_passage(passage)
@@ -289,6 +409,8 @@ async def answer_scene_question(service, question, job_id=None, event_id=None, p
     context = {"question": question, "sources": facts, "detected_types": event["risk_types"] if event else [],
                "event_observations": observations, "selected_event": bool(event) and _scope == "event",
                "whole_video": _scope == "video"}
+    if fixed:
+        context["fixed_answer"] = fixed
     if _context_only:
         return {"sources": facts, "links": links, "paths": evidence_paths}
     selected = [rules[label]["id"] for label in labels if label in rules]
@@ -296,15 +418,21 @@ async def answer_scene_question(service, question, job_id=None, event_id=None, p
     if not labels:
         text = "질문과 관련된 원문을 찾았어요. 특정 장면의 판정 이유는 장면을 선택하면 함께 확인할 수 있어요."
     detail = event or any(x in question for x in ("기준", "수치", "원리", "횟수", "어떻게", "면적", "왜", "근거", "조건", "간격"))
-    if detail and labels:
+    if version is not None or source_question and fixed:
+        # 버전 비교·출처 질문: 확정 문장 + 유형 정의(기준·카드 문장은 확정 문장에 이미 있다)
+        text = "\n".join(fixed) + ("\n\n" + text if labels else "")
+        expanded_cards = []
+    else:
+        expanded_cards = expanded
+    if detail and labels and version is None and not (source_question and fixed):
         for label in expanded:
             if criteria.get(label):
                 text += f"\n{label} 구현 기준 ({rules[label]['kind']})\n" + "\n".join(criteria[label])
             else:
-                text += f"\n{label} 구현 기준 ({rules[label]['kind']}) · {rules[label]['bounds']}"
+                text += f"\n{label} 구현 기준 ({rules[label]['kind']}) · {plain_bounds(rules[label])}"
         selected = [rules[label]["id"] for label in expanded]
-    for label in expanded:
-        available = [cards[c] for c in rules[label]["sources"] if c in facts]
+    for label in expanded_cards:
+        available = [cards[c] for c in research.answer_sources(rules[label]) if c in facts]
         if not available:
             continue
         card = max(available, key=lambda c: source_score(question, c, DEFAULT_SOURCE[rules[label]["id"]]))
@@ -312,7 +440,7 @@ async def answer_scene_question(service, question, job_id=None, event_id=None, p
         text += f"\n{card['kind']} · {card['claim']}"
         if facts[card["id"]].get("기준 연결"):   # 근거·참고·대조를 구분해 기준의 근거처럼 읽히지 않게 한다(K-4)
             text += f" ({card['id']} · {'; '.join(facts[card['id']]['기준 연결'])})"
-    if passages:
+    if passages and expanded_cards:
         p = passages[0]
         excerpt = p["body"][:250] + ("…" if len(p["body"]) > 250 else "")
         text += f"\n\n검색된 PDF 원문 · {p['title']}, PDF {p['page']}쪽\n“{excerpt}”"
@@ -330,7 +458,8 @@ async def answer_scene_question(service, question, job_id=None, event_id=None, p
         try:
             async with asyncio.timeout(ANSWER_SECONDS):  # The player allows 120 seconds for the whole MCP request.
                 service._consume_request()
-                options = {cid: cards[cid]["title"] for label in expanded for cid in rules[label]["sources"]}
+                options = {cid: cards[cid]["title"] for label in expanded
+                           for cid in research.answer_sources(rules[label])}
                 review = getattr(generator, "review_chat", None)
                 if review and options:
                     decision = await review(context, options)
@@ -365,7 +494,14 @@ async def answer_scene_question(service, question, job_id=None, event_id=None, p
                     raise RagGenerationError(ABSENCE_REJECTED)
                 if _scope == "video" and _segment_count and not mentions_count(reply, _segment_count):
                     raise RagGenerationError(f"생성된 답변에 실제 위험 구간 수({_segment_count}개)가 없어 쓰지 않았습니다.")
-                selected, text, mode = citations, reply, "generated"
+                if INTERNAL_TERMS.search(reply):
+                    raise RagGenerationError(INTERNAL_REJECTED)
+                if version is not None and version["differs"] and VERSION_DENIAL.search(reply):
+                    raise RagGenerationError(VERSION_REJECTED)
+                if role_mixed(reply, tags):
+                    raise RagGenerationError(ROLE_REJECTED)
+                selected, mode = citations, "generated"
+                text = "\n".join(fixed) + "\n\n" + reply if fixed else reply
                 if review and options:
                     agent_steps.append({"action": "answer"})
         except TimeoutError:
@@ -374,7 +510,9 @@ async def answer_scene_question(service, question, job_id=None, event_id=None, p
         except (CaptionError, RagGenerationError) as exc:
             mode = "fallback"
             generation_error = str(exc) or "답변 생성에 실패했습니다."
-    if directory is not None and pdf is None and not evidence_paths:
+        if mode == "fallback":   # 본문·키 없이 이유만 남긴다
+            logger.warning("챗봇 생성 답변을 쓰지 않고 근거로만 답함: %s", generation_error)
+    if directory is not None and pdf is None and not evidence_paths and version is None:
         text += "\nPDF 유사도 검색을 사용할 수 없어 등록된 근거 카드로 답했어요."
     if event and _scope == "video":
         heading = "영상 전체 · " + " / ".join(event["risk_types"])
@@ -388,7 +526,11 @@ async def answer_scene_question(service, question, job_id=None, event_id=None, p
                    "원본 영상에서 로컬 위험 분석을 다시 실행하면 측정 기록을 조회할 수 있어요.\n\n" + text
     if safety:
         text = SAFETY_NOTE + "\n\n" + text
+    def shown_link(key):
+        tag = link_tags.get(key)
+        return {**links[key], "title": f"{links[key]['title']} [{tag}]"} if tag else links[key]
+
     return {"text": text, "mode": mode, "topic": next(iter(named or labels), None),
-            "sources": [links[k] for k in dict.fromkeys(selected) if k in links],
+            "sources": [shown_link(k) for k in dict.fromkeys([*selected, *fixed_ids]) if k in links],
             "evidence_paths": evidence_paths, "agent_steps": agent_steps,
             "generation_error": generation_error, "unavailable": unavailable}

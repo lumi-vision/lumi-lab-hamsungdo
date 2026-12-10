@@ -93,7 +93,7 @@ class VideoTools:
                                              _context_only=True, _risk_type=risk_type)
         if card_id:
             reachable = {c for _, path in self.graph.walk_rules([risk_type])
-                         for c in self.graph.rules_by_id[path[-1]]["sources"]}
+                         for c in self.graph.answer_sources(self.graph.rules_by_id[path[-1]])}
             if card_id not in reachable:
                 raise ValueError("이 위험 유형에서 연결되지 않은 근거 카드입니다.")
             card = self.graph.cards[card_id]

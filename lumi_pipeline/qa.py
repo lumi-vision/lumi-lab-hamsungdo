@@ -27,6 +27,7 @@ from server.hazard_subtitles.openai_client import OpenAIError
 from server.hazard_subtitles.rag_generator import OpenAIChatGenerator, RagGenerationError
 from server.knowledge_graph import wording
 from server.knowledge_graph.graph import KGBackendError, load_knowledge_graph
+from shared.korean import josa
 
 from .contracts import INTEGER_MEASURES, PipelineResult, SegmentRecord
 from .orchestrator import EXPECTED_ERRORS, PipelineOrchestrator
@@ -165,7 +166,7 @@ def observation_lines(record: SegmentRecord, missing: dict[str, str]) -> list[st
     source = SOURCE_LABELS.get(segment.source, segment.source)
     if segment.source == "vendor":   # 판정한 엔진 버전을 밝힌다. 다른 버전의 기준으로 설명하지 않는다(V2.5 M8).
         source = f"{engine_label(segment.model.name)} {source}({segment.model.name}@{segment.model.version})"
-    judged = f"판정 · {source}이(가) {segment.hazard_type}(으)로 판정"
+    judged = f"판정 · {josa(source, '이/가')} {josa(segment.hazard_type, '으로/로')} 판정"
     if segment.score is not None and segment.threshold is not None:
         judged += f" (구간 점수 {segment.score:.2f}, 판정 기준 {segment.threshold:.2f})"
     else:
@@ -335,7 +336,7 @@ def video_summary_lines(records: list[SegmentRecord]) -> list[str]:
     """영상 전체 집계(A01). 실제 구간 기록만 센다. 판정·게이트 사유는 그대로 옮긴다."""
     engines = list(dict.fromkeys(f"{engine_label(r.segment.model.name)}({r.segment.model.name}@"
                                  f"{r.segment.model.version})" for r in records))
-    lines = [f"검사 결과 · {', '.join(engines)}이(가) 찾은 위험 구간 {len(records)}개 "
+    lines = [f"검사 결과 · {josa(', '.join(engines), '이/가')} 찾은 위험 구간 {len(records)}개 "
              f"(이 판정은 설명 단계에서 바뀌지 않습니다)."]
     by_type: dict[str, list[SegmentRecord]] = {}
     for record in records:

@@ -4,6 +4,7 @@ import json
 from collections import defaultdict, deque
 from urllib.parse import quote
 
+from server.knowledge_graph.graph import EXCLUDED_CLAIMS
 from shared.config import PROJECT_ROOT
 
 
@@ -21,6 +22,12 @@ class ResearchGraph:
         self.cards = {card["id"]: card for card in research["sources"]}
         self.passage_metadata = passage_metadata
         self.documents = {doc["id"]: doc for doc in documents}
+        # 답변·참고 자료에 쓰는 카드: 사용자 지시로 빼는 카드(EXCLUDED_CLAIMS)는 원본에는 두고 답변에서만 뺀다.
+        self.answer_cards = {k: v for k, v in self.cards.items() if k not in EXCLUDED_CLAIMS}
+
+    def answer_sources(self, rule):
+        """규칙의 출처 카드 가운데 답변에 쓸 수 있는 것(rule은 규칙 dict)."""
+        return [card_id for card_id in rule["sources"] if card_id in self.answer_cards]
 
     def source_link(self, card_id):
         """근거 카드의 원문 링크(명세 13 §4.3). 출처 유형마다 만들고 Notion 카드 링크는 쓰지 않는다.
@@ -75,7 +82,7 @@ class ResearchGraph:
         paths = defaultdict(list)
         for topic, path in walks:
             rule_id = path[-1]
-            for card_id in self.rules_by_id[rule_id]["sources"]:
+            for card_id in self.answer_sources(self.rules_by_id[rule_id]):
                 for passage_id, allowed_rules in by_card[card_id]:
                     if allowed_rules is None or rule_id in allowed_rules:
                         paths[passage_id].append({

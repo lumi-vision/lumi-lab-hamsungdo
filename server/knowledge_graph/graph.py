@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from abc import ABC, abstractmethod
 from functools import lru_cache
 from pathlib import Path
@@ -18,6 +19,12 @@ from pathlib import Path
 from shared.config import PROJECT_ROOT
 
 SNAPSHOT_FILE = "config/kg_snapshot.json"
+# 사용자 지시: 매핑하지 않고 그래프에도 넣지 않는다. 챗봇 답변·참고 자료에서도 뺀다(원본 JSON은 그대로 둔다).
+EXCLUDED_CLAIMS = ("W79-1", "W79-2")
+# 사용자에게 보이는 문장에 쓰지 않는 내부 이름: 엔진 내부 변수(I_LF 등)·집합 연산 기호·규칙 ID(O01 등).
+# 규칙 ID는 참고 자료 목록(출처 제목)에만 쓴다. 매핑의 쉬운 말 설명(summary·caveat)과 챗봇 답변을 이것으로 검사한다.
+INTERNAL_TERMS = re.compile(r"(?<![A-Za-z0-9])I_[A-Z]{2,3}(?![A-Za-z0-9])|[∩∪]|(?<![A-Za-z])AND(?![A-Za-z])"
+                            r"|(?<![A-Za-z0-9-])O\d{2}(?![0-9])")
 BACKEND_ENV = "LUMI_KG_BACKEND"
 BACKENDS = ("json", "neo4j")
 
@@ -171,7 +178,8 @@ class JsonKnowledgeGraph(KnowledgeGraph):
         references = sorted((self._claim(target, edge.get("role"), edge.get("note"))
                              for target, edge in self._targets("SUPPORTED_BY", rule_id)), key=lambda c: c["id"])
         return {"id": props["code"], "hazard_type": props["hazard"], "kind": props.get("kind"),
-                "bounds": props.get("bounds"), "limit": props.get("limit"), "part_of": part_of,
+                "bounds": props.get("bounds"), "limit": props.get("limit"),
+                "summary": props.get("summary"), "caveat": props.get("caveat"), "part_of": part_of,
                 "components": sorted(self._props(t)["code"] for t, _ in self._targets("COMBINES", rule_id)),
                 "criteria": [self._criterion(c, engine) for c in criteria], "rule_references": references}
 

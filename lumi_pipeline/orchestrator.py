@@ -32,7 +32,7 @@ from server.hazard_subtitles.media import MediaError
 from server.hazard_subtitles.openai_client import (
     KEY_MISSING, USAGE_FILE, DailyQuota, OpenAIError, daily_limit, openai_key, openai_model,
 )
-from server.hazard_subtitles.service import resolve_media
+from server.hazard_subtitles.service import MediaMissingError, resolve_media
 from server.media import VideoProcessingError, probe_video
 from shared.config import Settings
 from shared.media_identity import MediaIdentity
@@ -65,6 +65,9 @@ from .vlm.base import SCENE_PROMPT_VERSION, SUBTITLE_PROMPT_VERSION, SceneDescri
 
 MAX_SEGMENTS = 100      # 기존 위험 자막 서비스와 같은 한 영상당 구간 상한
 MAX_ACTIVE_JOBS = 4
+# 저장된 결과의 원본 영상이 원래 위치에 없을 때(옮김·삭제). 챗봇·결과 조회가 이 문장을 그대로 보여준다.
+SOURCE_MISSING = ("영상 없음, 다시 분석 필요 · 이 분석 결과의 원본 영상이 원래 위치에 없어요(옮겨졌거나 지워졌어요). "
+                  "영상을 다시 분석해 주세요.")
 EXPECTED_ERRORS = (ValueError, DetectorError, MediaError, VideoProcessingError, EvidenceError, SubtitleError, VlmError)
 EVIDENCE_FIELDS = ("keyframes", "measurement", "gradcam", "scene", "adjacent")
 SUMMARY_CHARS = 60      # 에이전트 기록에 남길 장면 설명 앞부분 길이(표시용)
@@ -397,7 +400,10 @@ class PipelineOrchestrator:
         if row is None:
             raise ValueError("파이프라인 작업을 찾을 수 없습니다.")
         result = self.store.result(job_id)
-        self._identity(row["source_path"], row["media_id"])
+        try:
+            self._identity(row["source_path"], row["media_id"])
+        except MediaMissingError:   # 분석한 뒤 원본 영상이 옮겨지거나 지워졌다(예: 지운 작업 폴더)
+            raise ValueError(SOURCE_MISSING) from None
         return row, result
 
     def result(self, job_id: str, format: str = "json") -> dict[str, Any]:

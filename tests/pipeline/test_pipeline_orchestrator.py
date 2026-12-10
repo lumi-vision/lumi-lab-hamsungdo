@@ -15,7 +15,7 @@ from lumi_pipeline.config import load_config
 from lumi_pipeline.contracts import (
     DetectedSegment, GradcamRegion, PatternMeasurement, PipelineResult, SegmentRecord,
 )
-from lumi_pipeline.orchestrator import PipelineOrchestrator, gemini_configuration
+from lumi_pipeline.orchestrator import SOURCE_MISSING, PipelineOrchestrator, gemini_configuration
 from lumi_pipeline.store import PipelineStore, cache_key
 from lumi_pipeline.subtitles import NO_SCENE_SUBTITLE, REASON_TEMPLATES, WARNING_TEMPLATES
 from lumi_pipeline.tools import EvidenceError
@@ -339,6 +339,25 @@ async def test_changed_video_is_not_served_from_cache(tmp_path, make_video, call
         os.utime(video, ns=(video.stat().st_atime_ns, video.stat().st_mtime_ns + 10_000_000))
         with pytest.raises(ValueError, match="변경"):
             pipeline.result(started["job_id"])
+    finally:
+        await pipeline.close()
+
+
+async def test_moved_or_deleted_video_is_reported_as_missing(tmp_path, make_video, calls):
+    """분석한 뒤 원본 영상이 원래 위치에서 사라지면(지운 작업 폴더 등) "영상 없음, 다시 분석 필요"로 알린다."""
+    video = make_video("옮겨지는 영상.mp4", "testsrc2=s=160x90:r=30:d=3")
+    pipeline = make(tmp_path, video, cnn=(), vendor=())
+    try:
+        started = await pipeline.start(str(video))
+        await finish(pipeline, started["job_id"])
+        moved = video.with_name("옮긴 영상.mp4")
+        video.rename(moved)
+        try:
+            with pytest.raises(ValueError) as caught:
+                pipeline.result(started["job_id"])
+            assert str(caught.value) == SOURCE_MISSING and str(caught.value).startswith("영상 없음, 다시 분석 필요")
+        finally:
+            moved.rename(video)
     finally:
         await pipeline.close()
 

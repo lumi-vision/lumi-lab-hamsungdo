@@ -434,9 +434,9 @@ async def test_generated_answers_get_the_criteria_wording_and_card_roles():
     cards = {cid: fact for cid, fact in captured["sources"].items() if "기준 연결" in fact}
     assert cards and all(fact["기준 연결"] for fact in cards.values())
     if "F25-1" in cards:
-        assert cards["F25-1"]["기준 연결"] == ["O07 무늬의 공간 주파수 대역 참고"]
+        assert cards["F25-1"]["기준 연결"] == ["무늬의 공간 주파수 대역 참고"]   # 규칙 ID 없이(K-4 보완)
     if "W05-2" in cards:
-        assert cards["W05-2"]["기준 연결"] == ["O07 규칙 배경 참고(기준값의 근거 아님)"]
+        assert cards["W05-2"]["기준 연결"] == ["규칙 배경 참고(기준값의 근거 아님)"]
 
 
 # --- 키 없음·일일 한도·답변 시간 초과 → 근거 답변과 사유 -----------------------------------------------------------

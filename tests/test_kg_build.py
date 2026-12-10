@@ -235,6 +235,12 @@ BROKEN = {
     "added source never used": (lambda m: m["rules"]["O05"].update(added_sources={"JOR-3": "x"}),
                                 "added_sources의 JOR-3를 어느 기준·규칙에도 잇지 않았습니다"),
     "added source removed": (lambda m: m["rules"]["O03"].pop("added_sources"), "JOR-1가 규칙 O03의 출처에 없습니다"),
+    # K-4 보완: 규칙마다 사용자에게 보이는 쉬운 말 설명이 있어야 하고, 내부 변수·연산 기호·규칙 ID를 쓰지 않는다.
+    "plain summary missing": (lambda m: m["rules"]["O02"].pop("summary"), "규칙 O02: summary(쉬운 말 설명)가 없습니다"),
+    "internal name in summary": (lambda m: m["rules"]["O02"].update(summary="I_LF ∩ I_ST의 프레임별 AND"),
+                                 "규칙 O02: summary에 내부 이름이 있습니다"),
+    "rule id in caveat": (lambda m: m["rules"]["O05"].update(caveat="O01 프레임을 뺀다"),
+                          "규칙 O05: caveat에 내부 이름이 있습니다(O01)"),
 }
 
 

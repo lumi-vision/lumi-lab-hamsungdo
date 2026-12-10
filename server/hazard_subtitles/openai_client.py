@@ -9,12 +9,16 @@
 키를 지키는 규칙: 키는 Authorization 헤더에만 넣는다. repr·오류 메시지·로그에 키를 넣지 않는다.
 OpenAI 오류 응답 본문은 읽어서 옮기지 않는다(잘못된 키 오류에는 키 일부가 들어 있다).
 자동 재시도·모델 바꾸기·대체 문구는 하지 않는다. 실패는 OpenAIError로 올린다.
+
+HTTP 200인데 쓸 수 없는 응답(출력 토큰 한도에 걸려 잘림, 거절, 빈 답, JSON이 아님)은 서버 로그(``lumi.openai``)에
+한 줄을 남긴다: 실패 종류·모델·응답 상태·이유·입력/출력 토큰 수·출력 한도만. 응답 본문·키는 남기지 않는다.
 """
 
 from __future__ import annotations
 
 import base64
 import json
+import logging
 import os
 import re
 import sqlite3
@@ -37,12 +41,50 @@ MAX_RESPONSE_BYTES = 256 * 1024
 MODEL_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$")
 KEY_MISSING = "OpenAI API 키(OPENAI_API_KEY)를 루트 .env에 넣은 뒤 MCP 서버를 다시 시작하세요."
 FORMAT_ERROR = "OpenAI 응답 형식이 올바르지 않습니다."
+TOKEN_LIMIT_ERROR = "OpenAI 답변이 출력 토큰 한도({limit}토큰)에 걸려 중간에 잘렸습니다."
+INCOMPLETE_ERROR = "OpenAI 답변이 끝까지 만들어지지 않았습니다(이유: {reason})."
+REFUSAL_ERROR = "OpenAI가 답변을 거절했습니다."
+EMPTY_ERROR = "OpenAI 응답에 답변 문장이 없습니다."
+JSON_ERROR = "OpenAI 답변이 요청한 JSON 형식이 아닙니다."
+# 로그에 옮기는 응답 값(상태·이유)은 짧은 영문 코드일 때만. 그 밖의 값은 "?"로 남긴다.
+_CODE = re.compile(r"^[a-z_]{1,40}$")
+logger = logging.getLogger("lumi.openai")
 # 테스트가 실제 네트워크 대신 쓸 전송 계층(tests/conftest.py가 차단용으로 바꿔 둔다). 운영에서는 None.
 TRANSPORT_OVERRIDE: httpx.AsyncBaseTransport | None = None
 
 
 class OpenAIError(ValueError):
-    """키 없음·한도·시간 초과·HTTP 오류·형식 오류. 메시지에 키나 응답 본문을 넣지 않는다."""
+    """키 없음·한도·시간 초과·HTTP 오류·형식 오류. 메시지에 키나 응답 본문을 넣지 않는다.
+
+    kind: 응답을 쓰지 못한 종류(incomplete·refusal·empty·json·shape·too_large·not_json). 요청 전 오류는 None.
+    """
+
+    def __init__(self, message: str, kind: str | None = None) -> None:
+        super().__init__(message)
+        self.kind = kind
+
+
+def _code(value: Any) -> str:
+    return value if isinstance(value, str) and _CODE.fullmatch(value) else "?"
+
+
+def _tokens(data: Any) -> tuple[Any, Any]:
+    usage = data.get("usage") if isinstance(data, dict) else None
+    if not isinstance(usage, dict):
+        return "?", "?"
+    return tuple(value if isinstance(value, int) and not isinstance(value, bool) else "?"
+                 for value in (usage.get("input_tokens"), usage.get("output_tokens")))
+
+
+def response_failure(kind: str, message: str, *, model: str, max_output_tokens: int, data: Any = None,
+                     reason: Any = None) -> OpenAIError:
+    """쓰지 못한 응답을 로그 한 줄로 남기고 OpenAIError로. 본문·키는 로그에 넣지 않는다."""
+    status = _code(data.get("status")) if isinstance(data, dict) else "?"
+    input_tokens, output_tokens = _tokens(data)
+    logger.warning("OpenAI 응답을 쓰지 못함: 종류=%s 모델=%s 상태=%s 이유=%s 입력토큰=%s 출력토큰=%s 출력한도=%s",
+                   kind, model, status, _code(reason) if reason is not None else "-", input_tokens, output_tokens,
+                   max_output_tokens)
+    return OpenAIError(message, kind)
 
 
 def openai_key() -> str:
@@ -147,6 +189,16 @@ class OpenAIResponses:
     async def complete(self, instructions: str, user_text: str, *, max_output_tokens: int, temperature: float,
                    images: Sequence[bytes] = (), image_detail: str = "low",
                    schema: dict[str, Any] | None = None, schema_name: str = "output", strict: bool = True) -> str:
+        response = await self._post(instructions, user_text, max_output_tokens=max_output_tokens,
+                                    temperature=temperature, images=images, image_detail=image_detail,
+                                    schema=schema, schema_name=schema_name, strict=strict)
+        text, _ = self._read(response, max_output_tokens)
+        return text
+
+    async def _post(self, instructions: str, user_text: str, *, max_output_tokens: int, temperature: float,
+                    images: Sequence[bytes], image_detail: str, schema: dict[str, Any] | None, schema_name: str,
+                    strict: bool) -> httpx.Response:
+        """요청 한 번. HTTP 200이 아니면 OpenAIError(본문은 읽지 않는다)."""
         content = [{"type": "input_text", "text": user_text}, *(image_part(image, image_detail) for image in images)]
         body: dict[str, Any] = {
             "model": self.model, "instructions": instructions, "input": [{"role": "user", "content": content}],
@@ -169,11 +221,31 @@ class OpenAIResponses:
             raise OpenAIError(f"OpenAI가 요청을 거부했습니다(HTTP {response.status_code}). 키와 권한을 확인하세요.")
         if response.status_code != 200:
             raise OpenAIError(f"OpenAI 요청 실패(HTTP {response.status_code}). 모델 이름과 요청 형식을 확인하세요.")
+        return response
+
+    def _read(self, response: httpx.Response, max_output_tokens: int) -> tuple[str, Any]:
+        """200 응답 → (답변 문장, 응답 JSON). 쓸 수 없으면 종류를 로그 한 줄로 남기고 OpenAIError."""
+        def failed(kind, message, data=None, reason=None):
+            return response_failure(kind, message, model=self.model, max_output_tokens=max_output_tokens,
+                                    data=data, reason=reason)
+
+        if len(response.content) > MAX_RESPONSE_BYTES:
+            raise failed("too_large", FORMAT_ERROR)
         try:
-            if len(response.content) > MAX_RESPONSE_BYTES:
-                raise ValueError
             data = response.json()
-            if not isinstance(data, dict) or data.get("status") != "completed" or not isinstance(data["output"], list):
+        except ValueError:
+            raise failed("not_json", FORMAT_ERROR) from None
+        if not isinstance(data, dict):
+            raise failed("shape", FORMAT_ERROR)
+        if data.get("status") == "incomplete":
+            # 출력 토큰 한도에 걸리면 HTTP 200에 status "incomplete", incomplete_details.reason "max_output_tokens"
+            details = data.get("incomplete_details")
+            reason = details.get("reason") if isinstance(details, dict) else None
+            message = (TOKEN_LIMIT_ERROR.format(limit=max_output_tokens) if reason == "max_output_tokens"
+                       else INCOMPLETE_ERROR.format(reason=_code(reason)))
+            raise failed("incomplete", message, data, reason)
+        try:
+            if data.get("status") != "completed" or not isinstance(data["output"], list):
                 raise ValueError
             parts = []
             for item in data["output"]:
@@ -182,27 +254,33 @@ class OpenAIResponses:
                 if item.get("type") != "message":
                     continue
                 for part in item["content"]:
-                    if not isinstance(part, dict) or part.get("type") == "refusal":
+                    if not isinstance(part, dict):
                         raise ValueError
+                    if part.get("type") == "refusal":
+                        raise failed("refusal", REFUSAL_ERROR, data)
                     if part.get("type") == "output_text":
                         if not isinstance(part["text"], str):
                             raise ValueError
                         parts.append(part["text"])
-            text = "".join(parts)
-            if not text.strip():
-                raise ValueError
-        except (ValueError, TypeError, KeyError, AttributeError):
-            raise OpenAIError(FORMAT_ERROR) from None
-        return text
+        except (ValueError, TypeError, KeyError, AttributeError) as exc:
+            if isinstance(exc, OpenAIError):
+                raise
+            raise failed("shape", FORMAT_ERROR, data) from None
+        text = "".join(parts)
+        if not text.strip():
+            raise failed("empty", EMPTY_ERROR, data)
+        return text, data
 
     async def complete_json(self, instructions: str, payload: Any, *, schema: dict[str, Any], schema_name: str,
                    max_output_tokens: int, temperature: float, images: Sequence[bytes] = (),
                    image_detail: str = "low", strict: bool = True) -> Any:
         """구조화 출력(json_schema). 입력 payload는 JSON 문자열로 보낸다."""
-        text = await self.complete(instructions, json.dumps(payload, ensure_ascii=False),
-                               max_output_tokens=max_output_tokens, temperature=temperature, images=images,
-                               image_detail=image_detail, schema=schema, schema_name=schema_name, strict=strict)
+        response = await self._post(instructions, json.dumps(payload, ensure_ascii=False),
+                                    max_output_tokens=max_output_tokens, temperature=temperature, images=images,
+                                    image_detail=image_detail, schema=schema, schema_name=schema_name, strict=strict)
+        text, data = self._read(response, max_output_tokens)
         try:
             return json.loads(text)
         except ValueError:
-            raise OpenAIError(FORMAT_ERROR) from None
+            raise response_failure("json", JSON_ERROR, model=self.model, max_output_tokens=max_output_tokens,
+                                   data=data) from None

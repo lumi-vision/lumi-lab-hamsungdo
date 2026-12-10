@@ -33,6 +33,10 @@ VIDEO_SUFFIXES = {
 }
 
 
+class MediaMissingError(ValueError):
+    """영상 파일이 그 경로에 없다(옮겨졌거나 지워졌다)."""
+
+
 def resolve_media(video_path: str | Path, allowed_dirs, expected: str | None = None) -> MediaIdentity:
     """허용 폴더 안의 일반 영상 파일만 식별한다. expected가 있으면 파일이 바뀌지 않았는지도 확인한다."""
     try:
@@ -43,6 +47,8 @@ def resolve_media(video_path: str | Path, allowed_dirs, expected: str | None = N
         if not path.is_file() or path.suffix.lower() not in VIDEO_SUFFIXES:
             raise ValueError("지원하는 일반 영상 파일을 선택하세요.")
         identity = identify_media(path)
+    except FileNotFoundError as exc:
+        raise MediaMissingError("영상 파일이 그 위치에 없습니다(옮겨졌거나 지워졌을 수 있어요).") from exc
     except (OSError, RuntimeError) as exc:
         raise ValueError("로컬 영상 파일을 읽을 수 없습니다.") from exc
     if expected is not None and identity.media_id != expected:

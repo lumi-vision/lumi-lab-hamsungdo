@@ -502,7 +502,7 @@ async def test_question_reads_cache_and_computes_only_missing_evidence(tmp_path,
         assert calls == ["measure_pattern", "get_gradcam"]
         text = answer["text"]
         assert text.startswith("0.5–1.5초 · 정적 공간 패턴") and "이 장면의 검출 기록" in text
-        assert "판정 · 8클래스 CNN이(가) 정적 공간 패턴(으)로 판정 (구간 점수 0.55, 판정 기준 0.50)" in text
+        assert "판정 · 8클래스 CNN이 정적 공간 패턴으로 판정 (구간 점수 0.55, 판정 기준 0.50)" in text
         assert "정적 패턴 측정 · 면적 45%, 명암 6쌍, 2.5 cpd" in text and "Grad-CAM · 키프레임" in text
         assert "장면 설명 · " + GOOD_SCENE.text in text and "점수가 판정 기준에 가까움" in text
         assert "확인하기 어려운 항목 · 앞뒤 장면: 가짜 VLM 실패" in text

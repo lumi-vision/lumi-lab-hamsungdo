@@ -197,7 +197,8 @@ def test_rule_level_references_are_never_called_the_basis(kg, hazard, card):
     assert f"- 규칙 배경 참고(기준값의 근거 아님) · {card}" in lines
     assert not any(card in line and "근거 " + card in line for line in lines)
     roles = wording.card_roles(kg, hazard)
-    assert roles[card] == [f"{'O03' if card == 'FLA-2' else 'O07'} 규칙 배경 참고(기준값의 근거 아님)"]
+    assert roles[card] == ["규칙 배경 참고(기준값의 근거 아님)"]          # 규칙 ID 없이(K-4 보완)
+    assert wording.role_tags(kg, [hazard])[card] == ["규칙 배경 참고(기준값의 근거 아님)"]
 
 
 def test_values_follow_the_analysed_engine_version(snapshot):
