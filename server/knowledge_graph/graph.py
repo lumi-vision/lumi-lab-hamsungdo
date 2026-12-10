@@ -1,8 +1,9 @@
-"""지식그래프 조회 인터페이스와 json 백엔드(명세 13 §3, K-4).
+"""지식그래프 조회 인터페이스와 json 백엔드(명세 13 §3, K-4·K-5).
 
 조회는 이 인터페이스의 고정 질의 3개와 엔진·유형 조회만 쓴다. 원시 Cypher·임의 질의는 받지 않는다.
 - json(기본, LUMI_KG_BACKEND=json): 커밋된 스냅샷 config/kg_snapshot.json을 읽는다.
-- neo4j: K-5에서 같은 인터페이스로 추가한다. 두 백엔드는 같은 입력에 같은 결과(dict)를 돌려줘야 한다(K02).
+- neo4j(LUMI_KG_BACKEND=neo4j): scripts/kg_sync.py로 스냅샷을 옮긴 Neo4j를 고정 Cypher로 읽는다(neo4j_backend.py).
+  두 백엔드는 같은 입력에 같은 결과(dict)를 돌려준다(K02).
 
 결과는 JSON으로 바로 내보낼 수 있는 dict·list·str·숫자만 담고, 순서도 정해져 있다(백엔드끼리 비교할 수 있게).
 """
@@ -37,6 +38,8 @@ RULE_ID = INTERNAL_KINDS[-1][1]
 def internal_kinds(text: str | None) -> list[str]:
     """문장에 든 내부 이름의 종류(본문은 돌려주지 않는다)."""
     return [name for name, pattern in INTERNAL_KINDS if pattern.search(text or "")]
+
+
 BACKEND_ENV = "LUMI_KG_BACKEND"
 BACKENDS = ("json", "neo4j")
 
@@ -273,8 +276,8 @@ class JsonKnowledgeGraph(KnowledgeGraph):
                 "engine_diff": diff}
 
     def kg_get_sources(self, item_id: str) -> dict:
-        key = item_id.split(":", 1)[1] if ":" in item_id else item_id
-        criterion, rule, claim = f"criterion:{key}", f"rule:{key}", f"claim:{key}"
+        key = source_key(item_id)
+        criterion, rule, claim = source_node_ids(item_id)
         if criterion in self.nodes:
             props = self._props(criterion)
             claims = sorted((self._claim(t, e.get("role")) for t, e in self._targets("SUPPORTED_BY", criterion)),
@@ -301,6 +304,17 @@ class JsonKnowledgeGraph(KnowledgeGraph):
 ROLE_ORDER = {"support": 0, "reference": 1, "contrast": 2, None: 3}
 
 
+def source_key(item_id: str) -> str:
+    """kg_get_sources 입력 → ID("criterion:O07.area"처럼 접두어가 붙어도 된다)."""
+    return item_id.split(":", 1)[1] if ":" in item_id else item_id
+
+
+def source_node_ids(item_id: str) -> tuple[str, str, str]:
+    """kg_get_sources가 찾아보는 노드 ID(기준 → 규칙 → 근거 카드 순서)."""
+    key = source_key(item_id)
+    return f"criterion:{key}", f"rule:{key}", f"claim:{key}"
+
+
 def snapshot_path(root=PROJECT_ROOT) -> Path:
     return Path(root) / SNAPSHOT_FILE
 
@@ -309,11 +323,15 @@ def snapshot_path(root=PROJECT_ROOT) -> Path:
 def _load(backend: str, path: str) -> KnowledgeGraph:
     if backend == "json":
         return JsonKnowledgeGraph.from_file(Path(path))
-    raise KGBackendError("neo4j 백엔드는 아직 없습니다(K-5). LUMI_KG_BACKEND=json으로 두세요.")
+    from server.knowledge_graph.neo4j_backend import Neo4jKnowledgeGraph   # 드라이버는 neo4j를 고를 때만 불러온다
+    return Neo4jKnowledgeGraph.from_env()
 
 
 def load_knowledge_graph(backend: str | None = None) -> KnowledgeGraph:
-    """서비스가 쓰는 지식그래프. LUMI_KG_BACKEND(json 기본, neo4j는 K-5). 한 번 읽으면 다시 읽지 않는다."""
+    """서비스가 쓰는 지식그래프. LUMI_KG_BACKEND(json 기본 또는 neo4j). 한 번 만들면 다시 만들지 않는다.
+
+    neo4j는 접속 정보를 루트 .env에서 읽는다. 접속 정보·드라이버가 없거나 연결할 수 없으면 KGBackendError다.
+    """
     backend = (backend or os.getenv(BACKEND_ENV) or "json").strip().lower()
     if backend not in BACKENDS:
         raise KGBackendError(f"{BACKEND_ENV}는 {' 또는 '.join(BACKENDS)}여야 합니다: {backend}")

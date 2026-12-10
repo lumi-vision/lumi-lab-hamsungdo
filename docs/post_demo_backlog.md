@@ -150,8 +150,11 @@
 
 - 원본만 검사할 때도 FFmpeg가 필요하다는 안내: 리허설 메모에 반영 완료로 적혀 있다. 실행 안내 문서에 들어갔는지 확인만 한다.
 - Neo4j 접속 정보 위치는 루트 `.env`로 안내한다.
-  - `scripts/kg_preview_upload.py`(feat/lumi-v2)는 루트 `.env`만 읽는다.
+  - K-5(2026-12-10): 미리보기 업로드(`scripts/kg_preview_upload.py`)를 지우고 정식 동기화 `scripts/kg_sync.py`로 바꿨다.
+    동기화와 neo4j 백엔드(`LUMI_KG_BACKEND=neo4j`)는 루트 `.env`의 `NEO4J_URI`, `NEO4J_USERNAME`(또는 `NEO4J_USER`),
+    `NEO4J_PASSWORD`, `NEO4J_DATABASE`만 읽는다. 첫 동기화 때 옛 미리보기 노드(`preview: true`)를 지운다.
   - 리허설 때는 키가 `web_player/.env`에 들어 있어서, 스크립트 함수를 직접 불러 올렸다.
+  - `.env.example`에는 아직 Neo4j 항목 이름이 없다(값 없이 이름만 더할지 사용자 확인).
 
 ### 11. 설치 자동화
 
