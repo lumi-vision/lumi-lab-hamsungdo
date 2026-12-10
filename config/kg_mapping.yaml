@@ -24,7 +24,7 @@
 #                                   (원본 JSON의 sources는 고치지 않는다)
 #   unlinked                      → 규칙 출처에 있지만 어느 기준·규칙에도 잇지 않는 카드와 그 이유(빌드는 목록으로만 알린다)
 #   R1~R11                        → 2026-12-09 검토 항목 번호. 결정 내용을 해당 줄 주석에 적었다
-# W79-1, W79-2는 사용자 지시로 매핑하지 않는다(O07 sources에는 그대로 있다).
+# W79-1, W79-2: 2026-12-10 사용자 결정으로 제외를 풀고 O07 기준에 reference로 잇는다(아래 O07).
 
 schema_version: 1
 status: reviewed
@@ -620,13 +620,15 @@ rules:
     # bounds 「면적 >40%; ≥6 명암 쌍; 1–10 cpd; 반전 히스테리시스 20 cd/m²; 지속 ≥0.5 s. ITU 대비 분기 적용.」
     # limit  「면적·쌍수·휘도 대비는 ITU 정지 패턴 조항, cpd 대역·검출 경로·지속 경계는 LUMI 적용값이다.
     #         프레임 지속만으로 정지 여부가 보장되지는 않는다.」
-    # W79-1, W79-2: 매핑하지 않음(사용자 지시)
+    # W79-1, W79-2: 12-10 사용자 결정으로 제외 해제. 실험실 격자의 EEG 반응(PPR)이라 기준값의 근거가 아니라 reference다.
     criteria:
       - id: O07.area
         text: 무늬가 차지하는 면적
         parameters:
           pattern_area_min: standard_as_is         # ITU-4 value 「정지 >40%」
         claims: [ITU-4]
+        reference: [W79-2]
+        # ↑ 12-10: 격자의 각 크기(시야각)가 커질수록 반응 증가. limit 「>40%와 동일한 계측 단위가 아니다」
       - id: O07.pairs
         text: 밝고 어두운 줄의 쌍 수
         parameters:
@@ -640,6 +642,8 @@ rules:
           dark_lum_limit_cd_m2: standard_as_is
           bright_michelson_min: standard_interpreted  # O01.amplitude와 같은 근거(HDR 분기)
         claims: [ITU-4]
+        reference: [W79-2]
+        # ↑ 12-10: 대비 약 0.2→0.4에서 반응 증가. limit 「20 cd/m²나 >40%와 동일한 계측 단위가 아니다」
         formulas: [michelson_contrast]
       - id: O07.hysteresis
         text: 밝은 줄과 어두운 줄을 가르는 반전 히스테리시스
@@ -654,8 +658,9 @@ rules:
           pattern_cpd_max: lumi_design
         combine: all                               # between(하한 이상, 상한 이하)
         claims: []
-        reference: [HAR-2, F25-1]
+        reference: [HAR-2, F25-1, W79-1]
         # ↑ R9: 민감 대역을 다룬 문헌이지만 두 카드 limit이 1–10 cpd의 근거로 쓰지 말라고 한다
+        #   12-10: W79-1(최적 1–4 cpd)도 같은 이유로 reference. limit 「전체 LUMI 대역 1–10 cpd … 직접 정하지 않는다」
       - id: O07.duration
         text: 무늬가 이어진 시간
         parameters:
@@ -670,9 +675,6 @@ rules:
         claims: []
     reference:
       W05-2: R10 — 다른 기준 체계 비교용. 저자 제안 패턴 규칙(limit 「현재 ITU-R 정적 >40% 및 >5쌍과 별도 규칙」)
-    unlinked:
-      W79-1: 사용자 지시로 매핑하지 않는다
-      W79-2: 사용자 지시로 매핑하지 않는다
 
   # ---------------------------------------------------------------------------------------------------------
   O08:   # 동적 공간 패턴 · kind 혼합 · 루미 1.1만(1.0 config에는 이 유형의 LABEL_과 dynamic_* 파라미터가 없다)

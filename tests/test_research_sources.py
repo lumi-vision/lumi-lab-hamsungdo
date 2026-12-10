@@ -1,8 +1,8 @@
 """K-1(명세 13 §4, 완료 조건 K03·K04): 근거 카드의 출처 유형과 원문 링크.
 
 K03: 근거 카드는 §4.2 출처 유형(pdf·web_snapshot·code)을 갖고 Notion 링크가 없다.
-     예외: W79-1·W79-2는 사용자 지시로 손대지 않는다. 출처 유형이 없고 옛 `card` 필드가 남아 있지만,
-     링크 함수는 이 두 카드에도 Notion이 아니라 DOI를 건다.
+     W79-1·W79-2도 2026-12-10 제외 해제로 W79 PDF 구절을 가리킨다(옛 `card` 필드를 지웠다).
+     규칙 출처가 아닌 카드는 해석 주의 카드(F05-1)뿐이고, 그 구절은 규칙 근거 검색에 쓰지 않는다(rules: []).
 K04: 로컬에 있는 PDF는 sha256이 등록값과 같고, 구절 시작·끝 문구가 그 쪽에 있다(색인 코드와 같은 방식).
 """
 
@@ -19,7 +19,7 @@ from server.hazard_subtitles.index_pdfs import digest, read_passages
 from server.hazard_subtitles.research_graph import load_research_graph
 from shared.config import PROJECT_ROOT
 
-UNTOUCHED = {"W79-1", "W79-2"}
+INTERPRETATION = {"F05-1"}   # 어느 기준·규칙에도 잇지 않는 해석 주의 카드(12-10 사용자 결정)
 REQUIRED = {"pdf": {"document_id", "passage_index"},
             "web_snapshot": {"url", "retrieved", "section", "snapshot", "sha256"},
             "code": {"repository", "path", "commit", "lines"}}
@@ -36,9 +36,6 @@ def test_every_card_has_a_source_type_and_no_notion_link():
     cards = {c["id"]: c for c in research["sources"]}
     assert "notion" not in json.dumps(research["rules"])
     for cid, card in cards.items():
-        if cid in UNTOUCHED:
-            assert "evidence" not in card
-            continue
         assert "card" not in card and "notion" not in json.dumps(card), cid
         evidence = card["evidence"]
         assert REQUIRED[evidence["source_type"]] <= evidence.keys(), cid
@@ -59,8 +56,68 @@ def test_every_card_has_a_source_type_and_no_notion_link():
             for cid in passage[3]:
                 evidence = cards[cid]["evidence"]
                 assert evidence["document_id"] == doc["id"] and i in evidence["passage_index"]
-    # 모든 카드가 어떤 규칙의 출처로 쓰이고, 규칙의 출처는 모두 등록된 카드다.
-    assert {s for rule in research["rules"] for s in rule["sources"]} == set(cards)
+    # 해석 주의 카드 말고는 모든 카드가 어떤 규칙의 출처로 쓰이고, 규칙의 출처는 모두 등록된 카드다.
+    assert {s for rule in research["rules"] for s in rule["sources"]} == set(cards) - INTERPRETATION
+    # 해석 주의 카드의 구절은 모두 규칙 근거 검색에 쓰지 않는다고 표시돼 있다.
+    for cid in INTERPRETATION:
+        evidence = cards[cid]["evidence"]
+        for i in evidence["passage_index"]:
+            assert manifest["passage_metadata"][f"PDF-{evidence['document_id']}-{i}"]["rules"] == [], cid
+
+
+def _fake_index(tmp_path, monkeypatch, manifest=None):
+    """모델·PDF 없이 색인 만들기를 돌린다(구절 본문은 가짜, 연결·유형 검사는 실제 코드)."""
+    import sqlite3
+
+    import numpy as np
+
+    from server.hazard_subtitles import index_pdfs
+
+    class FakeEncoder:
+        def __init__(self, assets):
+            pass
+
+        def encode(self, texts, prefix):
+            return np.zeros((len(texts), 4), dtype="<f4")
+
+    def fake_passages(path, doc):
+        for i, (page, printed, section, cards, _start, _end) in enumerate(doc["passages"], 1):
+            yield {"id": f"PDF-{doc['id']}-{i}-1", "title": doc["title"], "page": page, "printed": printed,
+                   "section": section, "url": doc["url"], "cards": cards, "body": "가짜 본문"}
+
+    root = tmp_path / "root"
+    (root / "config").mkdir(parents=True)
+    (root / "config/hazard_research.json").write_text(json.dumps(load("hazard_research.json")), encoding="utf8")
+    (root / "config/pdf_evidence.json").write_text(json.dumps(manifest or load("pdf_evidence.json")), encoding="utf8")
+    papers = tmp_path / "index/papers"
+    papers.mkdir(parents=True)
+    for doc in load("pdf_evidence.json")["documents"]:
+        (papers / doc["filename"]).write_bytes(b"")
+    monkeypatch.setattr(index_pdfs, "PROJECT_ROOT", root)
+    monkeypatch.setattr(index_pdfs, "Encoder", FakeEncoder)
+    monkeypatch.setattr(index_pdfs, "verified_copy", lambda *args, **kwargs: None)
+    monkeypatch.setattr(index_pdfs, "read_passages", fake_passages)
+    count, covered = index_pdfs.build(tmp_path / "index", [])
+    with sqlite3.connect(tmp_path / "index/evidence.sqlite3") as db:
+        labels = {pid: json.loads(value) for pid, value in db.execute("SELECT id, labels FROM passages")}
+    return count, covered, labels
+
+
+def test_index_keeps_interpretation_passages_without_types(tmp_path, monkeypatch):
+    count, covered, labels = _fake_index(tmp_path, monkeypatch)
+    assert covered == 8 and count == len(labels)
+    # 해석 주의 카드(F05-1) 구절은 유형 없이 색인된다: 규칙에서 닿지 않아 근거 검색 결과에 나오지 않는다.
+    assert {pid: labels[pid] for pid in labels if pid.startswith("PDF-F05-")} == {
+        "PDF-F05-1-1": [], "PDF-F05-2-1": [], "PDF-F05-3-1": []}
+    # W79 구절은 정적 공간 패턴 근거로 닿는다.
+    assert labels["PDF-W79-1-1"] == labels["PDF-W79-2-1"] == ["정적 공간 패턴"]
+
+
+def test_index_still_rejects_passages_that_reach_no_type_without_the_mark(tmp_path, monkeypatch):
+    manifest = load("pdf_evidence.json")
+    del manifest["passage_metadata"]["PDF-F05-2"]["rules"]          # 표시를 지우면 연결 빠짐으로 멈춘다
+    with pytest.raises(ValueError, match="위험 유형에 연결되지 않은 원문입니다: PDF-F05-2-1"):
+        _fake_index(tmp_path, monkeypatch, manifest)
 
 
 def test_jor4_passage_is_registered_on_the_table_page():
@@ -89,8 +146,9 @@ def test_links_follow_the_source_type():
     assert links["LUMI11-1"]["url"] == (
         "https://github.com/lumi-vision/lumi-lab-kim-gwanuk/blob/d7b1e8783e96f77acc97c384ec9035110a48a298/"
         "%EC%9B%B9%ED%94%8C%EB%A0%88%EC%9D%B4%EC%96%B4/colab/lumi11/vdcoreps/spatial_stft.py#L890-L968")
-    # 출처 유형이 없는 카드는 DOI만(옛 Notion 카드 링크를 쓰지 않는다).
+    # W79(스캔본, PDF 쪽 = 인쇄 쪽): DOI와 쪽
     assert links["W79-1"]["url"] == "https://doi.org/10.1093/brain/102.1.1"
+    assert links["W79-1"]["title"].endswith("PDF 4쪽 (인쇄 4)") and links["W79-2"]["title"].endswith("PDF 23쪽 (인쇄 23)")
 
 
 def test_dynamic_pattern_code_source_points_at_the_motion_rule():

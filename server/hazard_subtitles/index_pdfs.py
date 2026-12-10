@@ -107,7 +107,10 @@ def build(directory, supplied):
     paths = graph.passage_paths(graph.walk_rules(graph.rules), passages)
     for p in passages:
         p["labels"] = list(dict.fromkeys(path["topic"] for path in paths.get(p["id"], ())))
-        if not p["labels"]:
+        # passage_metadata의 rules: []는 규칙 근거 검색에 쓰지 않는 구절이라는 표시다(해석 주의 카드 F05-1 등).
+        # 그런 구절은 유형 없이 색인하고, 규칙에서 닿지 않으므로 근거 검색 결과에 나오지 않는다.
+        unscoped = manifest["passage_metadata"].get(p["id"].rsplit("-", 1)[0], {}).get("rules") == []
+        if not p["labels"] and not unscoped:
             raise ValueError(f"위험 유형에 연결되지 않은 원문입니다: {p['id']}")
     covered = {label for p in passages for label in p["labels"]}
     if covered != {r["label"] for r in rules}:

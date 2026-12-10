@@ -447,10 +447,9 @@ def test_passage_nodes_carry_location_only(snapshot):
     assert any("PDF 본문" in e and "body" in e for e in errors) and any("40자" in e for e in errors)
 
 
-def test_validate_rejects_excluded_cards_and_values_neo4j_cannot_store(snapshot):
+def test_validate_rejects_values_neo4j_cannot_store(snapshot):
     assert kg_sync.validate(snapshot) == []
     edited = copy.deepcopy(snapshot)
-    edited["nodes"].append({"id": "claim:W79-1", "label": "Claim", "props": {"code": "W79-1"}})
     node = next(n for n in edited["nodes"] if n["label"] == "Rule")
     node["props"]["nested"] = {"a": 1}
     node["props"]["empty"] = None
@@ -460,7 +459,6 @@ def test_validate_rejects_excluded_cards_and_values_neo4j_cannot_store(snapshot)
     edge = edited["edges"][0]
     edge["props"]["seq"] = 3
     errors = kg_sync.validate(edited)
-    assert any("제외한 근거 카드" in e for e in errors)
     assert sum("넣을 수 없는 속성 값" in e for e in errors) == 3
     assert any("seq는 동기화가 쓴다" in e for e in errors) and any("kg는 동기화가 쓴다" in e for e in errors)
     assert any("preview: true" in e for e in errors)

@@ -4,7 +4,6 @@ import json
 from collections import defaultdict, deque
 from urllib.parse import quote
 
-from server.knowledge_graph.graph import EXCLUDED_CLAIMS
 from shared.config import PROJECT_ROOT
 
 
@@ -22,8 +21,10 @@ class ResearchGraph:
         self.cards = {card["id"]: card for card in research["sources"]}
         self.passage_metadata = passage_metadata
         self.documents = {doc["id"]: doc for doc in documents}
-        # 답변·참고 자료에 쓰는 카드: 사용자 지시로 빼는 카드(EXCLUDED_CLAIMS)는 원본에는 두고 답변에서만 뺀다.
-        self.answer_cards = {k: v for k, v in self.cards.items() if k not in EXCLUDED_CLAIMS}
+        # 답변·참고 자료에 쓰는 카드: 어느 규칙의 출처에 있는 카드. 규칙에 잇지 않은 해석 주의 카드(F05-1)는
+        # 기준 근거로 쓰지 않으므로 여기서 빠진다(위험 이유·임상 해석에서만 쓴다, 2026-12-10 사용자 결정).
+        cited = {card_id for rule in research["rules"] for card_id in rule["sources"]}
+        self.answer_cards = {k: v for k, v in self.cards.items() if k in cited}
 
     def answer_sources(self, rule):
         """규칙의 출처 카드 가운데 답변에 쓸 수 있는 것(rule은 규칙 dict)."""
@@ -36,8 +37,7 @@ class ResearchGraph:
         head = f"{card_id} · {card['title']}"
         evidence = card.get("evidence")
         if evidence is None:
-            # 출처 유형을 아직 정하지 않은 카드(W79-1·2)는 DOI만 건다.
-            return {"title": f"{head} · {card['location']}", "url": card["url"] or ""}
+            raise ValueError(f"출처 유형이 없는 근거 카드입니다: {card_id}")
         kind = evidence["source_type"]
         if kind == "pdf":
             doc = self.documents[evidence["document_id"]]

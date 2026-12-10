@@ -3,8 +3,10 @@
 - 커밋된 config/kg_snapshot.json은 원본으로 다시 만든 결과와 같다(원본만 고치고 스냅샷을 안 만들면 실패).
 - 매핑 YAML에는 숫자 값이 없다. 버전별 유형 목록은 엔진 config.py의 LABEL_* 상수에서 읽는다.
 - 2026-12-09 검토 결정(근거 역할, provenance, WCAG 2.1 구정의 문서, 규칙 단위 참고, O03 시간 기준)이 그래프에 들어 있다.
-- 기준에 연결되지 않은 카드는 실패가 아니라 보고 목록에만 나온다. W79-1·2는 그래프에 넣지 않는다.
-- W05는 원고본(카드의 원문 위치가 원고 쪽 기준), F05(Fisher 2005)는 구절 없는 문서로 F25와 따로 있다.
+- 기준에 연결되지 않은 카드는 실패가 아니라 보고 목록에만 나온다.
+- W79-1·2는 12-10 제외 해제로 정적 공간 패턴 기준에 참고(reference)로 이어진다.
+- W05는 원고본(카드의 원문 위치가 원고 쪽 기준), F05(Fisher 2005)는 F25와 따로 있는 문서다. F05-1은 해석 주의
+  카드라 구절·문서까지만 이어지고 어느 기준·규칙에도 잇지 않는다.
 - 원본끼리 맞지 않으면 KGBuildError로 멈춘다.
 """
 
@@ -16,7 +18,7 @@ import sys
 import pytest
 
 from server.knowledge_graph.build import (
-    EXCLUDED_CLAIMS, PROVENANCE, KGBuildError, build_snapshot, load_mapping, load_snapshot, load_sources, render,
+    PROVENANCE, KGBuildError, build_snapshot, load_mapping, load_snapshot, load_sources, render,
 )
 from shared.config import PROJECT_ROOT
 
@@ -143,19 +145,16 @@ def test_review_decisions_are_in_the_graph(built):
 
 def test_unlinked_cards_are_reported_not_fatal(built):
     unlinked = {(item["rule"], item["claim"]): item for item in built["report"]["unlinked_claims"]}
-    assert set(unlinked) == {("O03", "FLA-2"), ("O07", "W05-2"), ("O07", "W79-1"), ("O07", "W79-2")}
-    assert unlinked[("O03", "FLA-2")]["in_graph"] and not unlinked[("O07", "W79-1")]["in_graph"]
+    assert set(unlinked) == {("O03", "FLA-2"), ("O07", "W05-2")}
     assert unlinked[("O03", "FLA-2")]["rule_role"] == unlinked[("O07", "W05-2")]["rule_role"] == "reference"
-    assert "rule_role" not in unlinked[("O07", "W79-1")]
-    assert not {props["code"] for props in nodes(built, "Claim").values()} & set(EXCLUDED_CLAIMS)
     # 규칙 출처 밖에서 사용자 결정으로 더한 카드도 이유와 함께 보고한다.
     assert {(item["rule"], item["claim"]) for item in built["report"]["added_sources"]} == {
         ("O03", "JOR-1"), ("O03", "JOR-2"), ("O03", "JOR-3")}
     # 이유를 지워도 빌드는 실패하지 않고 '이유를 적지 않음'으로 알린다.
     mapping = copy.deepcopy(load_mapping())
-    del mapping["rules"]["O07"]["unlinked"]
+    _criterion(mapping, "O07.cpd")["reference"].remove("W79-1")
     report = build_snapshot(mapping=mapping)["report"]["unlinked_claims"]
-    assert {"rule": "O07", "claim": "W79-1", "reason": "이유를 적지 않음", "in_graph": False} in report
+    assert {"rule": "O07", "claim": "W79-1", "reason": "이유를 적지 않음"} in report
     assert built["report"]["parameters_without_criteria"] == ["d65_u_prime", "d65_v_prime", "uv_denom_floor"]
 
 
@@ -180,11 +179,16 @@ def test_wilkins_manuscript_and_fisher_2005_documents(built):
     cites = {(e["source"], e["target"]) for e in edges(built, "CITES") if e["target"].startswith("passage:W05")}
     assert cites == {("claim:W05-1", "passage:W05#1"), ("claim:W05-2", "passage:W05#2"),
                      ("claim:W05-2", "passage:W05#3")}
-    # Fisher 2005는 문서 정보만(구절·카드 없음). 2025 consensus(F25)와 id가 다르다.
+    # Fisher 2005(F05)는 2025 consensus(F25)와 id가 다르다. 12-10부터 해석 주의 카드 F05-1의 구절 셋이 있고,
+    # 이 카드는 어느 기준·규칙에도 잇지 않는다(구절·문서까지만).
     assert fisher["url"] == "https://doi.org/10.1111/j.1528-1167.2005.31405.x"
     assert fisher["filename"] == "Fisher2005.pdf"
     assert documents["document:F25"]["url"] == "https://doi.org/10.1111/epi.18702"
-    assert not [e for e in edges(built, "IN") if e["target"] == "document:F05"]
+    assert {e["source"] for e in edges(built, "IN") if e["target"] == "document:F05"} == {
+        "passage:F05#1", "passage:F05#2", "passage:F05#3"}
+    assert {e["target"] for e in edges(built, "CITES") if e["source"] == "claim:F05-1"} == {
+        "passage:F05#1", "passage:F05#2", "passage:F05#3"}
+    assert not [e for e in built["edges"] if e["target"] == "claim:F05-1"]
 
 
 def test_display_types_follow_each_engine_version(built):
@@ -212,7 +216,8 @@ def _criterion(mapping, criterion_id):
 BROKEN = {
     "unknown card": (lambda m: _criterion(m, "O01.area")["claims"].append("XYZ-1"), "규칙 O01의 출처에 없습니다"),
     "card outside the rule": (lambda m: _criterion(m, "O01.area")["claims"].append("W3C-1"), "규칙 O01의 출처에 없습니다"),
-    "W79 mapped": (lambda m: _criterion(m, "O07.cpd")["reference"].append("W79-1"), "매핑하지 않는 카드"),
+    "interpretation card mapped": (lambda m: _criterion(m, "O07.cpd")["reference"].append("F05-1"),
+                                   "규칙 O07의 출처에 없습니다"),
     "undecided provenance": (lambda m: _criterion(m, "O01.area")["parameters"].update(flash_area_min="검토 필요"),
                              "세 분류 중 하나가 아닙니다"),
     "unknown op": (lambda m: m["parameters"]["flash_area_min"].update(op="=>"), "ops에 없습니다"),
@@ -222,7 +227,7 @@ BROKEN = {
     "parameter missing in an engine that checks the type": (
         lambda m: _criterion(m, "O07.area")["parameters"].update(dynamic_pattern_area_min="lumi_design"),
         "lumi-1.0이 '정적 공간 패턴'를 검사하는데 dynamic_pattern_area_min이 없습니다"),
-    "unlinked but linked": (lambda m: m["rules"]["O07"]["unlinked"].update({"ITU-4": "x"}),
+    "unlinked but linked": (lambda m: m["rules"]["O07"].setdefault("unlinked", {}).update({"ITU-4": "x"}),
                             "ITU-4가 unlinked인데 기준이나 규칙에 연결돼 있습니다"),
     "rule reference outside the rule": (lambda m: m["rules"]["O07"]["reference"].update({"JOR-1": "x"}),
                                         "reference의 JOR-1가 규칙 출처에 없습니다"),

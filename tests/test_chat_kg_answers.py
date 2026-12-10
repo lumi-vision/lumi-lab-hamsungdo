@@ -3,7 +3,8 @@
 - 버전 비교 질문은 지식그래프 비교(kg_compare_versions)의 확정 문장으로 먼저 답한다. 추가·변경·빠짐·공통을 모두 쓴다.
 - 출처 질문은 그래프의 역할 문장(근거·참고·대조)을 그대로 붙이고, 참고 자료 목록에도 항목마다 역할을 붙인다.
 - "이 기준"처럼 대상이 모호하면 어떤 유형인지 되묻는다.
-- 사용자 지시로 빼는 카드(EXCLUDED_CLAIMS)는 원본에는 남고 답변·참고 자료에는 나오지 않는다.
+- W79 카드는 12-10 제외 해제로 정적 공간 패턴 출처에 참고로 나온다. 규칙에 잇지 않은 해석 주의 카드(F05-1)는
+  기준 근거 답변·참고 자료에 나오지 않는다.
 - 답에는 내부 변수·연산 기호·규칙 ID가 나오지 않는다(규칙 ID는 참고 자료 목록에만).
 - 조사는 앞말 받침에 맞춰 하나로 쓴다.
 - OpenAI 응답이 출력 토큰 한도에 걸려 잘리면(HTTP 200, status incomplete) 그 이유를 오류와 서버 로그 한 줄로 남긴다.
@@ -33,7 +34,7 @@ from server.hazard_subtitles.rag_generator import CHAT_MAX_OUTPUT_TOKENS, OpenAI
 from server.hazard_subtitles.research_graph import load_research_graph
 from server.knowledge_graph import wording
 from server.knowledge_graph.graph import (
-    EXCLUDED_CLAIMS, INTERNAL_TERMS, JsonKnowledgeGraph, KGBackendError, load_knowledge_graph, snapshot_path,
+    INTERNAL_TERMS, JsonKnowledgeGraph, KGBackendError, load_knowledge_graph, snapshot_path,
 )
 from shared.korean import josa
 
@@ -226,26 +227,26 @@ def test_deictic_words_are_not_particles(question, deictic):
     assert bool(DEICTIC.search(question)) is deictic
 
 
-# --- 4. 빼는 카드 ------------------------------------------------------------------------------------------------
+# --- 4. W79 제외 해제(12-10)·해석 주의 카드 ------------------------------------------------------------------------
 
-def test_excluded_cards_stay_in_the_source_file_but_not_in_answer_sources():
+def test_w79_cards_are_answer_sources_but_the_interpretation_card_is_not():
     research = load_research_graph()
-    rule = research.rules["정적 공간 패턴"]
-    assert set(EXCLUDED_CLAIMS) <= set(rule["sources"])          # 원본은 그대로
-    assert not set(EXCLUDED_CLAIMS) & set(research.answer_sources(rule))
-    assert not set(EXCLUDED_CLAIMS) & set(research.answer_cards)
+    assert {"W79-1", "W79-2"} <= set(research.answer_sources(research.rules["정적 공간 패턴"]))
+    # 해석 주의 카드는 어느 규칙의 출처도 아니어서 기준 근거 답변과 근거 카드 선택지에 나오지 않는다.
+    assert "F05-1" in research.cards and "F05-1" not in research.answer_cards
+    link = research.source_link("W79-1")
+    assert link["url"] == "https://doi.org/10.1093/brain/102.1.1" and link["title"].endswith("PDF 4쪽 (인쇄 4)")
 
 
-@pytest.mark.parametrize("question", ["정적 공간 패턴 기준이 뭐야?", "공간 패턴 출처가 뭐야?", "줄무늬는 왜 위험해?"])
-async def test_excluded_cards_never_reach_answers_or_reference_lists(question):
-    research = load_research_graph()
-    questions = [question] + [f"정적 공간 패턴 {research.cards[c]['title']} 근거" for c in EXCLUDED_CLAIMS]
-    for asked in questions:
-        generator = Reviewing("설명")
-        answer = await answer_scene_question(backend(generator), asked)
-        context = generator.contexts[0]
-        used = " ".join([answer["text"], *titles(answer), *context["sources"], *(generator.options or {})])
-        assert not any(card in used for card in EXCLUDED_CLAIMS), asked
+async def test_w79_cards_reach_the_static_pattern_sources_as_references():
+    answer = await answer_scene_question(backend(Scripted("정적 공간 패턴 기준은 표준 조항과 LUMI 설계를 함께 써요.")),
+                                         "정적 공간 패턴 기준 출처가 뭐야?")
+    lines = answer["text"].split("\n")
+    support = next(line for line in lines if line.startswith("- 근거: "))
+    reference = next(line for line in lines if line.startswith("- 참고: "))
+    assert "W79-1 " in reference and "W79-2 " in reference and "W79" not in support
+    assert tagged(answer, "W79-1") == tagged(answer, "W79-2") == "참고"
+    assert "F05-1" not in " ".join([answer["text"], *titles(answer)])
 
 
 # --- 6. 내부 이름 ------------------------------------------------------------------------------------------------

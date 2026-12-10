@@ -224,7 +224,38 @@
       "filename": "Fisher2005.pdf",
       "url": "https://doi.org/10.1111/j.1528-1167.2005.31405.x",
       "sha256": "ac8708c95828829190cd830a9053b57fb795e46822db542420e55c7b8f526531",
-      "passages": []
+      "passages": [
+        [
+          2,
+          "2",
+          "Abstract",
+          [
+            "F05-1"
+          ],
+          "Photosensitivity, an abnormal EEG",
+          "People with epilepsy have a"
+        ],
+        [
+          3,
+          "3",
+          "III. Types of Sensitivity to Light",
+          [
+            "F05-1"
+          ],
+          "Terminology relevant to photic- or",
+          "Therefore, definition of terms"
+        ],
+        [
+          4,
+          "4",
+          "III.A Definitions",
+          [
+            "F05-1"
+          ],
+          "Photic induced-seizure: A seizure",
+          "Photomyoclonic response: Forehead"
+        ]
+      ]
     },
     {
       "id": "FLA",
@@ -283,6 +314,35 @@
           "G.F.A. Harding, P.F. Harding / Applied Ergonomics 41 (2010) 504–508 507"
         ]
       ]
+    },
+    {
+      "id": "W79",
+      "title": "Wilkins et al. (1979) · Neurophysiological aspects of pattern-sensitive epilepsy (Brain 102(1), 스캔본 OCR)",
+      "filename": "Wilkins-1979.pdf",
+      "url": "https://doi.org/10.1093/brain/102.1.1",
+      "sha256": "0bbcf19fdc944352f2304b2149183a57a3331d0af56b5a6c0af0b8eff7bd010b",
+      "passages": [
+        [
+          4,
+          "4",
+          "Study 1 · Results·Discussion (Fig. 1)",
+          [
+            "W79-1"
+          ],
+          "Results. The incidence of paroxysmal",
+          "The functions relating probability"
+        ],
+        [
+          23,
+          "23",
+          "Summary",
+          [
+            "W79-2"
+          ],
+          "3. The brightness contrast of",
+          "Patterns other than square-wave"
+        ]
+      ]
     }
   ],
   "passage_metadata": {
@@ -292,7 +352,10 @@
     "PDF-ITU-4": {"subject": "빠른 컷 편집으로 화면이 바뀔 때 밝기 점멸이 함께 생기는 경우"},
     "PDF-ITU-5": {"subject": "점멸이 여러 초 동안 계속 이어질 때의 지속 시간과 누적 위험의 불확실성"},
     "PDF-ITU-6": {"subject": "정지한 규칙적 줄무늬의 개수, 밝기와 면적, 움직임의 조건"},
-    "PDF-JOR-6": {"subject": "지침 비교표. 일본 NHK/JBA의 화면 반전·장면 전환 빈도 기준과 지침별 플래시 횟수·면적", "rules": ["O03"]}
+    "PDF-JOR-6": {"subject": "지침 비교표. 일본 NHK/JBA의 화면 반전·장면 전환 빈도 기준과 지침별 플래시 횟수·면적", "rules": ["O03"]},
+    "PDF-F05-1": {"subject": "빛·무늬 자극에 대한 EEG 이상 반응(광과민성)의 유병률과 빛 자극 발작의 유병률을 따로 적은 초록", "rules": []},
+    "PDF-F05-2": {"subject": "광과민성, 유발 발작, 발작 없는 광근간대 반응, 임상 증상 없는 광발작 EEG 변화, 뇌전증 발생은 임상적 의미와 기전이 다를 수 있다는 용어 정리", "rules": []},
+    "PDF-F05-3": {"subject": "광유발 발작, 광발작 반응(PPR), 광과민성의 정의", "rules": []}
   },
   "topics": {
     "O01": "밝은 빛과 어두운 화면이 번갈아 번쩍인다. 밝아졌다 어두워지는 깜빡임, 화면 밝기와 휘도의 변화.",

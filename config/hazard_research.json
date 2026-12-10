@@ -220,10 +220,16 @@
       "claim": "휘도 대비와 격자의 각 크기가 커질수록 발작성 EEG 반응이 증가하는 경향을 보고한다.",
       "value": "요약: 대비 약 0.2→0.4에서 EEG 반응 증가",
       "condition": "실험실 격자의 대비·각 크기, 중심 주시 조건",
-      "limit": "휘도 대비 정의와 자극 형태를 보존한다. 20 cd/m²나 >40%와 동일한 계측 단위가 아니다.",
+      "limit": "휘도 대비 정의와 자극 형태를 보존한다. 20 cd/m²나 >40%와 동일한 계측 단위가 아니다. 발작성 EEG 반응(PPR)이며 임상 발작과 같지 않다. 실험의 시야각(도)을 영상 픽셀로 바로 바꿀 수 없다.",
       "location": "Summary p. 23 및 관련 실험",
       "url": "https://doi.org/10.1093/brain/102.1.1",
-      "card": "https://app.notion.com/p/4211ea0b98e68149a3c8d2f3892626c5"
+      "evidence": {
+        "source_type": "pdf",
+        "document_id": "W79",
+        "passage_index": [
+          2
+        ]
+      }
     },
     {
       "id": "ITU-7",
@@ -395,10 +401,16 @@
       "claim": "조건별 EEG 반응을 비교했을 때 각 참가자의 최적 대역이 관찰됐다.",
       "value": "8명 모두 최적 범위 1–4 cpd; W=0.74, p<0.01",
       "condition": "기존에 패턴 민감성이 관찰된 환자, 고대비 사각파 격자",
-      "limit": "전체 LUMI 대역 1–10 cpd 또는 일반 시청자 위험 확률을 직접 정하지 않는다.",
+      "limit": "전체 LUMI 대역 1–10 cpd 또는 일반 시청자 위험 확률을 직접 정하지 않는다. 발작성 EEG 반응(PPR)이며 임상 발작과 같지 않다. 실험의 시야각(도)을 영상 픽셀로 바로 바꿀 수 없다.",
       "location": "Study 1, Brain p. 4, Fig. 1",
       "url": "https://doi.org/10.1093/brain/102.1.1",
-      "card": "https://app.notion.com/p/4211ea0b98e681cf9b13e00940c8696f"
+      "evidence": {
+        "source_type": "pdf",
+        "document_id": "W79",
+        "passage_index": [
+          1
+        ]
+      }
     },
     {
       "id": "ITU-2",
@@ -514,6 +526,26 @@
         "lines": [
           890,
           968
+        ]
+      }
+    },
+    {
+      "id": "F05-1",
+      "title": "광과민 EEG 반응과 유발 발작은 구별",
+      "kind": "문헌 종합",
+      "claim": "광자극에 대한 발작성 EEG 반응과 임상 발작, 광과민성의 개념을 구분한다.",
+      "value": "직접 단일 임계값 없음",
+      "condition": "광·패턴 자극에 대한 EEG 및 임상 문헌의 종합",
+      "limit": "PPR 모델 점수의 정답을 실제 발작 발생률로 대체하지 않는다.",
+      "location": "첨부 원고 PDF p. 2 Abstract, 용어 및 기전 절",
+      "url": "https://doi.org/10.1111/j.1528-1167.2005.31405.x",
+      "evidence": {
+        "source_type": "pdf",
+        "document_id": "F05",
+        "passage_index": [
+          1,
+          2,
+          3
         ]
       }
     }

@@ -20,8 +20,6 @@ from pathlib import Path
 from shared.config import PROJECT_ROOT
 
 SNAPSHOT_FILE = "config/kg_snapshot.json"
-# 사용자 지시: 매핑하지 않고 그래프에도 넣지 않는다. 챗봇 답변·참고 자료에서도 뺀다(원본 JSON은 그대로 둔다).
-EXCLUDED_CLAIMS = ("W79-1", "W79-2")
 # 사용자에게 보이는 문장에 쓰지 않는 내부 이름: 엔진 내부 변수(I_LF 등)·집합 연산 기호·규칙 ID(O01 등).
 # 규칙 ID는 참고 자료 목록(출처 제목)에만 쓴다. 매핑의 쉬운 말 설명(summary·caveat)과 챗봇 답변을 이것으로 검사한다.
 # 종류별로 나눠 두고(거부·입력 정리 로그에 종류만 남긴다) 하나로 묶어 검사한다.

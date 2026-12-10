@@ -99,7 +99,8 @@ def test_trace_follows_type_rule_criteria_values_claims_and_assumptions(kg):
         "provenance": "standard_as_is", "metrics": ["pattern_area"]}
     assert area["code"]["file"] and area["code"]["line"]
     cpd = next(c for c in rule["criteria"] if c["id"] == "O07.cpd")
-    assert [(c["id"], c["role"]) for c in cpd["claims"]] == [("F25-1", "reference"), ("HAR-2", "reference")]
+    assert [(c["id"], c["role"]) for c in cpd["claims"]] == [("F25-1", "reference"), ("HAR-2", "reference"),
+                                                              ("W79-1", "reference")]
     assert [(c["id"], c["role"]) for c in rule["rule_references"]] == [("W05-2", "reference")]
     assert rule["rule_references"][0]["note"]
     assert {a["name"] for a in trace["assumptions"]} == {"display_peak_luminance", "viewing_geometry"}
@@ -156,7 +157,8 @@ def test_compare_versions_reports_changed_values(snapshot):
 def test_sources_of_a_criterion_rule_and_claim(kg):
     criterion = kg.kg_get_sources("O07.cpd")
     assert criterion["kind"] == "criterion" and criterion["rule"] == "O07"
-    assert [(c["id"], c["role"]) for c in criterion["claims"]] == [("F25-1", "reference"), ("HAR-2", "reference")]
+    assert [(c["id"], c["role"]) for c in criterion["claims"]] == [("F25-1", "reference"), ("HAR-2", "reference"),
+                                                              ("W79-1", "reference")]
     assert kg.kg_get_sources("criterion:O07.cpd") == criterion
     rule = kg.kg_get_sources("O03")
     assert rule["kind"] == "rule" and [(c["id"], c["role"]) for c in rule["claims"]] == [("FLA-2", "reference")]
@@ -167,8 +169,13 @@ def test_sources_of_a_criterion_rule_and_claim(kg):
         assert len(passage["start"]) <= PHRASE_LIMIT
     with pytest.raises(KGQueryError, match="기준·규칙·근거 카드"):
         kg.kg_get_sources("O99")
-    with pytest.raises(KGQueryError):
-        kg.kg_get_sources("W79-1")                                    # 매핑하지 않는 카드는 그래프에 없다
+    # 12-10 W79 제외 해제: 카드와 구절 위치가 그래프에 있다(PDF 쪽 = 인쇄 쪽)
+    w79 = kg.kg_get_sources("W79-2")["claims"][0]
+    assert [(p["document"], p["pdf_page"], p["printed_page"], p["section"]) for p in w79["passages"]] == [
+        ("W79", 23, "23", "Summary")]
+    # 해석 주의 카드(F05-1)는 어느 기준에도 잇지 않았지만 카드·구절 조회는 된다
+    f05 = kg.kg_get_sources("F05-1")["claims"][0]
+    assert [p["pdf_page"] for p in f05["passages"]] == [2, 3, 4]
 
 
 # --- 답변 문구 ----------------------------------------------------------------------------------------------------
@@ -176,10 +183,10 @@ def test_sources_of_a_criterion_rule_and_claim(kg):
 def test_wording_keeps_op_provenance_and_role(kg):
     lines = wording.criteria_text(kg, "정적 공간 패턴", "lumi-1.1")
     assert lines[0] == "[루미 1.1 값]"
-    assert "- 무늬가 차지하는 면적: 무늬 면적 40% 초과 (표준 값 그대로) · 근거 ITU-4" in lines
+    assert "- 무늬가 차지하는 면적: 무늬 면적 40% 초과 (표준 값 그대로) · 근거 ITU-4, 참고 W79-2" in lines
     assert "- 밝고 어두운 줄의 쌍 수: 명암 쌍 수 6쌍 이상 (표준 값 그대로) · 근거 ITU-4" in lines
     cpd = next(line for line in lines if "공간 주파수 하한" in line)
-    assert cpd.endswith("공간 주파수 하한 1 cpd 이상, 공간 주파수 상한 10 cpd 이하 (LUMI가 정한 값) · 참고 F25-1·HAR-2")
+    assert cpd.endswith("공간 주파수 하한 1 cpd 이상, 공간 주파수 상한 10 cpd 이하 (LUMI가 정한 값) · 참고 F25-1·HAR-2·W79-1")
     contrast = next(line for line in lines if "마이컬슨" in line)
     assert "어두운 쪽 휘도 160 cd/m² 미만 (표준 값 그대로)" in contrast
     assert "밝은 화면의 마이컬슨 대비 1/17(약 0.0588) 초과 (표준을 LUMI가 해석·적용)" in contrast
@@ -201,9 +208,9 @@ def test_rule_level_references_are_never_called_the_basis(kg, hazard, card):
 
 def test_values_follow_the_analysed_engine_version(snapshot):
     graph = edited(snapshot, "parameter:lumi-1.0:pattern_area_min", value=0.3)
-    assert "- 무늬가 차지하는 면적: 무늬 면적 30% 초과 (표준 값 그대로) · 근거 ITU-4" in \
+    assert "- 무늬가 차지하는 면적: 무늬 면적 30% 초과 (표준 값 그대로) · 근거 ITU-4, 참고 W79-2" in \
         wording.criteria_text(graph, "정적 공간 패턴", "lumi-1.0")
-    assert "- 무늬가 차지하는 면적: 무늬 면적 40% 초과 (표준 값 그대로) · 근거 ITU-4" in \
+    assert "- 무늬가 차지하는 면적: 무늬 면적 40% 초과 (표준 값 그대로) · 근거 ITU-4, 참고 W79-2" in \
         wording.criteria_text(graph, "정적 공간 패턴", "lumi-1.1")
     blocks = wording.criteria_blocks(graph, "정적 공간 패턴")            # 버전을 모르면 버전별로 따로
     assert [b["label"] for b in blocks] == ["루미 1.0", "루미 1.1"]

@@ -27,7 +27,7 @@ from pathlib import Path
 import yaml
 
 from server.hazard_subtitles.research_graph import ResearchGraph
-from server.knowledge_graph.graph import EXCLUDED_CLAIMS, INTERNAL_TERMS, SNAPSHOT_FILE
+from server.knowledge_graph.graph import INTERNAL_TERMS, SNAPSHOT_FILE
 from shared.config import PROJECT_ROOT
 
 MAPPING_FILE = "config/kg_mapping.yaml"
@@ -39,7 +39,6 @@ JSON_SOURCES = {
 }
 PROVENANCE = ("standard_as_is", "standard_interpreted", "lumi_design")
 COMBINE = ("all", "any")
-# EXCLUDED_CLAIMS(graph.py): 사용자 지시로 매핑하지 않고 그래프에도 넣지 않는 카드(출처 유형이 없고 옛 카드 필드가 남아 있다).
 PHRASE_LIMIT = 40  # 구절 시작·끝 문구는 위치를 찾는 짧은 문구만 넣는다(본문을 올리지 않는다)
 CRITERION_KEYS = {"id", "text", "parameters", "provenance", "combine", "claims", "reference", "contrast",
                   "formulas", "added_from", "note", "metrics"}
@@ -310,13 +309,11 @@ def build_snapshot(root=PROJECT_ROOT, mapping=None, sources=None):
     for code, doc in (mapping.get("documents") or {}).items():
         g.node(f"document:{code}", "Document", code=code, **doc)
 
-    # 4. 근거 카드(W79-1·2 제외)
+    # 4. 근거 카드(규칙에 잇지 않은 해석 주의 카드도 넣는다: 구절·문서까지만 이어진다)
     links = ResearchGraph(research, pdf.get("passage_metadata", {}), pdf["documents"])
     cards = {card["id"]: card for card in research["sources"]}
     documents = {doc["id"]: doc for doc in pdf["documents"]}
     for card_id, card in cards.items():
-        if card_id in EXCLUDED_CLAIMS:
-            continue
         evidence = card.get("evidence") or {}
         link = links.source_link(card_id)
         claim_id = g.node(f"claim:{card_id}", "Claim", code=card_id, title=card["title"], kind=card.get("kind"),
@@ -485,7 +482,7 @@ def build_snapshot(root=PROJECT_ROOT, mapping=None, sources=None):
         # 규칙 출처 = hazard_research.json의 sources + 사용자 결정으로 더한 카드(원본 JSON은 고치지 않는다)
         extra = rule_map.get("added_sources") or {}
         for card_id, reason in extra.items():
-            if card_id not in cards or card_id in EXCLUDED_CLAIMS:
+            if card_id not in cards:
                 problems.append(f"규칙 {rule_id}: added_sources의 {card_id}는 쓸 수 있는 카드가 아닙니다")
             elif card_id in rule["sources"]:
                 problems.append(f"규칙 {rule_id}: added_sources의 {card_id}는 이미 규칙 출처에 있습니다")
@@ -541,8 +538,6 @@ def build_snapshot(root=PROJECT_ROOT, mapping=None, sources=None):
                 for card_id in criterion.get(key) or []:
                     if card_id in role_of:
                         problems.append(f"기준 {cid}: {card_id}가 두 역할에 함께 있습니다")
-                    elif card_id in EXCLUDED_CLAIMS:
-                        problems.append(f"기준 {cid}: {card_id}는 매핑하지 않는 카드입니다")
                     elif card_id not in allowed:
                         problems.append(f"기준 {cid}: {card_id}가 규칙 {rule_id}의 출처에 없습니다")
                     else:
@@ -560,9 +555,7 @@ def build_snapshot(root=PROJECT_ROOT, mapping=None, sources=None):
         # 규칙 단위 참고 근거: (:Rule)-[:SUPPORTED_BY {role: reference, note}]->(:Claim). 기준에는 잇지 않는다.
         rule_refs = rule_map.get("reference") or {}
         for card_id, reason in rule_refs.items():
-            if card_id in EXCLUDED_CLAIMS:
-                problems.append(f"규칙 {rule_id}: {card_id}는 매핑하지 않는 카드입니다")
-            elif card_id not in allowed:
+            if card_id not in allowed:
                 problems.append(f"규칙 {rule_id}: reference의 {card_id}가 규칙 출처에 없습니다")
             elif card_id in linked:
                 problems.append(f"규칙 {rule_id}: {card_id}가 규칙 reference와 기준에 함께 있습니다")
@@ -582,7 +575,7 @@ def build_snapshot(root=PROJECT_ROOT, mapping=None, sources=None):
         for card_id in rule["sources"]:
             if card_id in linked:
                 continue
-            entry = {"rule": rule_id, "claim": card_id, "in_graph": card_id not in EXCLUDED_CLAIMS}
+            entry = {"rule": rule_id, "claim": card_id}
             if card_id in rule_refs:
                 entry.update(rule_role=roles["reference"], reason=rule_refs[card_id])
             else:
@@ -664,9 +657,7 @@ def summary_lines(snapshot):
         lines.append(f"  {name}: 유형 {len(engine['hazard_types'])}종, PSEConfig 필드 {engine['parameters']}개")
     lines.append(f"기준에 연결되지 않은 카드 {len(report['unlinked_claims'])}장")
     for item in report["unlinked_claims"]:
-        where = "" if item["in_graph"] else " (그래프에 넣지 않음)"
-        if item.get("rule_role"):
-            where += f" (규칙 단위 {item['rule_role']}로 연결)"
+        where = f" (규칙 단위 {item['rule_role']}로 연결)" if item.get("rule_role") else ""
         lines.append(f"  {item['rule']} {item['claim']}{where}: {item['reason']}")
     lines.append(f"규칙 출처 밖에서 더한 카드 {len(report['added_sources'])}장")
     for item in report["added_sources"]:

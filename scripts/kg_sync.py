@@ -9,7 +9,7 @@ LUMI 표시: 이 스크립트가 만드는 노드·관계에는 모두 kg: 'lumi
 
 동기화 순서(여러 번 실행해도 결과가 같다)
 1. 스냅샷 검사: 원본과 같은지(kg_build --check와 같은 비교), Passage에 위치 정보만 있는지(PDF 본문 없음, 시작·끝 문구
-   40자 이하), 제외 카드(W79-1, W79-2)가 없는지, 속성 이름·값이 Neo4j에 넣을 수 있는 형식인지.
+   40자 이하), 속성 이름·값이 Neo4j에 넣을 수 있는 형식인지.
 2. 사전 점검: 쓰기 전에 모든 문장을 EXPLAIN으로 검사한다(계획만 세우고 실행하지 않는다). 문장 오류면 아무것도 쓰지 않는다.
 3. 미리보기 노드를 지운다.
 4. LUMI 표시가 있는 노드 가운데 스냅샷에 없는 노드와 라벨이 스냅샷과 다른 노드를 지운다.
@@ -44,7 +44,7 @@ sys.path.insert(0, str(ROOT))
 from server.knowledge_graph.build import (  # noqa: E402
     PHRASE_LIMIT, SNAPSHOT_FILE, KGBuildError, build_snapshot,
 )
-from server.knowledge_graph.graph import EXCLUDED_CLAIMS, KGBackendError  # noqa: E402
+from server.knowledge_graph.graph import KGBackendError  # noqa: E402
 from server.knowledge_graph.neo4j_backend import (  # noqa: E402
     KG_LABEL, MARK, MARK_KEY, MARK_VALUE, PAUSED_HINT, READ_QUERIES, neo4j_settings, open_driver,
 )
@@ -138,9 +138,6 @@ def validate(snapshot: dict) -> list[str]:
                 errors.append(f"Passage에 위치 정보 밖의 필드가 있습니다(PDF 본문은 올리지 않는다): {node['id']} {extra}")
             errors += [f"Passage 문구가 {PHRASE_LIMIT}자보다 깁니다: {node['id']}.{key}" for key in ("start", "end")
                        if len(str(props.get(key) or "")) > PHRASE_LIMIT]
-        if label == "Claim" and (props.get("code") in EXCLUDED_CLAIMS
-                                 or any(node["id"].endswith(f":{code}") for code in EXCLUDED_CLAIMS)):
-            errors.append(f"제외한 근거 카드가 스냅샷에 있습니다: {node['id']}")
     keys: Counter = Counter()
     for edge in snapshot["edges"]:
         if not TYPE_NAME.match(edge["type"]):
