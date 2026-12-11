@@ -184,7 +184,10 @@ def test_confirmed_cards_keep_the_users_corrections():
     used = {card for _, _, by_role in CONFIRMED for ids in by_role.values() for card in ids} | {"F25-10"}
     assert used <= cards.keys()
     # W79-7: 선행연구 요약 구절 + 같은 쪽의 환자 M.T. 재검사 구절(PDF 8쪽 끝까지, 끝 문구 없음)
-    assert cards["W79-7"]["kind"] == "선행연구 요약 + 실험 결과(M.T. 재검사)"
+    # 12-11 사용자 재확인: 맞음, 단 M.T. 문단은 방향을 직접 말하지 않는 재현 결과로 한정한다.
+    assert cards["W79-7"]["kind"] == "선행연구 결과 + 환자 1명 재검사(재현)"
+    assert cards["W79-7"]["claim"].endswith("같은 환자 1명을 1년 뒤 다시 검사했을 때 같은 모양이 재현됐다.")
+    assert "시행 수가 적어 변동이 더 크다(원문 명시)" in cards["W79-7"]["limit"]
     w79_7 = [docs["W79"]["passages"][i - 1] for i in cards["W79-7"]["evidence"]["passage_index"]]
     assert [(p[0], p[4], p[5]) for p in w79_7] == [
         (8, "They found that the probability of the", "In the course of an investigation"),
