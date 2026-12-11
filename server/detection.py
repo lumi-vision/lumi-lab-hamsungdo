@@ -20,6 +20,7 @@ import uuid
 
 import lumi_engine
 from lumi_engine.lock import WAITING
+from server.hazard_subtitles import display as hazard_display
 from server.hazard_subtitles.service import resolve_media
 from shared.config import Settings
 
@@ -28,11 +29,21 @@ MAX_ACTIVE = 4
 ACTIVE = ("queued", "running")
 
 
+def shown_name(hazard_type: str, engine: str | None = None) -> str:
+    """사용자에게 보이는 유형 이름(config/hazard_display.json). 예: 교집합 → "휘도 플래시 + 빠른 장면 전환"."""
+    return " + ".join(hazard_display.display_types([hazard_type], engine))
+
+
+def display_names(types: list[str], engine: str | None = None) -> dict[str, str]:
+    """엔진 유형(hazard_types 그대로) → 표시 이름. 판정·요청에는 엔진 유형을 쓰고, 화면 문장에만 이 이름을 쓴다."""
+    return {name: shown_name(name, engine) for name in types}
+
+
 def public_models() -> list[dict[str, Any]]:
     """판정 권한이 있는 모델만(규칙 엔진 1.0·1.1). 실험 모델은 내놓지 않는다."""
     return [{"model_id": model.model_id, "name": model.name, "engine": model.engine,
-             "hazard_types": list(model.hazard_types), "analysis_modes": list(lumi_engine.ANALYSIS_MODES),
-             "decision_authority": model.decision_authority}
+             "hazard_types": list(model.hazard_types), "display": display_names(list(model.hazard_types), model.engine),
+             "analysis_modes": list(lumi_engine.ANALYSIS_MODES), "decision_authority": model.decision_authority}
             for model in lumi_engine.list_models()]
 
 
@@ -204,7 +215,9 @@ def detection_result(result: lumi_engine.EngineResult) -> dict[str, Any]:
     """EngineResult → 검출 결과(구간은 정수 ms, [start, end)). 보정본은 이 작업 폴더의 파일이다."""
     engine = result.engine
     detections = result.detections()   # 판정 권한이 있는 1.0·1.1은 측정 기록을 남긴다(없으면 실패로 기록)
-    segments = [{key: item[key] for key in ("start_ms", "end_ms", "hazard_type")} for item in detections["segments"]]
+    name = engine.get("name")
+    segments = [{**{key: item[key] for key in ("start_ms", "end_ms", "hazard_type")},
+                 "display": shown_name(item["hazard_type"], name)} for item in detections["segments"]]
     checked = detections["hazard_types_checked"]
     videos = [{"reduction_percent": choice.get("reduction_percent"), "path": choice.get("output_path")}
               for choice in result.verified_strengths]
@@ -213,7 +226,8 @@ def detection_result(result: lumi_engine.EngineResult) -> dict[str, Any]:
     else:
         correction = {"status": "verified" if videos else "not_verified", "videos": videos}
     return {"engine": engine, "engine_version": engine_version(engine), "hazard_types_checked": checked,
-            "segments": segments, "correction": correction, "cached": result.cached}
+            "display": display_names(checked, name), "segments": segments, "correction": correction,
+            "cached": result.cached}
 
 
 def authority(model_id: str) -> str:

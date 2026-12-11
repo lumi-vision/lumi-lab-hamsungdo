@@ -28,7 +28,7 @@ class SkipSceneRequest(BaseModel):
 def matching_segments(result, selection):
     fields = {
         "original": ("danger_segments",),
-        "result": ("processed_danger_segments",),
+        "result": ("danger_segments", "processed_danger_segments"),   # 보정본도 원본 구간을 같은 시각에 건너뛴다(백로그 19)
         "compare": ("danger_segments", "processed_danger_segments"),
     }
     intervals = []

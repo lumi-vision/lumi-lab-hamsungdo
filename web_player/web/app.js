@@ -227,7 +227,9 @@ video.addEventListener("durationchange", renderSeekCurve);
 function updateDangerControls(result, model) {
   const {segments, label} = dangerInfoForView(result, state.view, model);
   const scope = [chosenJob()?.id, state.view].join(":");
-  dangerSkip.setSegments(segments, scope);
+  // The corrected video skips the original's ranges too, at the same times (backlog 19, hazard-display.js).
+  dangerSkip.setSegments(state.view === "result"
+    ? resultSkipSegments(result, hazardDisplayTable(state.config, model)) : segments, scope);
   riskTimeline.setSegments(segments, label);
   renderSeekCurve();
 }

@@ -522,8 +522,10 @@ def test_skip_scene_validates_saved_range_and_never_describes_frames(client):
     types_only = {"status": "unavailable", "scene": "", "reason": "", "low_info": False}
     assert client.post(url, json=original).json() == types_only
     assert client.post(url, json={**original, "view": "compare"}).json() == types_only
-    assert client.post(url, json={**original, "view": "result"}).status_code == 404
-    assert client.post(url, json={"start": 2, "end": 3, "view": "result"}).json() == types_only
+    # Backlog 19: the corrected video skips the original's ranges at the same times; the range left in the
+    # corrected video lies inside them, so it is offered as part of the same range.
+    assert client.post(url, json={**original, "view": "result"}).json() == types_only
+    assert client.post(url, json={"start": 2, "end": 3, "view": "result"}).status_code == 404
     assert client.post(url, json={"start": 1, "end": 3, "view": "original"}).status_code == 404
     assert client.post("/api/jobs/missing/skip-scene", json=original).status_code == 404
     assert "scene_captions_configured" not in client.get("/api/config").json()

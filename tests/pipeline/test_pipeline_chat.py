@@ -479,3 +479,13 @@ async def test_answer_generation_timeout_falls_back_with_the_reason(monkeypatch)
                                          _observations=["판정 · 루미 1.1 규칙 엔진(LUMI)이(가) 휘도 플래시(으)로 판정."])
     assert answer["mode"] == "fallback" and "시간이 초과" in answer["generation_error"]
     assert "휘도 플래시" in answer["text"] and answer["sources"]       # 검색한 근거로 정리한 답
+
+
+def test_skip_subtitle_line_separates_scene_and_reason_sentences():
+    """백로그 4: 챗봇 검출 기록의 건너뛰기 자막 줄은 장면 문장과 이유 문장 사이를 마침표로 나눈다."""
+    from lumi_pipeline.qa import two_sentences
+
+    reason = "명암 7쌍으로 기준에 가까운 반복 무늬가 있어 건너뛰었어요."
+    assert two_sentences("앞 장면의 가수가 무대에서 노래함", reason) == f"앞 장면의 가수가 무대에서 노래함. {reason}"
+    assert two_sentences("조명이 번쩍였어요. ", reason) == f"조명이 번쩍였어요. {reason}"
+    assert two_sentences("정말요?", reason) == f"정말요? {reason}"

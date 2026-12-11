@@ -229,7 +229,7 @@ def observation_lines(record: SegmentRecord, missing: dict[str, str]) -> list[st
     if record.subtitle is not None:
         sub = record.subtitle
         origin = "보강 에이전트" if sub.source == "agent" else "고정 파이프라인"
-        lines.append(f"건너뛰기 자막({origin}) · {sub.scene_line} {sub.reason_line}")
+        lines.append(f"건너뛰기 자막({origin}) · {two_sentences(sub.scene_line, sub.reason_line)}")
     if missing:
         hard = "; ".join(f"{STEP_LABELS.get(step, step)}: {reason}" for step, reason in missing.items())
         lines.append(f"확인하기 어려운 항목 · {hard}")
@@ -254,6 +254,14 @@ class PipelineChat:
             self._quota.consume()
         except OpenAIError as exc:
             raise RagGenerationError(str(exc)) from None
+
+
+def two_sentences(first: str, second: str) -> str:
+    """장면 문장과 이유 문장을 한 줄로: 앞 문장이 문장 부호로 끝나지 않으면 마침표를 넣는다(백로그 4)."""
+    first = first.strip()
+    if first and first[-1] not in ".!?…。":
+        first += "."
+    return f"{first} {second.strip()}"
 
 
 def chat_backend(pipeline: PipelineOrchestrator, service: Any) -> Any:

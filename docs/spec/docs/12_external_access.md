@@ -59,7 +59,7 @@ list_models() -> list[ModelInfo]          # lumi-partial-b2, lumi-partial-1-1 (+
 
 | Tool | 내용 |
 |---|---|
-| `list_models()` | 판정 권한이 있는 모델만(규칙 엔진 1.0/1.1, V3에서 승인된 CNN 포함 모델). 실험 모델 제외 |
+| `list_models()` | 판정 권한이 있는 모델만(규칙 엔진 1.0/1.1, V3에서 승인된 CNN 포함 모델). 실험 모델 제외. 유형은 엔진 이름 그대로 두고, 유형마다 표시 이름을 `display`로 함께 준다(`config/hazard_display.json`, 예: 교집합 → "휘도 플래시 + 빠른 장면 전환") |
 | `start_detection(video_path, model_id, hazard_types, analysis_mode)` | `lumi_engine` 실행. `analysis_mode`: `detect`(기본) / `verify`(보정본 생성) |
 | `get_detection_status(job_id)` / `get_detection_result(job_id)` | 구간(ms), 엔진 버전, 보정 상태·보정본 경로(전용 폴더 `data/lumi-corrected/<작업 ID>/`(기본 허용 폴더, 웹 업로드 폴더와 분리)) |
 | `start_pipeline_analysis(video_path, model_id)` | 설명 파이프라인. 내부에서 `lumi_engine` 결과를 쓴다(A1 코어 사용 안 함). 판정 입력 `detections`는 공개에서 받지 않는다 |

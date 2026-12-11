@@ -59,8 +59,10 @@ def test_c05_w03_skip_returns_the_saved_scene_and_reason(environment, tmp_path):
         assert skip_scene(client, done["id"]) == {"status": "ready", "scene": SCENE, "reason": REASON,
                                                   "low_info": False}
         assert skip_scene(client, done["id"], {**SKIP, "view": "compare"})["status"] == "ready"
+        # Backlog 19: the corrected video offers the original's range and gets the same saved caption.
+        assert skip_scene(client, done["id"], {**SKIP, "view": "result"}) == skip_scene(client, done["id"])
     # Read back from this job's own pipeline job; no description tool and no frame is ever asked for.
-    assert evidence_calls(fake) == [{"job_id": PIPELINE_JOB, "segment_id": segment_id()}] * 2
+    assert evidence_calls(fake) == [{"job_id": PIPELINE_JOB, "segment_id": segment_id()}] * 4
     assert not DESCRIBING_TOOLS & set(fake.names())
 
 

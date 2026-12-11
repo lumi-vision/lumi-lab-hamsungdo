@@ -10,6 +10,7 @@ const context = vm.createContext({
   // Caption timers never fire here: the tests read the caption right after each step.
   setTimeout: fn => timers.push(fn), clearTimeout: () => {}, Promise, document: {},
 });
+const {resultSkipSegments} = require("../web/hazard-display.js");
 const {createDangerSkip} = vm.runInContext(
   fs.readFileSync(path.join(__dirname, "../web/danger-skip.js"), "utf8") + "\n;({createDangerSkip})", context);
 
@@ -47,7 +48,7 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 const SEGMENTS = [{start: 5, end: 8, risk: "휘도 플래시"}];
 const TYPES = "휘도 플래시 위험으로 건너뜀";
 
-function player(describe, segments = SEGMENTS, engineTitle = undefined) {
+function player(describe, segments = SEGMENTS, engineTitle = undefined, view = "original") {
   const video = new FakeMedia(60);
   const button = new EventTarget();
   button.hidden = true;
@@ -57,7 +58,7 @@ function player(describe, segments = SEGMENTS, engineTitle = undefined) {
     riskLabel: {textContent: ""}, timeLabel: {textContent: ""}, isCompare: () => false,
     describe: describe && (range => { calls.push(range); return describe(range); }), engineTitle,
   });
-  skip.setSegments(segments, "original");
+  skip.setSegments(segments, view);
   video.playTo(3);  // three seconds before the range: the skip button is offered
   assert.equal(button.hidden, false);
   return {video, button, caption, calls, skip, click: () => button.dispatchEvent(new Event("click"))};
@@ -179,6 +180,22 @@ const tests = {
     plain.click();
     plain.video.finishSeek();
     assert.equal(plain.caption.title, "");
+  },
+
+  async "corrected video shows the same skip button and caption times as the original (backlog 19)"() {
+    // A corrected video with nothing left to flag still offers the original range at the same time.
+    const segments = resultSkipSegments({danger_segments: SEGMENTS, processed_danger_segments: []}, {});
+    const {video, button, caption, click} = player(null, segments, undefined, "result");
+    assert.equal(button.hidden, false);
+    click();
+    assert.equal(video.currentTime, 8);
+    video.finishSeek();
+    assert.deepEqual([caption.hidden, caption.textContent], [false, TYPES]);
+    // Ranges still left in the corrected video are offered too; without any danger list there is nothing to skip.
+    const left = resultSkipSegments({danger_segments: SEGMENTS, processed_danger_segments: [{start: 20, end: 22,
+      risk: "적색 플래시"}]}, {});
+    assert.deepEqual(left.map(segment => segment.start), [5, 20]);
+    assert.equal(resultSkipSegments({}, {}), undefined);
   },
 
   async "several hazard types in one range are listed once each"() {

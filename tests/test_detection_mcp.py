@@ -110,6 +110,11 @@ async def test_list_models_offers_only_judging_engines(tmp_path, media, engine):
     assert all(model["decision_authority"] for model in models)
     assert models[1]["engine"] == "lumi-1.1" and "동적 공간 패턴" in models[1]["hazard_types"]
     assert "동적 공간 패턴" not in models[0]["hazard_types"]
+    # 내부 이름은 그대로, 유형마다 표시 이름(config/hazard_display.json)을 display로 함께 준다.
+    for model in models:
+        assert list(model["display"]) == model["hazard_types"]
+    assert models[1]["display"]["교집합"] == "휘도 플래시 + 빠른 장면 전환"
+    assert models[1]["display"]["정적 공간 패턴"] == "공간 패턴" and models[1]["display"]["휘도 플래시"] == "휘도 플래시"
 
 
 async def test_detection_result_has_ms_segments_engine_version_and_no_correction(tmp_path, media, engine):
@@ -120,9 +125,11 @@ async def test_detection_result_has_ms_segments_engine_version_and_no_correction
     status = await finished(server, started["job_id"])
     assert status["status"] == "completed", status["error_message"]
     result = await call(server, "get_detection_result", {"job_id": started["job_id"]})
-    assert result["segments"] == [{"start_ms": 1000, "end_ms": 2000, "hazard_type": "휘도 플래시"}]
+    assert result["segments"] == [{"start_ms": 1000, "end_ms": 2000, "hazard_type": "휘도 플래시",
+                                   "display": "휘도 플래시"}]
     assert result["engine_version"] == "lumi-1.1@abc123def456" and result["engine"]["model_id"] == "lumi-partial-1-1"
     assert result["hazard_types_checked"] == ["휘도 플래시", "정적 공간 패턴"]
+    assert result["display"] == {"휘도 플래시": "휘도 플래시", "정적 공간 패턴": "공간 패턴"}
     assert result["correction"] == {"status": "not_requested", "videos": []} and result["cached"] is False
     assert result["decision_authority"] == "lumi-1.1"                    # P5: 판정 소스
     assert engine() == 1
@@ -182,8 +189,8 @@ async def test_web_and_mcp_share_one_engine_run_e01x(tmp_path, media, engine, mo
     assert (await finished(server, started["job_id"]))["status"] == "completed"
     mcp_result = await call(server, "get_detection_result", {"job_id": started["job_id"]})
     web_detections = web_result.detections()
-    assert mcp_result["segments"] == [{key: item[key] for key in ("start_ms", "end_ms", "hazard_type")}
-                                      for item in web_detections["segments"]]
+    assert [{key: item[key] for key in ("start_ms", "end_ms", "hazard_type")} for item in mcp_result["segments"]] == [
+        {key: item[key] for key in ("start_ms", "end_ms", "hazard_type")} for item in web_detections["segments"]]
     assert mcp_result["engine"] == web_detections["engine"] and mcp_result["cached"] is True
     assert web_result.cached is False and engine() == 1
 

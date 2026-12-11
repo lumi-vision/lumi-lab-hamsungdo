@@ -31,6 +31,13 @@ function displayDangerSegments(segments, table) {
     : [segment]);
 }
 
+// Skip button and caption on the corrected video (backlog 19): the corrected video keeps the original timeline, so it
+// offers the original's danger ranges at the same times, plus any range still left in the corrected video.
+function resultSkipSegments(result, table) {
+  const lists = [result?.danger_segments, result?.processed_danger_segments].filter(Array.isArray);
+  return lists.length ? lists.flatMap(list => displayDangerSegments(list, table)) : undefined;
+}
+
 // Analysis options: one checkbox per shown type. `types` are the engine types it selects, `own` the ones that
 // decide whether it shows as checked (교집합 is selected by both 휘도 플래시 and 빠른 장면 전환).
 function hazardOptionGroups(types, table) {
@@ -42,5 +49,6 @@ function hazardOptionGroups(types, table) {
 }
 
 if (typeof module !== "undefined") {
-  module.exports = {hazardDisplayTable, displayHazardTypes, explainHazardType, displayDangerSegments, hazardOptionGroups};
+  module.exports = {hazardDisplayTable, displayHazardTypes, explainHazardType, displayDangerSegments, resultSkipSegments,
+                    hazardOptionGroups};
 }
