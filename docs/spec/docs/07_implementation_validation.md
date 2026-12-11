@@ -24,7 +24,7 @@
 | **M6** 진행 단계 | 보정·장면 설명 진행률 따로 표시 | kim-gwanuk | W04 |
 | **M7** LLM·VLM 교체 | OpenAI 생성기(`gpt-4.1-mini`) 추가·기본값, `vlm.backend: openai`, 개인정보 안내 문구 변경 | hamsungdo, kim-gwanuk | W05 |
 | **M8** 챗봇 연결 | `hazard_chat`이 루트 MCP `ask_hazard_question`을 `pipeline_job_id`·`segment_id`로 호출(영상 전체 질문은 `pipeline_job_id`만), 구간 밖·파이프라인 없음이면 유형 설명 질문. 옛 `hazard_mcp` 경로 제거 | kim-gwanuk, hamsungdo | A01 |
-| **M9** 이식 | `LocalSceneModel` → `qwen_llama`, `lecture_stt` → `tools/transcript.py` | hamsungdo | 선택 백엔드 테스트 |
+| **M9** 이식 → **완료(12-11)** | `LocalSceneModel` → `qwen_llama`(`vlm/qwen_llama_backend.py`, 기본은 openai 그대로), `lecture_stt` → `tools/transcript.py`(faster-whisper, `evidence.transcript` 기본 false, `requirements-optional.txt`) | hamsungdo | 선택 백엔드 테스트(가짜 모델, `tests/pipeline/test_pipeline_m9.py`) |
 
 M1·M2는 hamsungdo만 바꾸고 기존 PySide6 플레이어와 호환된다. M2b부터 웹플레이어 쪽이 바뀐다. 모든 단계는 루미 1.0과 1.1 두 버전으로 확인한다.
 
@@ -36,8 +36,8 @@ M1·M2는 hamsungdo만 바꾸고 기존 PySide6 플레이어와 호환된다. M2
 | R3 | `NEAR_CRITERIA`를 플래시·연장 유형으로 넓히기 (엔진 측정값 이름·기준 확인 후) | 08 §1.1 |
 | R7 | 추적 지식그래프 + 코드 값 불일치 테스트 (루미 1.1 `vdcoreps` 설정 기준으로) | 06 §4.3 |
 | — | CNN 모델 확장 | [11](11_future_extensions.md) |
-| R0 | **[필수] 외부 공개:** E2E 공용 모듈·엔진 결과 캐시 공유·MCP 탐지 Tool·`/mcp/public` 분리·공개 응답 규칙 (단계 P1~P5) | [12](12_external_access.md) |
-| K | **[필수] 지식그래프:** Notion → PDF 이전(K-1, 먼저), 스키마·버전별 파라미터·고정 질의·Neo4j(K-2~K-6) | [13](13_knowledge_graph_neo4j.md) |
+| R0 | **[필수] 외부 공개:** E2E 공용 모듈·엔진 결과 캐시 공유·MCP 탐지 Tool·`/mcp/public` 분리·공개 응답 규칙 (단계 P1~P5) → **완료(12-11)**: P1 `9dd1d33`, P2 `f25e56b`, P3 `6fe1df5`, P4·P5 `f021a78`. MCP 보정본은 전용 폴더 `data/lumi-corrected/`, 공개 결과에 유형 표시 이름 `display` | [12](12_external_access.md) |
+| K | **[필수] 지식그래프:** Notion → PDF 이전(K-1, 먼저), 스키마·버전별 파라미터·고정 질의·Neo4j(K-2~K-6) → **K-1~K-6 완료(12-11, K-6 `d9e0b49`)**. 남은 것: 유형별 위험 이유(기전) 근거 확정(백로그 18) 뒤 Neo4j 재동기화 | [13](13_knowledge_graph_neo4j.md) |
 | R1 | [확장] 파이프라인 구간 처리의 재생 위치 우선순위 (웹플레이어에서는 건너뛰기·타임라인이 루미 1.1 결과로 먼저 동작하므로 긴 영상에서만 필요) | 04 §4 |
 | R8 | [확장] VLM 다중 프레임 일관성 | 08 §2.1 |
 | R9 | [확장] 자유 검색 Reranker | 06 §4.2 |
