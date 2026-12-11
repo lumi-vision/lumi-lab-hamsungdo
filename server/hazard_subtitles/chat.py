@@ -255,7 +255,9 @@ def risk_reason_answer(labels, safety):
     lines, unavailable, links, tags = [], [], {}, {}
     try:
         kg = load_knowledge_graph()
-        found, error = {label: kg.kg_risk_reasons(label) for label in labels}, None
+        # 확정 카드가 0장인 이유(카드 검증 전의 공통 이유 등)는 답에 내지 않는다(빈 "(모든 유형 공통)" 줄 금지).
+        found = {label: [r for r in kg.kg_risk_reasons(label) if r["claims"]] for label in labels}
+        error = None
     except (KGBackendError, OSError, ValueError) as exc:
         found, error = None, exc
     for label in labels:

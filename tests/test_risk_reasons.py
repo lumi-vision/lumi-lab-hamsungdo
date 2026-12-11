@@ -190,6 +190,12 @@ def test_confirmed_cards_keep_the_users_corrections():
         (8, "They found that the probability of the", "In the course of an investigation"),
         (8, "Patient M.T., who was also the subject", "")]
     assert "환자 2명(실험마다 1명)" in cards["W79-8"]["limit"]
+    # W79-10: 한계의 "예비 결과"는 같은 쪽 둘째 구절에 근거한다(12-11 사용자 결정으로 카드 구절에 더함).
+    w79_10 = [docs["W79"]["passages"][i - 1] for i in cards["W79-10"]["evidence"]["passage_index"]]
+    assert [(p[0], p[4], p[5]) for p in w79_10] == [
+        (21, "This being the case, the simplest", "If the probability of paroxysmal"),
+        (21, "The results of Study 9 are preliminary", "(2) Patients have very different")]
+    assert "예비 결과" in cards["W79-10"]["limit"]
     assert "원문이 다루지 않는다" in cards["W79-4"]["limit"]          # 공간 주파수 양쪽 끝 감소의 기전(기전 생략 표시)
     # F25: 전문가 합의 문서의 설명·권고(새 실험 결과처럼 쓰지 않는다)
     assert all(cards[c]["kind"] == "전문가 합의(설명·권고)" for c in ("F25-4", "F25-5", "F25-10"))
@@ -324,6 +330,29 @@ async def test_a_common_reason_is_marked_and_comes_first(monkeypatch, with_commo
     assert answer["text"].split("\n") == [
         "[적색 플래시 · 왜 위험한가요]", f"- (모든 유형 공통) {COMMON} (근거 F05-1)", RISK_REASON_NOTE]
     assert answer["unavailable"] == []
+
+
+def without_cards(snapshot, reason_id):
+    """이유 노드는 있지만 확정 카드(SUPPORTED_BY)가 0장인 그래프."""
+    edited = copy.deepcopy(snapshot)
+    edited["edges"] = [e for e in edited["edges"]
+                       if not (e["type"] == "SUPPORTED_BY" and e["source"] == f"risk_reason:{reason_id}")]
+    return edited
+
+
+async def test_a_common_reason_without_confirmed_cards_is_not_shown(monkeypatch, with_common, confirmed):
+    # 지금 매핑에는 공통 이유가 없다: 어느 유형의 답에도 "(모든 유형 공통)" 줄이 없다.
+    monkeypatch.setattr(chat_module, "load_knowledge_graph", lambda: JsonKnowledgeGraph(confirmed))
+    for question in ("정적 공간 패턴은 왜 위험해?", "적색 플래시가 왜 위험한가요?"):
+        answer = await answer_scene_question(service(), question)
+        assert "모든 유형 공통" not in answer["text"]
+    # 공통 이유 노드가 있어도 확정 카드가 0장이면 답에 내지 않는다.
+    monkeypatch.setattr(chat_module, "load_knowledge_graph",
+                        lambda: JsonKnowledgeGraph(without_cards(with_common, "RR-COMMON-1")))
+    answer = await answer_scene_question(service(), "적색 플래시가 왜 위험한가요?")
+    assert answer["text"] == f"[적색 플래시 · 왜 위험한가요]\n- {NO_RISK_REASON}\n{RISK_REASON_NOTE}"
+    answer = await answer_scene_question(service(), "정적 공간 패턴은 왜 위험해?")
+    assert "모든 유형 공통" not in answer["text"] and f"- {FIRST} (" in answer["text"]
 
 
 async def test_a_type_without_reasons_says_there_is_no_registered_basis(graph):

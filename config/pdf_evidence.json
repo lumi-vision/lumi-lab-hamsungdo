@@ -491,6 +491,16 @@
           ],
           "The above findings are compatible with",
           "Further evidence against a"
+        ],
+        [
+          21,
+          "21",
+          "Study 9 · Discussion (예비 결과)",
+          [
+            "W79-10"
+          ],
+          "The results of Study 9 are preliminary",
+          "(2) Patients have very different"
         ]
       ]
     }
@@ -520,7 +530,8 @@
     "PDF-F25-4": {"rules": []},
     "PDF-F25-5": {"rules": []},
     "PDF-F25-6": {"rules": []},
-    "PDF-F25-7": {"rules": []}
+    "PDF-F25-7": {"rules": []},
+    "PDF-W79-14": {"rules": []}
   },
   "topics": {
     "O01": "밝은 빛과 어두운 화면이 번갈아 번쩍인다. 밝아졌다 어두워지는 깜빡임, 화면 밝기와 휘도의 변화.",
