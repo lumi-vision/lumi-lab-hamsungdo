@@ -12,6 +12,7 @@ from mcp import Client
 
 from player.mcp_client import MCPClient, MCPConnectionError
 from server.media import _run, resolve_ffmpeg
+from server.public import NOTICE, PUBLIC_TOOLS
 from shared.config import PROJECT_ROOT
 from shared.schemas import AnalysisOptions, AnalysisResult
 
@@ -115,6 +116,16 @@ async def test_real_streamable_http_tools_schemas_result_cache_and_cancel(http_s
             assert tool.output_schema["type"] == "object"
         question_tool = next(tool for tool in tools.tools if tool.name == "ask_hazard_question")
         assert {"question", "job_id", "event_id", "event_ids"} <= set(question_tool.input_schema["properties"])
+    # 명세 12 P4 (T01x): 같은 프로세스의 /mcp/public은 공개 Tool만 있고, /mcp가 그 경로를 가로채지 않는다.
+    async with Client(url + "/public") as public_client:
+        public_tools = {tool.name for tool in (await public_client.list_tools()).tools}
+        assert public_tools == set(PUBLIC_TOOLS)
+        refused = await public_client.call_tool("reinforce_uncertain_segment", {"job_id": "0" * 64, "segment_id": "x"})
+        assert refused.is_error
+        outside = await public_client.call_tool("start_detection", {"video_path": str(PROJECT_ROOT / "README.md")})
+        assert outside.is_error and "허용 폴더" in str(outside.content)                  # T02x
+        answer = await public_client.call_tool("ask_hazard_question", {"question": "적색 플래시는 뭔가요?"})
+        assert answer.structured_content["notice"] == NOTICE
     started = await client.start_analysis(str(video), options=AnalysisOptions(segment_ms=500, max_frames=2))
     assert started.job_id and started.media_id and started.status == "queued"
     await wait_completed(client, started.job_id)

@@ -1,4 +1,8 @@
-"""Run with ``python -m server.main`` (Streamable HTTP only)."""
+"""Run with ``python -m server.main`` (Streamable HTTP only).
+
+한 서버 프로세스에 MCP 앱이 둘 있다(명세 12 §2.2): `/mcp`(내부: 웹 백엔드·PySide6, 전체 Tool)와
+`/mcp/public`(외부 AI: 공개 Tool만, server/public.py). 둘 다 루프백 전용이다.
+"""
 from __future__ import annotations
 
 import asyncio
@@ -14,6 +18,7 @@ from shared.schemas import (
     JobStatusResponse, StartAnalysisResponse,
 )
 from server.detection import DetectionService, public_models
+from server.public import PUBLIC_PATH, create_public_server
 from server.jobs import JobManager
 from server.hazard_subtitles.contracts import Hazard
 from server.hazard_subtitles.display import answer_engine, shown_answer
@@ -31,6 +36,12 @@ DEV_A1_MODEL = "a1-dev"              # 내장 A1 코어(vendor/lumi/vdcorefs): P
 
 
 def create_server(settings: Settings | None = None) -> MCPServer:
+    """내부 `/mcp` 서버. 공개 서버는 create_servers로 함께 만든다."""
+    return create_servers(settings)[0]
+
+
+def create_servers(settings: Settings | None = None) -> tuple[MCPServer, MCPServer]:
+    """(내부 /mcp, 공개 /mcp/public). 같은 서비스를 공유하고, 서비스 종료는 내부 서버 lifespan이 맡는다."""
     settings = settings or Settings.from_env()
     manager = JobManager(settings)
     hazard_subtitles = LocalSubtitleService(settings)
@@ -333,7 +344,32 @@ def create_server(settings: Settings | None = None) -> MCPServer:
         except PIPELINE_ERRORS as exc:
             raise ToolError(str(exc)) from exc
 
-    return mcp
+    async def public_ask(question: str, *, previous_topic: str | None, pipeline_job_id: str | None,
+                         segment_id: str | None, hazard_types: list[str] | None) -> dict[str, Any]:
+        """공개 질의응답: 옛 위험 자막 작업(job_id·event_id)은 받지 않는다."""
+        answer = await _hazard_answer(question, None, None, previous_topic, None, pipeline_job_id, segment_id,
+                                      hazard_types)
+        return shown_answer(answer, answer_engine(answer))
+
+    public = create_public_server(detection, pipeline, public_ask)
+    return mcp, public
+
+
+def create_app(settings: Settings | None = None):
+    """두 MCP 앱을 한 Starlette 앱으로 묶는다. 경로는 정확히 일치해야 하므로 `/mcp`가 `/mcp/public`을 가로채지 않는다."""
+    from starlette.applications import Starlette
+
+    settings = settings or Settings.from_env()
+    internal, public = create_servers(settings)
+    internal_app = internal.streamable_http_app(streamable_http_path="/mcp", json_response=True, host=settings.host)
+    public_app = public.streamable_http_app(streamable_http_path=PUBLIC_PATH, json_response=True, host=settings.host)
+
+    @asynccontextmanager
+    async def lifespan(app) -> AsyncIterator[None]:
+        async with internal_app.router.lifespan_context(app), public_app.router.lifespan_context(app):
+            yield
+
+    return Starlette(routes=[*public_app.routes, *internal_app.routes], lifespan=lifespan)
 
 
 def main() -> None:
@@ -349,9 +385,9 @@ def main() -> None:
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
     # Only the process that starts the server may recover interrupted job stores.
-    server = create_server(settings)
-    server.run(transport="streamable-http", host=settings.host, port=settings.port,
-               streamable_http_path="/mcp", json_response=True)
+    import uvicorn
+
+    uvicorn.run(create_app(settings), host=settings.host, port=settings.port, log_level="info")
 
 
 if __name__ == "__main__":
