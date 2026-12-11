@@ -36,7 +36,7 @@ async def run_detector_worker(module: str, args: list[str], *, timeout_s: float,
     """
     python = detector_python()
     if not python.is_file():
-        raise DetectorError(f"{name} 검출 환경이 없습니다. LUMI_DETECTOR_PYTHON 설정을 확인하세요.")
+        raise DetectorError(f"{name} 검출 환경이 없습니다. LUMI_B2_PYTHON(또는 LUMI_DETECTOR_PYTHON) 설정을 확인하세요.")
     process = await asyncio.create_subprocess_exec(
         str(python), "-B", "-m", module, *args, cwd=PROJECT_ROOT,
         env={**os.environ, "PYTHONUTF8": "1", "PYTHONDONTWRITEBYTECODE": "1"},

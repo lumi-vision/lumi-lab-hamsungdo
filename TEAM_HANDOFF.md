@@ -96,7 +96,7 @@ LUMI_DETECTOR_DEVICE=cpu
 
 - 키와 실제 `.env`는 공유하지 않는다. 예제 파일의 모델 이름은 현재 코드 기본값이며 계정의 사용 가능 여부는 별도 확인한다.
 - `LUMI_ALLOWED_DIRS`는 세미콜론으로 여러 영상 폴더를 지정할 수 있다.
-- `LUMI_DETECTOR_PYTHON`이 비어 있으면 사용자 홈의 `lumi-detector-venv/Scripts/python.exe`를 사용한다.
+- `LUMI_DETECTOR_PYTHON`(옛 위험 자막 기능·CNN 실험 전용)이 비어 있으면 루미 엔진 환경(`LUMI_B2_PYTHON`, 비어 있으면 사용자 홈의 `lumi-engine-venv/Scripts/python.exe`)을 사용한다.
 - `LUMI_GEMINI_FREE_PROJECT_CONFIRMED`는 프로젝트의 Free Tier·결제 미연결 상태를 직접 확인한 후 설정한다.
   위험 설명 서비스는 미확인 시 실제 AI 호출을 비활성화한다. 키만으로 요금 상태를 검증하는 기능은 아니다.
 - 위 확인 플래그와 일일 제한은 **위험 자막·유형 RAG·질문 경로**의 설정이다.
@@ -105,21 +105,10 @@ LUMI_DETECTOR_DEVICE=cpu
 ### 위험 검출용 별도 환경
 
 위험 검출은 메인 GUI 환경과 분리된 Python 프로세스에서 실행한다.
-별도 환경에는 `torch`, `numpy`, `pandas`, `opencv-python`이 필요하다.
-기존 팀 검출 환경이 있으면 `LUMI_DETECTOR_PYTHON`에 해당 Python 실행 파일을 지정하면 된다.
+이 환경은 루미 엔진 환경(`lumi-engine-venv`)과 같다. `setup.cmd`가 `requirements-engine.txt`로 만든다(README 설치 순서).
+다른 검출 환경을 쓸 때만 `LUMI_DETECTOR_PYTHON`에 그 Python 실행 파일을 지정한다(옛 위험 자막 기능·CNN 실험 전용).
 
-CPU 환경을 새로 만드는 예:
-
-```powershell
-python -m venv "$env:USERPROFILE\lumi-detector-venv"
-& "$env:USERPROFILE\lumi-detector-venv\Scripts\python.exe" -m pip install torch --index-url https://download.pytorch.org/whl/cpu
-& "$env:USERPROFILE\lumi-detector-venv\Scripts\python.exe" -m pip install numpy pandas opencv-python
-```
-
-이는 환경 생성 예시이며 모든 버전 조합을 검증한 잠금 파일은 아니다.
-이번 공유 시점의 검출 환경은 Python 3.14.6, PyTorch 2.13.0+cpu, OpenCV 5.0.0,
-NumPy 2.4.6, pandas 3.0.3이다. 메인 플레이어 환경은 Python 3.13.14다.
-본인의 Python에 맞는 CPU 휠이 설치되는지 확인한다.
+고정 버전은 `requirements-engine.txt`(파이썬 3.13, PyTorch 2.13.0 CPU)에 있다. Anaconda 환경은 쓰지 않는다(OMP Error #15).
 
 ### 서버·플레이어
 

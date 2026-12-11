@@ -20,7 +20,7 @@ MCP 서버와 플레이어를 같은 PC에서 실행합니다. 기본 주소는 
 특정 구간의 판정 이유는 설명하지 않습니다. [RAG 안내](HAZARD_TYPE_KNOWLEDGE.md)를 참고하세요.
 
 원본 엔진은 `vendor/lumi/vdcorefs`에 내려받았고 출처와 고정 버전은 `vendor/lumi/SOURCE.md`에 기록했습니다.
-별도 Python 환경 `lumi-detector-venv`에서 실행하며 현재 이 PC는 PyTorch CPU 환경을 사용합니다.
+옛 위험 자막 기능 전용 안내입니다. 검출은 루미 엔진 환경(`LUMI_B2_PYTHON`, 기본 `lumi-engine-venv`, PyTorch CPU)에서 실행합니다. 다른 환경을 쓸 때만 `LUMI_DETECTOR_PYTHON`을 넣습니다.
 **루미 분석 · 위험 자막**을 눌러도 동일한 자동 검출 흐름을 실행합니다.
 아래 JSON은 외부 검출 결과를 MCP로 직접 넘길 때만 사용하는 고급 입력 형식입니다.
 

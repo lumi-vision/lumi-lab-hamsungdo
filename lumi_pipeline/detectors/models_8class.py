@@ -3,7 +3,7 @@
 출처: Google Drive `LUMI 공유 폴더/dl_8class_image_classifier.ipynb`
       (셀 4-2 ResNet18Truncated6, 셀 2 LetterboxResize·rgb_to_tensor, 셀 8 predict_single_image_8class)
 학습 노트북의 정의를 그대로 옮겼다. 구조를 바꾸면 체크포인트를 로드할 수 없으므로 수정하지 않는다.
-이 모듈은 torch가 설치된 검출 전용 Python(LUMI_DETECTOR_PYTHON)에서만 import한다.
+이 모듈은 torch가 설치된 검출 전용 Python(detector_python(), LUMI_DETECTOR_PYTHON → LUMI_B2_PYTHON)에서만 import한다.
 """
 
 from __future__ import annotations

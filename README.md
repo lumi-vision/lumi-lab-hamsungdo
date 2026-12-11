@@ -41,7 +41,7 @@ flowchart TB
 
     subgraph PIPE["설명 파이프라인 (lumi_pipeline)"]
       direction TB
-      ev["근거 수집<br/>키프레임 · 측정값 · VLM 장면 설명 · 인접 장면"]
+      ev["근거 수집<br/>키프레임 · 측정값 · VLM 장면 설명 · 인접 장면<br/>(선택: 대사 추출 faster-whisper)"]
       gate{"불확실 게이트<br/>VLM_LOW_INFO<br/>NEAR_CRITERIA ±10%"}
       agent["SegmentAgent<br/>추가 근거 탐색 (최대 6회)"]
       sub["SkipSubtitle<br/>scene_line 80자 · reason_line 60자"]
@@ -51,7 +51,7 @@ flowchart TB
     subgraph QA["챗봇 Q&A · ask_hazard_question"]
       direction TB
       q1["① 모아 둔 근거"]
-      q2["② 지식그래프 경로 탐색"]
+      q2["② 지식그래프 경로 탐색<br/>기준 · 위험 이유(왜 위험한가)"]
       q3["③ PDF 검색 (그래프에 연결된 문서만)"]
       q4["④ 답변 + 출처<br/>역할: 근거 / 참고 / 대조"]
     end
@@ -61,11 +61,11 @@ flowchart TB
 
   subgraph DATA["외부 API · 데이터"]
     direction TB
-    openai["OpenAI gpt-4.1-mini<br/>Responses API · 키는 루트 .env만"]
+    openai["VLM·LLM: OpenAI gpt-4.1-mini (기본)<br/>선택: 로컬 Qwen (qwen_llama)<br/>키는 루트 .env만"]
     pdf[("PDF 근거 색인<br/>evidence.sqlite3 · 로컬 임베딩")]
     subgraph KG["지식그래프"]
       direction TB
-      src["원본 (정답)<br/>kg_mapping.yaml · hazard_research.json<br/>pdf_evidence.json · 엔진 config.py"]
+      src["원본 (정답)<br/>kg_mapping.yaml · hazard_research.json<br/>pdf_evidence.json · 엔진 config.py<br/>규칙 · 기준 · 근거 카드 · 위험 이유"]
       snap[("kg_snapshot.json<br/>기본 백엔드")]
       neo[("Neo4j AuraDB<br/>선택 백엔드 · 시각화")]
     end
@@ -148,7 +148,8 @@ flowchart TB
 
    파이썬 버전, ffmpeg·ffprobe, 두 `.env`의 키·엔진 경로와 두 경로가 같은지, 엔진 import, `libiomp5md.dll` 중복,
    8000·8765 포트를 봅니다.
-4. 처음 한 번 **`setup-pdf-rag.cmd`**: 챗봇의 PDF 근거 검색 색인을 만듭니다.
+4. 선택 **`setup-pdf-rag.cmd`**: 챗봇의 PDF 근거 검색 색인. PDF 원문은 라이선스 때문에 git에 없으므로, 팀에서
+   `data/hazard_subtitles/pdf_rag` 폴더를 받은 경우에만 실행합니다(없으면 건너뛰기, 챗봇은 근거 카드로만 답함).
 5. **`start-server.cmd`**(MCP 서버 `http://127.0.0.1:8000`) → **`web_player\start.cmd`**(웹플레이어 `http://127.0.0.1:8765/`).
 
 ## 외부 AI 연결 (공개 MCP)

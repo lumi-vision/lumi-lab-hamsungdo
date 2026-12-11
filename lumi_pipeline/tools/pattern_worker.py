@@ -1,4 +1,4 @@
-"""정적 패턴 측정 워커. 검출 전용 Python(LUMI_DETECTOR_PYTHON)에서 ``-m``으로 실행한다.
+"""정적 패턴 측정 워커. 검출 전용 Python(detector_python(): 기본은 루미 엔진 환경 LUMI_B2_PYTHON)에서 ``-m``으로 실행한다.
 
 위험 구간의 프레임만 sample_fps 격자 시각으로 vendor 엔진(analyze_frame_stream)에 넣어
 프레임별 공간 측정값(pattern_area·pattern_pairs·pattern_cpd)을 JSON으로 출력한다.

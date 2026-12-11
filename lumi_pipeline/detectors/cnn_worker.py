@@ -1,4 +1,4 @@
-"""8클래스 CNN 워커. 검출 전용 Python(LUMI_DETECTOR_PYTHON)에서 ``-m``으로 실행한다.
+"""8클래스 CNN 워커. 검출 전용 Python(detector_python(): LUMI_DETECTOR_PYTHON, 비우면 루미 엔진 환경 LUMI_B2_PYTHON)에서 ``-m``으로 실행한다.
 
 모드
 - probs(기본): sample_fps 격자 시각의 프레임 → 학습과 같은 전처리(models_8class) → 8개 클래스 softmax 확률.

@@ -1,16 +1,21 @@
 @echo off
-chcp 65001 >nul
+"%SystemRoot%\System32\chcp.com" 65001 >nul
 setlocal
 cd /d "%~dp0"
 rem LUMI 새 컴퓨터 설치: 루트 환경(lumi-venv), 엔진 환경(lumi-engine-venv), .env 두 개(값은 비움), FFmpeg 확인.
 rem 이미 있는 환경과 .env는 덮어쓰지 않는다. 웹 환경(web_player\.venv)은 web_player\start.cmd가 처음 실행할 때 만든다.
+rem PATH에 System32가 없는 창(관리자 cmd 등)에서도 돌도록 Windows 명령은 전체 경로로 부른다.
 set "ROOT_VENV=%USERPROFILE%\lumi-venv"
 set "ENGINE_VENV=%USERPROFILE%\lumi-engine-venv"
 set "TORCH_INDEX=https://download.pytorch.org/whl/cpu"
+set "WHERE=%SystemRoot%\System32\where.exe"
 
-set "PY=py -3.13"
-py -3.13 -c "import sys" >nul 2>&1
-if errorlevel 1 set "PY=python"
+set "PY=python"
+if exist "%SystemRoot%\py.exe" (
+    "%SystemRoot%\py.exe" -3.13 -c "import sys" >nul 2>&1 && set "PY=%SystemRoot%\py.exe -3.13"
+) else (
+    py -3.13 -c "import sys" >nul 2>&1 && set "PY=py -3.13"
+)
 %PY% -c "import os, sys; sys.exit(1 if sys.version_info[:2] != (3, 13) or os.path.isdir(os.path.join(sys.base_prefix, 'conda-meta')) else 0)" >nul 2>&1
 if errorlevel 1 goto need_python
 echo [OK] 파이썬 3.13
@@ -45,17 +50,13 @@ if exist "web_player\.env" (
     echo [만듦] web_player\.env - 값은 비어 있습니다.
 )
 
-where ffmpeg >nul 2>&1
-if errorlevel 1 (
-    echo [확인 필요] ffmpeg가 PATH에 없습니다. FFmpeg를 설치하고 bin 폴더를 PATH나 두 .env의 LUMI_B2_FFMPEG_DIR에 넣으세요.
+rem FFmpeg·ffprobe: PATH에 없으면 두 .env의 LUMI_B2_FFMPEG_DIR을 본 뒤에만 경고한다(scripts\preflight.py --ffmpeg).
+set "FFMPEG_ON_PATH="
+"%WHERE%" ffmpeg >nul 2>&1 && "%WHERE%" ffprobe >nul 2>&1 && set "FFMPEG_ON_PATH=1"
+if defined FFMPEG_ON_PATH (
+    echo [OK] ffmpeg·ffprobe - PATH
 ) else (
-    echo [OK] ffmpeg
-)
-where ffprobe >nul 2>&1
-if errorlevel 1 (
-    echo [확인 필요] ffprobe가 PATH에 없습니다. ffmpeg와 같은 bin 폴더에 있어야 합니다.
-) else (
-    echo [OK] ffprobe
+    "%ROOT_VENV%\Scripts\python.exe" scripts\preflight.py --ffmpeg
 )
 
 echo.
@@ -63,7 +64,8 @@ echo 다음 순서:
 echo  1. 두 .env 채우기: 루트 .env의 OPENAI_API_KEY, 그리고 루트 .env와 web_player\.env 모두에 같은 엔진 경로
 echo     LUMI_B2_PYTHON=%ENGINE_VENV%\Scripts\python.exe
 echo  2. 점검: "%ROOT_VENV%\Scripts\python.exe" scripts\preflight.py
-echo  3. PDF 근거 색인을 처음 한 번: setup-pdf-rag.cmd
+echo  3. 선택 - PDF 근거 색인: 팀에서 data\hazard_subtitles\pdf_rag 폴더를 받은 경우에만 setup-pdf-rag.cmd
+echo     없으면 건너뛰세요. 챗봇은 근거 카드로만 답합니다.
 echo  4. MCP 서버: start-server.cmd
 echo  5. 웹플레이어: web_player\start.cmd - 웹 환경은 처음 실행할 때 만들어집니다.
 pause

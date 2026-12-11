@@ -537,7 +537,7 @@ node tests\test_hazard_display.cjs
 - `적색 플래시`만 검사해서 다른 유형의 열이 `null`이 되는지 확인한다.
 
 ```powershell
-$env:LUMI_B2_PYTHON = "$env:USERPROFILE\lumi-detector-venv\Scripts\python.exe"
+$env:LUMI_B2_PYTHON = "$env:USERPROFILE\lumi-engine-venv\Scripts\python.exe"
 .\.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider tests\test_measurements.py
 ```
 

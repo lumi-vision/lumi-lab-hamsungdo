@@ -1,6 +1,6 @@
 """K-3(명세 13 §3.3 K01): 지식그래프의 파라미터·시청 조건 값 = 엔진 버전별 config.py 값.
 
-- 커밋된 스냅샷의 값을 엔진 환경(LUMI_DETECTOR_PYTHON)에서 config.py를 실제로 불러 만든 PSEConfig()·ViewingConfig()
+- 커밋된 스냅샷의 값을 루미 엔진 환경(LUMI_B2_PYTHON, 비우면 lumi-engine-venv)에서 config.py를 실제로 불러 만든 PSEConfig()·ViewingConfig()
   값과 비교한다(1.0·1.1과 루트 vendor 사본). 엔진이 바뀌고 그래프가 그대로면 실패한다.
 - 빌드는 config.py를 실행하지 않고 ast로 읽는다. 엔진을 고치면 값과 CHANGED_FROM이 따라 바뀌고,
   읽을 수 없는 기본값이나 vendor 사본과 다른 값은 빌드를 멈춘다.
@@ -14,7 +14,7 @@ import subprocess
 
 import pytest
 
-from server.hazard_subtitles.detector import detector_python
+from server.hazard_subtitles.detector import engine_env_python
 from server.knowledge_graph.build import KGBuildError, build_snapshot, load_mapping, load_snapshot, read_engine
 from shared.config import PROJECT_ROOT
 
@@ -44,9 +44,9 @@ def edges(snapshot, kind):
 
 @pytest.fixture(scope="module")
 def runtime():
-    python = detector_python()
+    python = engine_env_python()
     if not python.is_file():
-        pytest.skip("엔진 환경이 없습니다(LUMI_DETECTOR_PYTHON).")
+        pytest.skip("루미 엔진 환경이 없습니다(LUMI_B2_PYTHON, lumi-engine-venv).")
     engines = load_mapping()["engines"]
     paths = {name: str(PROJECT_ROOT / info["config"]) for name, info in engines.items()}
     paths["vendor"] = str(PROJECT_ROOT / engines["lumi-1.0"]["same_config"])

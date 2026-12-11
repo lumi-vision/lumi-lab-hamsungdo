@@ -1,6 +1,7 @@
 """실행 전 점검(새 컴퓨터 설치 뒤, start-server.cmd·web_player\\start.cmd 전에).
 
     %USERPROFILE%\\lumi-venv\\Scripts\\python.exe scripts\\preflight.py
+    %USERPROFILE%\\lumi-venv\\Scripts\\python.exe scripts\\preflight.py --ffmpeg   # FFmpeg 항목만(setup.cmd가 쓴다)
 
 항목마다 OK/문제와 고치는 방법 한 줄을 보여 준다. 키·엔진 경로 같은 .env 값은 출력하지 않는다(있음/없음, 같음/다름만).
 P3부터 MCP 서버도 루미 엔진을 직접 돌리므로 루트 .env와 web_player/.env 모두에 같은 엔진 경로(LUMI_B2_PYTHON)가 있어야 한다.
@@ -198,10 +199,22 @@ def report(items: list[Item]) -> str:
     return "\n".join(lines)
 
 
-def main() -> int:
+def tools_only(root: Path = ROOT) -> Item:
+    """setup.cmd용: ffmpeg·ffprobe가 PATH에 없을 때 두 .env의 LUMI_B2_FFMPEG_DIR까지 본다."""
+    web = root / "web_player"
+    return check_tools([(read_env(root / ".env"), root), (read_env(web / ".env"), web)])
+
+
+def main(argv: list[str] | None = None, root: Path = ROOT) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="replace")
-    items = run_checks()
+    args = sys.argv[1:] if argv is None else argv
+    if args == ["--ffmpeg"]:
+        item = tools_only(root)
+        print(f"[{'OK' if item.ok else '확인 필요'}] {item.name} — {item.detail}"
+              + ("" if item.ok else f"\n       고치는 방법: {item.fix}"))
+        return 0 if item.ok else 1
+    items = run_checks(root)
     print(report(items))
     return 0 if all(item.ok for item in items) else 1
 

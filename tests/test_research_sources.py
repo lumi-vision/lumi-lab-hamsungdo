@@ -262,3 +262,19 @@ def test_f25_value_passages_hold_the_card_values_in_one_or_two_sentences():
             blocks = pdf[page - 1].get_text("blocks")
             top = " ".join(" ".join(b[4] for b in blocks if b[6] == 0).split())[:40]
             assert re.match(rf"(?:\| )?{printed}(?: \|)? FISHER et al\.", top), (page, top)
+
+
+def test_pdf_index_without_papers_prints_the_optional_step_and_stops(tmp_path, monkeypatch, capsys):
+    """PDF 원문은 git에 없다: papers 폴더가 없거나 비었으면 오류 대신 안내 한 줄만 내고 아무것도 내려받지 않는다."""
+    from server.hazard_subtitles import index_pdfs
+
+    monkeypatch.setattr(index_pdfs, "build", lambda *args: pytest.fail("색인을 만들려고 했습니다."))
+    assert index_pdfs.main(["--directory", str(tmp_path / "pdf_rag")]) == 0
+    (tmp_path / "pdf_rag" / "papers").mkdir(parents=True)
+    (tmp_path / "pdf_rag" / "papers" / "notes.txt").write_text("x", encoding="utf-8")
+    assert index_pdfs.main(["--directory", str(tmp_path / "pdf_rag")]) == 0
+    lines = capsys.readouterr().out.strip().splitlines()
+    assert lines == [index_pdfs.SKIP_NOTICE] * 2 and "data/hazard_subtitles/pdf_rag" in lines[0]
+    assert not (tmp_path / "pdf_rag" / "assets").exists()
+    (tmp_path / "pdf_rag" / "papers" / "paper.pdf").write_bytes(b"%PDF")
+    assert index_pdfs.has_papers(tmp_path / "pdf_rag", []) and index_pdfs.has_papers(tmp_path / "없음", [tmp_path])

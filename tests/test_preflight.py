@@ -1,5 +1,6 @@
 """실행 전 점검(scripts/preflight.py)과 설치 파일(setup.cmd, requirements-engine.txt). 실제 엔진·설치는 돌리지 않는다."""
 import importlib.util
+import re
 import socket
 import sys
 
@@ -127,6 +128,11 @@ def test_setup_and_engine_requirements_follow_the_install_rules():
     assert "copy /y" not in setup.lower() and "rmdir" not in setup.lower() and "del " not in setup.lower()
     assert "--index-url %TORCH_INDEX%" in setup and "download.pytorch.org/whl/cpu" in setup
     assert "setup-pdf-rag.cmd" in setup and "preflight.py" in setup and "web_player\\.venv" in setup
+    # PATH에 System32가 없는 창(관리자 cmd)에서도: Windows 명령은 전체 경로로만 부른다.
+    assert '"%SystemRoot%\\System32\\chcp.com" 65001' in setup and 'set "WHERE=%SystemRoot%\\System32\\where.exe"' in setup
+    assert not re.search(r"^\s*(chcp|where)\b", setup, flags=re.M | re.I)
+    assert "preflight.py --ffmpeg" in setup                       # PATH에 없으면 두 .env의 FFmpeg 폴더를 본 뒤 경고
+    assert "data\\hazard_subtitles\\pdf_rag" in setup               # PDF 색인은 선택 단계
     engine = (PROJECT_ROOT / "requirements-engine.txt").read_text(encoding="utf-8").splitlines()
     assert "Anaconda" in engine[0] and "OMP Error #15" in engine[0]
     pins = [line for line in engine if line and not line.startswith("#")]
@@ -141,3 +147,19 @@ def test_setup_and_engine_requirements_follow_the_install_rules():
 def test_both_env_templates_name_the_engine_path(name):
     for template in (PROJECT_ROOT / ".env.example", PROJECT_ROOT / "web_player" / ".env.example"):
         assert preflight.read_env(template).get(name) == ""
+
+
+def test_ffmpeg_only_mode_reads_the_folders_in_both_env_files(tmp_path, monkeypatch, capsys):
+    """setup.cmd: ffmpeg가 PATH에 없을 때 두 .env의 LUMI_B2_FFMPEG_DIR을 본 뒤에만 경고한다."""
+    monkeypatch.setattr(preflight.shutil, "which", lambda name: None)        # PATH에는 없음
+    (tmp_path / "web_player").mkdir()
+    (tmp_path / ".env").write_text("LUMI_B2_FFMPEG_DIR=\n", encoding="utf-8")
+    assert preflight.main(["--ffmpeg"], tmp_path) == 1
+    assert capsys.readouterr().out.startswith("[확인 필요] FFmpeg·ffprobe")
+    tools = tmp_path / "web_player" / "ffmpeg bin"
+    tools.mkdir()
+    for name in ("ffmpeg", "ffprobe"):
+        (tools / (name + (".exe" if preflight.os.name == "nt" else ""))).write_bytes(b"")
+    (tmp_path / "web_player" / ".env").write_text('LUMI_B2_FFMPEG_DIR="ffmpeg bin"\n', encoding="utf-8")
+    assert preflight.main(["--ffmpeg"], tmp_path) == 0                       # web_player/.env의 상대 경로
+    assert capsys.readouterr().out.startswith("[OK] FFmpeg·ffprobe")
