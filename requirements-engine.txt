@@ -3,7 +3,7 @@
 #   py -3.13 -m venv %USERPROFILE%\lumi-engine-venv
 #   %USERPROFILE%\lumi-engine-venv\Scripts\python.exe -m pip install torch==2.13.0 --index-url https://download.pytorch.org/whl/cpu
 #   %USERPROFILE%\lumi-engine-venv\Scripts\python.exe -m pip install -r requirements-engine.txt
-# 그 python.exe 경로를 루트 .env와 web_player/.env의 LUMI_B2_PYTHON에 같은 값으로 넣는다(MCP 서버와 웹이 같은 엔진을 쓴다).
+# 그 python.exe 경로를 루트 .env와 apps/web_player/.env의 LUMI_B2_PYTHON에 같은 값으로 넣는다(MCP 서버와 웹이 같은 엔진을 쓴다).
 # torch는 CPU 빌드(위 --index-url)로 먼저 설치한다. 아래 고정 버전은 지금 쓰는 lumi-engine-venv 기준이다.
 torch==2.13.0
 numpy==2.4.6

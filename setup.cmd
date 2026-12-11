@@ -2,11 +2,12 @@
 "%SystemRoot%\System32\chcp.com" 65001 >nul
 setlocal
 cd /d "%~dp0"
-rem LUMI 새 컴퓨터 설치: 루트 환경(lumi-venv), 엔진 환경(lumi-engine-venv), .env 두 개(값은 비움), FFmpeg 확인.
-rem 이미 있는 환경과 .env는 덮어쓰지 않는다. 웹 환경(web_player\.venv)은 web_player\start.cmd가 처음 실행할 때 만든다.
+rem LUMI 설치: 루트 환경(lumi-venv), 엔진 환경(lumi-engine-venv), 웹 환경(apps\web_player\.venv),
+rem .env 두 개(값은 비움), FFmpeg 확인. 이미 있는 환경과 .env는 덮어쓰지 않는다.
 rem PATH에 System32가 없는 창(관리자 cmd 등)에서도 돌도록 Windows 명령은 전체 경로로 부른다.
 set "ROOT_VENV=%USERPROFILE%\lumi-venv"
 set "ENGINE_VENV=%USERPROFILE%\lumi-engine-venv"
+set "WEB_VENV=apps\web_player\.venv"
 set "TORCH_INDEX=https://download.pytorch.org/whl/cpu"
 set "WHERE=%SystemRoot%\System32\where.exe"
 
@@ -37,37 +38,44 @@ if exist "%ENGINE_VENV%\Scripts\python.exe" (
     "%ENGINE_VENV%\Scripts\python.exe" -m pip install -r requirements-engine.txt || goto failed
 )
 
+if exist "%WEB_VENV%\Scripts\python.exe" (
+    echo [그대로] 웹 환경 apps\web_player\.venv가 이미 있어 건드리지 않습니다.
+) else (
+    echo 웹 환경 apps\web_player\.venv를 만듭니다.
+    %PY% -m venv "%WEB_VENV%" || goto failed
+    "%WEB_VENV%\Scripts\python.exe" -m pip install -r apps\web_player\requirements.txt || goto failed
+)
+
 if exist ".env" (
     echo [그대로] 루트 .env가 이미 있어 덮어쓰지 않습니다.
 ) else (
     copy ".env.example" ".env" >nul || goto failed
     echo [만듦] 루트 .env - 값은 비어 있습니다.
 )
-if exist "web_player\.env" (
-    echo [그대로] web_player\.env가 이미 있어 덮어쓰지 않습니다.
+if exist "apps\web_player\.env" (
+    echo [그대로] apps\web_player\.env가 이미 있어 덮어쓰지 않습니다.
 ) else (
-    copy "web_player\.env.example" "web_player\.env" >nul || goto failed
-    echo [만듦] web_player\.env - 값은 비어 있습니다.
+    copy "apps\web_player\.env.example" "apps\web_player\.env" >nul || goto failed
+    echo [만듦] apps\web_player\.env - 값은 비어 있습니다.
 )
 
-rem FFmpeg·ffprobe: PATH에 없으면 두 .env의 LUMI_B2_FFMPEG_DIR을 본 뒤에만 경고한다(scripts\preflight.py --ffmpeg).
+rem FFmpeg·ffprobe: PATH에 없으면 두 .env의 LUMI_B2_FFMPEG_DIR을 본 뒤에만 경고한다(scripts\setup\preflight.py --ffmpeg).
 set "FFMPEG_ON_PATH="
 "%WHERE%" ffmpeg >nul 2>&1 && "%WHERE%" ffprobe >nul 2>&1 && set "FFMPEG_ON_PATH=1"
 if defined FFMPEG_ON_PATH (
     echo [OK] ffmpeg·ffprobe - PATH
 ) else (
-    "%ROOT_VENV%\Scripts\python.exe" scripts\preflight.py --ffmpeg
+    "%ROOT_VENV%\Scripts\python.exe" scripts\setup\preflight.py --ffmpeg
 )
 
 echo.
 echo 다음 순서:
-echo  1. 두 .env 채우기: 루트 .env의 OPENAI_API_KEY, 그리고 루트 .env와 web_player\.env 모두에 같은 엔진 경로
+echo  1. 두 .env 채우기: 루트 .env의 OPENAI_API_KEY, 그리고 루트 .env와 apps\web_player\.env 모두에 같은 엔진 경로
 echo     LUMI_B2_PYTHON=%ENGINE_VENV%\Scripts\python.exe
-echo  2. 점검: "%ROOT_VENV%\Scripts\python.exe" scripts\preflight.py
-echo  3. 선택 - PDF 근거 색인: 팀에서 data\hazard_subtitles\pdf_rag 폴더를 받은 경우에만 setup-pdf-rag.cmd
+echo  2. 점검: "%ROOT_VENV%\Scripts\python.exe" scripts\setup\preflight.py
+echo  3. 선택 - PDF 근거 색인: data\hazard_subtitles\pdf_rag 폴더를 받은 경우에만 scripts\knowledge\index-pdfs.cmd
 echo     없으면 건너뛰세요. 챗봇은 근거 카드로만 답합니다.
-echo  4. MCP 서버: start-server.cmd
-echo  5. 웹플레이어: web_player\start.cmd - 웹 환경은 처음 실행할 때 만들어집니다.
+echo  4. 실행: start.cmd - MCP 서버와 웹플레이어 http://127.0.0.1:8765/
 pause
 exit /b 0
 

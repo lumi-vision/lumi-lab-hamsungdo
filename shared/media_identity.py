@@ -1,7 +1,7 @@
 """Stable identity shared by player and server: the sha256 of the video's content (backlog 15).
 
 The same video keeps its media_id after a folder move or a copy to another PC. A large video is read in full only
-once: while its path, size and modification time stay the same the recorded digest is reused (lumi_engine.digest).
+once: while its path, size and modification time stay the same the recorded digest is reused (core.engine.digest).
 The record lives in LUMI_MEDIA_DIGESTS, else <data>/media-digests.json.
 """
 
@@ -9,7 +9,7 @@ from dataclasses import dataclass
 import os
 from pathlib import Path
 
-from lumi_engine.digest import DigestMemo
+from core.engine.digest import DigestMemo
 from shared.config import project_path
 
 _MEMOS: dict[Path, DigestMemo] = {}

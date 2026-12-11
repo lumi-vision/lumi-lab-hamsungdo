@@ -1,219 +1,170 @@
 # LUMI · 광과민성 위험 구간 검출·설명 플레이어 (V2.5)
 
-영상에서 광과민성 위험 구간(휘도·적색 플래시, 빠른 장면 전환, 공간 패턴 등)을 **루미 규칙 엔진**이 판정하고,
-웹플레이어가 그 구간을 건너뛰기·보정본·위험 타임라인으로 보여 줍니다. 루트 MCP 서버의 설명 파이프라인이 구간마다
-근거를 모아 건너뛰기 자막과 챗봇 답변을 만들고, 지식그래프가 기준·근거 출처를 연결합니다.
+## 1. 프로젝트 소개 및 문제 정의
 
-- **판정은 엔진만** 합니다. 장면 설명(VLM)·챗봇·에이전트·외부 AI는 판정을 바꾸지 않고 설명만 합니다.
-- 검출되지 않았다고 안전이 보증되는 것은 아닙니다(공개 응답의 `notice`).
-- 명세: [docs/spec/docs](docs/spec/docs) (V2.5). 남은 작업: [docs/post_demo_backlog.md](docs/post_demo_backlog.md).
+빠른 깜박임, 적색 섬광, 줄무늬 같은 영상 자극은 광과민성 발작을 일으킬 수 있다. 시청자는 재생 전에 어느 구간이 위험한지
+알기 어렵고, 위험 구간을 피하거나 약하게 볼 방법도 마땅치 않다.
 
-## 지금 구조
+LUMI는 영상의 광과민성 위험 구간을 **규칙 기반 루미 엔진**으로 검출하고, 웹플레이어에서 위험 타임라인·건너뛰기·
+부분 감광 보정본을 제공한다. 별도의 설명 계층(MCP 서버)은 근거를 모아 "무엇이 있었고 왜 건너뛰었는지"를 자막과 질의응답으로
+설명한다.
 
-원본: [docs/architecture.mmd](docs/architecture.mmd)
+- 판정 권한은 엔진에만 있다. 설명 기능(VLM·LLM·RAG·에이전트)은 판정을 바꾸지 않는다.
+- 설명이 실패해도 재생·건너뛰기·보정본은 그대로 동작한다.
+- 검출되지 않았다고 해서 안전이 보장되는 것은 아니다.
+
+## 2. 주요 기능
+
+- **위험 검출**: 루미 1.0(7개 유형), 루미 1.1(8개 유형, 움직이는 공간 패턴 추가), 루미 1.2(실험 모델)
+- **부분 감광 보정**: 감광 후보 0~90%를 같은 엔진으로 재검사하고, 통과한 후보만 보정본으로 제공
+- **재생 보조**: 위험 타임라인, 위험 3초 전 건너뛰기 버튼, 원본·보정본·비교 재생
+- **건너뛰기 자막**: 건너뛴 장면의 내용(`scene_line`)과 건너뛴 이유(`reason_line`)
+- **설명 파이프라인**: 근거 수집(키프레임·패턴 측정·장면 설명·앞뒤 장면) → 불확실성 게이트 → 제한형 보강 에이전트
+- **질의응답 챗봇**: 분석 결과·지식그래프·근거 카드(선택: PDF 근거 검색)로 답하고 출처를 함께 제시
+- **MCP 인터페이스**: 웹 백엔드용 내부 `/mcp`, 외부 AI용 조회 중심 공개 `/mcp/public`
+
+## 3. 시스템 아키텍처
 
 ```mermaid
-flowchart TB
-  user(["사용자 · 브라우저<br/>업로드 · 재생 · 건너뛰기 · 챗봇"])
-  extai(["외부 AI 클라이언트<br/>공개 MCP Tool 사용"])
-
-  subgraph WEB["웹 백엔드 · FastAPI :8765 (web_player/server)"]
-    direction TB
-    jobs["분석 작업 관리<br/>업로드 · 검사 범위 선택"]
-    store[("작업 · 결과 저장<br/>Prediction · 보정본")]
-    correct["보정<br/>부분 감광 후보 → 같은 엔진으로 재검사<br/>통과한 후보만 제공"]
-    display["표시 정책<br/>hazard_display.json<br/>정적·동적 → 공간 패턴<br/>교집합 → 휘도 플래시 + 빠른 장면 전환"]
-    adapter["MCP 어댑터 (MCP 클라이언트)<br/>① 원본 검사 직후 ② 건너뛰기 ③ 챗봇"]
-  end
-
-  subgraph ENG["판정 계층"]
-    direction TB
-    lumi["E2E 공용 모듈 lumi_engine<br/>캐시 키: 영상 sha256 + model_id + 검사 유형 + 모드<br/>EngineResult → Prediction · detections"]
-    e10["루미 1.0<br/>7개 유형"]
-    e11["루미 1.1<br/>8개 유형 (+움직이는 공간 패턴)"]
-  end
-
-  subgraph MCP["루트 MCP 서버 · :8000 (server.main)"]
-    direction TB
-    ep["/mcp<br/>내부용 · 127.0.0.1 전용"]
-    eppub["/mcp/public<br/>공개용 · 조회 Tool만 허용"]
-
-    subgraph PIPE["설명 파이프라인 (lumi_pipeline)"]
-      direction TB
-      ev["근거 수집<br/>키프레임 · 측정값 · VLM 장면 설명 · 인접 장면<br/>(선택: 대사 추출 faster-whisper)"]
-      gate{"불확실 게이트<br/>VLM_LOW_INFO<br/>NEAR_CRITERIA ±10%"}
-      agent["SegmentAgent<br/>추가 근거 탐색 (최대 6회)"]
-      sub["SkipSubtitle<br/>scene_line 80자 · reason_line 60자"]
-      warn["warning_line<br/>유형 템플릿만 (LLM·장면 정보 없음)"]
-    end
-
-    subgraph QA["챗봇 Q&A · ask_hazard_question"]
-      direction TB
-      q1["① 모아 둔 근거"]
-      q2["② 지식그래프 경로 탐색<br/>기준 · 위험 이유(왜 위험한가)"]
-      q3["③ PDF 검색 (그래프에 연결된 문서만)"]
-      q4["④ 답변 + 출처<br/>역할: 근거 / 참고 / 대조"]
-    end
-
-    kgapi["KnowledgeGraph 인터페이스<br/>kg_trace · kg_compare_versions · kg_get_sources<br/>(원본 Cypher 노출 없음)"]
-  end
-
-  subgraph DATA["외부 API · 데이터"]
-    direction TB
-    openai["VLM·LLM: OpenAI gpt-4.1-mini (기본)<br/>선택: 로컬 Qwen (qwen_llama)<br/>키는 루트 .env만"]
-    pdf[("PDF 근거 색인<br/>evidence.sqlite3 · 로컬 임베딩")]
-    subgraph KG["지식그래프"]
-      direction TB
-      src["원본 (정답)<br/>kg_mapping.yaml · hazard_research.json<br/>pdf_evidence.json · 엔진 config.py<br/>규칙 · 기준 · 근거 카드 · 위험 이유"]
-      snap[("kg_snapshot.json<br/>기본 백엔드")]
-      neo[("Neo4j AuraDB<br/>선택 백엔드 · 시각화")]
-    end
-  end
-
-  rules["원칙<br/>① 판정은 엔진만 · MCP는 판정 권한 없음<br/>② 설명이 실패해도 재생·건너뛰기는 동작<br/>③ 엔진 버전별로 값·설명 분리"]:::note
-
-  user -->|"HTTP"| jobs
-  display --> user
-  jobs --> lumi
-  correct -->|"재검사"| lumi
-  lumi --> e10
-  lumi --> e11
-  lumi -->|"Prediction"| store
-  store --> correct
-  store -->|"detections"| adapter
-
-  adapter -->|"JSON-RPC"| ep
-  ep --> ev
-  ep -->|"유형만"| warn
-  ev --> gate
-  gate -->|"확실"| sub
-  gate -->|"불확실"| agent
-  agent --> sub
-  ev -->|"장면 설명"| openai
-  sub -->|"자막 · 장면 설명"| adapter
-
-  ep --> q1
-  q1 --> q2
-  q2 --> q3
-  q3 --> q4
-  q2 --> kgapi
-  q3 --> pdf
-  q4 -->|"답변 생성"| openai
-  q4 -->|"답변"| adapter
-
-  extai -->|"MCP"| eppub
-  eppub -->|"판정 결과 조회"| lumi
-  eppub -->|"공개 지식그래프 Tool"| kgapi
-
-  src -->|"kg_build.py"| snap
-  snap -->|"kg_sync.py"| neo
-  kgapi -->|"json"| snap
-  kgapi -->|"neo4j"| neo
-
-  classDef note fill:#FAEEDA,stroke:#BA7517,color:#633806
+flowchart LR
+  B["브라우저"] -->|HTTP| W["웹 백엔드 :8765<br/>apps/web_player"]
+  W -->|"엔진 실행 (별도 프로세스)"| E["공용 엔진<br/>core/engine"]
+  W -->|"/mcp (내부)"| M["MCP 서버 :8000<br/>apps/mcp_server"]
+  X["외부 AI 클라이언트"] -->|"/mcp/public"| M
+  M --> E
+  M --> P["설명 파이프라인<br/>core/explanation"]
+  P --> K["지식그래프·PDF RAG<br/>knowledge/"]
+  P -->|"장면 설명·답변 생성"| O["OpenAI (기본)"]
 ```
 
-| 폴더 | 역할 |
-| --- | --- |
-| `web_player/` | 웹플레이어(FastAPI `:8765`): 업로드, 분석·보정, 건너뛰기, 위험 타임라인, 챗봇 |
-| `server/` | 루트 MCP 서버(`:8000`): 내부 `/mcp`, 공개 `/mcp/public`, 검출 Tool, 지식그래프 Tool |
-| `lumi_engine/` | 루미 엔진 실행부(1.0·1.1, 실험 1.2). 엔진 환경(`LUMI_B2_PYTHON`)의 별도 프로세스, 결과 캐시·작업 잠금 |
-| `lumi_pipeline/` | 설명 파이프라인: 근거 수집 → 불확실 게이트 → 보강 에이전트 → 건너뛰기 자막, 질의응답 |
-| `config/` | 지식그래프 원본·스냅샷, 유형 표시 이름(`hazard_display.json`), PDF 근거 목록 |
-| `player/`, `vendor/lumi/`, `start-player.cmd` | **개발용**(옛 PySide6 플레이어와 내장 A1 코어). 서비스에는 쓰지 않습니다 |
-| `docs/` | 명세(`docs/spec/`), 구조도(`architecture.mmd`), 백로그·질문 목록. 옛 작업 문서는 `docs/archive/` |
+- 웹 백엔드와 MCP 서버는 같은 엔진 패키지(`core/engine`)와 같은 **엔진 결과 캐시·작업 잠금**을 쓴다. 같은 영상·모델·검사 유형·
+  모드는 엔진이 한 번만 돈다.
+- 세 실행 환경을 분리한다: 웹 환경(`apps/web_player/.venv`), 루트 환경(`lumi-venv`, MCP 서버·설명), 엔진 환경
+  (`lumi-engine-venv`, torch). 엔진 코드는 엔진 환경의 별도 프로세스에서만 돈다.
+- 자세한 구조: [아키텍처 명세](docs/architecture/01_architecture.md) · [Mermaid 구조도](docs/architecture/architecture.mmd)
 
-## 새 컴퓨터 설치 순서
+## 4. 핵심 설계 원칙
+
+1. **판정은 엔진만**: 측정·VLM·RAG·에이전트·게이트는 판정과 게이트 사유를 바꾸지 않는다. 공개 MCP에는 판정 입력이나
+   기준값을 바꾸는 Tool이 없다.
+2. **버전 일관성**: 한 작업의 판정·측정·기준값·보정·설명은 같은 엔진 버전이다. 버전이 다르면 다른 작업·다른 캐시 키다.
+3. **설명 격리**: MCP 서버·OpenAI가 꺼지거나 실패해도 재생·건너뛰기·보정본은 동작한다.
+4. **근거 없는 내용은 만들지 않음**: 근거가 없거나 계산에 실패한 항목은 "확인하기 어려운 항목"으로 사유와 함께 적는다.
+5. **제한된 에이전트**: 불확실 구간에서만 정해진 도구 목록 안에서 구간당 최대 6회(`config/pipeline.yaml`) 호출한다.
+6. **사실대로 표시**: 미검출은 안전 보증이 아니며, "건너뛰었어요"·"검증된 보정본"은 실제 상태가 확인될 때만 쓴다.
+
+## 5. 기술 스택
+
+| 영역 | 사용 기술 |
+| --- | --- |
+| 언어·런타임 | Python 3.13 (Windows 10/11) |
+| 판정 엔진 | PyTorch(CPU), OpenCV, NumPy, pandas, Pillow, FFmpeg·ffprobe |
+| 웹 | FastAPI, Uvicorn, SQLite, HTML·CSS·JavaScript(프레임워크 없음) |
+| MCP | MCP Python SDK(Streamable HTTP, 루프백 전용) |
+| 설명·생성 | OpenAI Responses API(`gpt-4.1-mini` 기본), pydantic, LangChain Core(프롬프트 템플릿) |
+| 지식 | JSON 스냅샷 지식그래프(기본), Neo4j AuraDB(선택, 공식 드라이버) |
+| PDF RAG(선택) | PyMuPDF, ONNX Runtime + multilingual-e5-small(로컬 CPU 임베딩), SQLite 색인 |
+| 선택 기능 | faster-whisper(대사 추출), llama.cpp + Qwen VL GGUF(로컬 장면 설명) |
+
+## 6. 프로젝트 디렉터리 구조
+
+```text
+.
+├─ setup.cmd / start.cmd        설치 / 실행 진입점
+├─ apps/
+│  ├─ web_player/               웹 프론트엔드(web/), 웹 백엔드(backend/), 자막 MCP(subtitle_mcp/),
+│  │                            원격 GPU 워커(colab/, 선택), 웹 의존성·환경변수 예시
+│  └─ mcp_server/               내부·공개 MCP 인터페이스와 서버 실행부(main.py, public.py, kg_tools.py, detection.py)
+├─ core/
+│  ├─ engine/                   루미 판정·보정 엔진(runner/lumi10·lumi11·lumi12), 실행부·결과 캐시·작업 잠금
+│  └─ explanation/              근거 수집·게이트·보강 에이전트·자막·질의응답(hazard_subtitles/), 캘리브레이션 도구
+├─ knowledge/
+│  ├─ graph/                    지식그래프 구축·조회, Neo4j 백엔드
+│  ├─ rag/                      PDF 색인·검색
+│  └─ sources/                  연구 근거 카드, 그래프 관계 정의(kg_mapping.yaml), 기본 스냅샷(kg_snapshot.json)
+├─ shared/                      공통 데이터 규격, 경로(paths.py)·설정, MCP 클라이언트, 미디어 유틸리티
+├─ config/                      파이프라인 정책(pipeline.yaml), 표시 정책(hazard_display.json), MCP 레지스트리 예시
+├─ vendor/lumi/vdcorefs         내장 A1 코어(패턴 측정 워커·개발용 탐지 경로가 사용)
+├─ scripts/
+│  ├─ setup/                    실행 전 점검(preflight.py), 환경변수 양식 비밀값 검사
+│  ├─ run/                      MCP 서버·웹플레이어 개별 실행
+│  └─ knowledge/                지식그래프 빌드·동기화, PDF 색인
+├─ data/                        실행 중 생성되는 데이터(Git 제외)
+├─ media/                       입력 영상(Git 제외)
+└─ docs/                        기술 명세
+```
+
+`server`라는 같은 이름의 패키지가 둘 있던 구조를 `apps.web_player.backend`와 `apps.mcp_server`로 나눴다. 두 서버 모두
+저장소 루트에서 실행하며, 저장소 경로는 `shared/paths.py`에서 정한다. 엔진 패키지(`core/engine`)는 웹 환경에서도
+불러오므로 표준 라이브러리만 쓰고 같은 위치를 직접 계산한다.
+
+## 7. 설치 및 실행 방법
 
 필요한 것: Windows 10/11, **python.org 파이썬 3.13**(Anaconda 아님), FFmpeg·ffprobe(원본만 검사할 때도 필요).
+저장소 경로에 공백이나 한글이 있어도 된다.
 
-1. **`setup.cmd`** 실행: 루트 환경(`%USERPROFILE%\lumi-venv`), 엔진 환경(`%USERPROFILE%\lumi-engine-venv`,
-   [requirements-engine.txt](requirements-engine.txt)), `.env` 두 개(값은 비어 있음)를 만들고 FFmpeg를 확인합니다.
-   이미 있는 환경과 `.env`는 덮어쓰지 않습니다. 웹 환경(`web_player\.venv`)은 5번의 `start.cmd`가 처음 실행할 때 만듭니다.
-2. **`.env` 두 개 채우기**(값은 채팅·커밋에 넣지 않습니다).
+1. **`setup.cmd`** 실행: 루트 환경(`%USERPROFILE%\lumi-venv`), 엔진 환경(`%USERPROFILE%\lumi-engine-venv`, torch CPU),
+   웹 환경(`apps\web_player\.venv`), `.env` 두 개(값은 비어 있음)를 만들고 FFmpeg를 확인한다. 이미 있는 환경과 `.env`는
+   덮어쓰지 않는다.
+2. **`.env` 두 개 채우기** (값은 채팅·커밋에 넣지 않는다)
 
    | 파일 | 이름 | 내용 |
    | --- | --- | --- |
-   | 루트 `.env` | `OPENAI_API_KEY` | 장면 설명·건너뛰기 자막 문장·챗봇 답변(OpenAI `gpt-4.1-mini`). 없으면 이 기능만 꺼집니다 |
-   | 루트 `.env` **와** `web_player/.env` | `LUMI_B2_PYTHON` | 엔진 환경의 `python.exe`. **두 파일에 같은 경로** |
-   | 루트 `.env` **와** `web_player/.env` | `LUMI_B2_FFMPEG_DIR` | FFmpeg가 PATH에 없을 때만, 그 `bin` 폴더 |
-   | 루트 `.env` | `LUMI_KG_BACKEND`, `NEO4J_*` | 선택. 비우면 지식그래프는 json |
+   | `.env` | `OPENAI_API_KEY` | 장면 설명·건너뛰기 자막 문장·챗봇 답변. 없으면 이 기능만 꺼진다 |
+   | `.env` **와** `apps\web_player\.env` | `LUMI_B2_PYTHON` | 엔진 환경의 `python.exe`. **두 파일에 같은 경로** |
+   | `.env` **와** `apps\web_player\.env` | `LUMI_B2_FFMPEG_DIR` | FFmpeg가 PATH에 없을 때만, 그 `bin` 폴더 |
+   | `.env` | `LUMI_KG_BACKEND`, `NEO4J_*` | 선택. 비우면 지식그래프는 json 스냅샷 |
 
-   MCP 서버도 엔진을 직접 돌리므로(명세 12 P3) 엔진 경로는 루트와 `web_player` 두 `.env` 모두에 있어야 합니다.
-3. **실행 전 점검**: 항목별 OK/문제와 고치는 방법을 보여 줍니다(값은 출력하지 않음).
+3. **실행 전 점검**: 항목별 OK/문제와 고치는 방법을 보여 준다(값은 출력하지 않는다).
 
    ```powershell
-   & "$env:USERPROFILE\lumi-venv\Scripts\python.exe" scripts\preflight.py
+   & "$env:USERPROFILE\lumi-venv\Scripts\python.exe" scripts\setup\preflight.py
    ```
 
-   파이썬 버전, ffmpeg·ffprobe, 두 `.env`의 키·엔진 경로와 두 경로가 같은지, 엔진 import, `libiomp5md.dll` 중복,
-   8000·8765 포트를 봅니다.
-4. 선택 **`setup-pdf-rag.cmd`**: 챗봇의 PDF 근거 검색 색인. PDF 원문은 라이선스 때문에 git에 없으므로, 팀에서
-   `data/hazard_subtitles/pdf_rag` 폴더를 받은 경우에만 실행합니다(없으면 건너뛰기, 챗봇은 근거 카드로만 답함).
-5. **`start-server.cmd`**(MCP 서버 `http://127.0.0.1:8000`) → **`web_player\start.cmd`**(웹플레이어 `http://127.0.0.1:8765/`).
+4. **`start.cmd`** 실행: MCP 서버(`http://127.0.0.1:8000/mcp`)를 새 창에서 켜고, 웹플레이어(`http://127.0.0.1:8765/`)를 연다.
+   따로 켤 때는 `scripts\run\start-mcp-server.cmd`, `scripts\run\start-web-player.cmd`.
 
-## 외부 AI 연결 (공개 MCP)
+선택 단계
 
-외부 AI 클라이언트는 `http://127.0.0.1:8000/mcp/public`(Streamable HTTP)에 붙습니다. 내부용 `/mcp`와 같은 서버이고, 공개
-Tool 12개만 있습니다: `list_models`, `start_detection`, `get_detection_status`, `get_detection_result`,
-`start_pipeline_analysis`, `get_pipeline_status`, `get_pipeline_result`, `get_segment_evidence`, `ask_hazard_question`,
-`kg_trace`, `kg_compare_versions`, `kg_get_sources`.
+- **PDF 근거 색인**: PDF 원문은 라이선스 때문에 저장소에 없다. 적법하게 확보한 PDF를
+  `data\hazard_subtitles\pdf_rag\papers`에 둔 경우에만 `scripts\knowledge\index-pdfs.cmd`를 실행한다. 없으면 챗봇은 근거 카드로만 답한다.
+- **지식그래프**: 원본(`knowledge/sources/`)을 고친 뒤 `python scripts\knowledge\kg_build.py`로 스냅샷을 다시 만든다
+  (`--check`: 커밋된 스냅샷이 원본과 같은지). Neo4j를 쓸 때는 `.env`에 `LUMI_KG_BACKEND=neo4j`와 `NEO4J_*`를 넣고
+  `python scripts\knowledge\kg_sync.py`로 스냅샷을 옮긴다(`--dry-run`, `--check`).
+- **외부 AI 연결**: MCP 클라이언트에 Streamable HTTP 주소 `http://127.0.0.1:8000/mcp/public`을 등록한다. 공개 Tool은
+  `list_models`, `start_detection`, `get_detection_status`, `get_detection_result`, `start_pipeline_analysis`,
+  `get_pipeline_status`, `get_pipeline_result`, `get_segment_evidence`, `ask_hazard_question`, `kg_trace`,
+  `kg_compare_versions`, `kg_get_sources`다. 영상은 `LUMI_ALLOWED_DIRS`(기본 `media`, `data/web_player/videos`,
+  `data/lumi-corrected`) 안의 것만 읽는다.
+- **대사 추출·로컬 Qwen VLM**: `config/pipeline.yaml`의 `evidence.transcript`, `vlm.backend: qwen_llama`와
+  [requirements-optional.txt](requirements-optional.txt). 기본은 꺼져 있다.
+- **Git 훅**: `git config core.hooksPath .githooks`로 켜면 `.env.example` 양식에 실제 값이 들어간 커밋을 막는다.
 
-- 응답마다 `decision_authority`(판정한 엔진)·`engine_version`·`notice`가 붙고, 설명 결과에는 `explanation_note`가 붙습니다.
-- 위험 유형은 엔진 이름(`hazard_types`) 그대로 두고, 유형마다 표시 이름 `display`를 함께 줍니다
-  (예: 교집합 → "휘도 플래시 + 빠른 장면 전환", 정적 공간 패턴 → "공간 패턴").
-- `start_detection(analysis_mode="verify")`의 보정본은 `data/lumi-corrected/<작업 ID>/`에 만들어집니다(기본 허용 폴더).
-- 영상은 `LUMI_ALLOWED_DIRS`(기본 `media`, `web_player/data/videos`, `data/lumi-corrected`) 안의 것만 읽습니다.
+## 8. 기술 명세
 
-확인 스크립트(서버가 켜져 있어야 함):
+[기술 명세 목차](docs/README.md)
 
-```powershell
-& "$env:USERPROFILE\lumi-venv\Scripts\python.exe" scripts\try_public_mcp.py
-& "$env:USERPROFILE\lumi-venv\Scripts\python.exe" scripts\try_public_mcp.py --video "<허용 폴더 안 영상>"
-```
+- [아키텍처 및 안전 경계](docs/architecture/01_architecture.md)
+- [데이터 계약](docs/specifications/02_e2e_contract.md) · [파이프라인 데이터 계약](docs/specifications/pipeline_schema.md)
+- [MCP Tool 명세](docs/specifications/03_mcp_tools.md) · [외부 접근 정책](docs/specifications/12_external_access.md)
+- [플레이어 및 자막](docs/specifications/04_caption_player.md) · [웹플레이어 API 명세](docs/specifications/web_player_api.md)
+- [에이전트 실행 정책](docs/specifications/05_agent_harness.md) · [불확실성 게이트 정책](docs/specifications/08_confidence_gate_policy.md)
+- [근거 및 지식 설계](docs/specifications/06_evidence_knowledge.md) · [지식그래프](docs/specifications/13_knowledge_graph_neo4j.md)
+- [명칭 대응표](docs/specifications/00_naming_map.md) · [검증 현황](docs/evaluation/validation_status.md)
 
-`--pipeline`·`--ask`를 더하면 서버 설정에 따라 OpenAI를 부르고 하루 요청 한도(`LUMI_HAZARD_CHAT_DAILY_REQUESTS`)를 씁니다.
-자세한 규칙: [명세 12](docs/spec/docs/12_external_access.md), Tool 목록: [명세 03](docs/spec/docs/03_mcp_tools.md).
+## 9. 연구 근거 및 시스템 한계
 
-## 지식그래프
+**연구 근거**: 판정 기준과 설명은 광과민성 관련 표준·연구 문헌(ITU-R BT.1702, W3C WCAG 이해 문서, Harding & Harding,
+Wilkins et al., Fisher et al. 등)을 근거 카드로 정리한 지식그래프(`knowledge/sources/`)에 연결된다. 출처와 재배포 조건 확인
+대상은 [출처와 라이선스 확인 대상](docs/references/sources_and_licenses.md)에 있다. 가져온 코드의 출처는
+`core/engine/SOURCE.md`, `apps/web_player/SOURCE.md`, `vendor/lumi/SOURCE.md`에 있다.
 
-- 원본(정답)은 git의 `config/kg_mapping.yaml`, `config/hazard_research.json`, `config/pdf_evidence.json`과 엔진 설정 코드입니다.
-- `scripts/kg_build.py`가 원본을 검증·병합해 `config/kg_snapshot.json`을 만듭니다(`--check`: 커밋된 스냅샷이 원본과 같은지).
-- 기본 백엔드는 **json**(스냅샷)입니다. Neo4j(AuraDB)는 선택입니다: 루트 `.env`에 `LUMI_KG_BACKEND=neo4j`와 `NEO4J_URI`·
-  `NEO4J_USERNAME`·`NEO4J_PASSWORD`를 넣고 `scripts/kg_sync.py`로 스냅샷을 옮깁니다(`--dry-run`, `--check`, 인자 없으면 동기화).
-- Neo4j에 쓰는 코드는 `kg_sync.py`뿐이고, PDF 본문은 올리지 않습니다(쪽·절·짧은 시작·끝 문구만). Neo4j에서 직접 고치지 않습니다.
-- 자세한 내용: [명세 13](docs/spec/docs/13_knowledge_graph_neo4j.md).
+**시스템 한계**
 
-## 선택 기능 (기본 꺼짐)
-
-- **대사 추출**: `lumi_pipeline/config/pipeline.yaml`의 `evidence.transcript: true`와
-  [requirements-optional.txt](requirements-optional.txt)(faster-whisper). 다른 환경에 설치했다면 루트 `.env`의 `LUMI_STT_PYTHON`.
-- **로컬 Qwen VLM**: `vlm.backend: qwen_llama`. llama.cpp `llama-server`와 Qwen VL GGUF·mmproj 경로(`LUMI_SCENE_*`).
-  프레임이 이 PC 밖으로 나가지 않습니다. 기본 백엔드는 `openai`입니다.
-
-## 테스트
-
-```powershell
-& "$env:USERPROFILE\lumi-venv\Scripts\python.exe" -m pytest -q
-```
-
-웹플레이어는 `web_player` 폴더에서 `.\.venv\Scripts\python.exe -m pytest -q`와 `node tests\<이름>.cjs`.
-실제 모델·외부 API 없이 도는 테스트가 기본이고, 실제 호출 테스트는 환경변수가 있을 때만 돕니다.
-
-## 문제 해결
-
-- **OMP Error #15**(엔진이 멈춤): 엔진 환경을 Anaconda에서 빌려 쓰면 `libiomp5md.dll`이 두 번 올라갑니다. python.org 파이썬
-  3.13으로 `lumi-engine-venv`를 새로 만들고 [requirements-engine.txt](requirements-engine.txt)대로 설치합니다. 점검 스크립트의
-  "libiomp5md.dll 중복"이 1개 이하여야 합니다.
-- **FFmpeg 없음**: 원본만 검사할 때도 엔진이 FFmpeg·ffprobe를 씁니다. `bin` 폴더를 PATH나 두 `.env`의 `LUMI_B2_FFMPEG_DIR`에 넣습니다.
-- **포트 사용 중(8000·8765)**: 이미 켜진 LUMI가 있으면 그대로 씁니다. 아니면 `netstat -ano | findstr :8000`으로 찾은
-  프로그램을 끄거나 루트 `.env`의 `LUMI_PORT`·웹의 `UVICORN_PORT`를 바꿉니다.
-- **"루미 실행 환경(LUMI_B2_PYTHON)이 연결되지 않아…"**: 루트 `.env`에 엔진 경로가 없습니다. `web_player/.env`와 같은 값을 넣고
-  MCP 서버를 다시 켭니다.
-- **Neo4j 연결 실패**: AuraDB Free는 3일 동안 쓰지 않으면 일시 정지됩니다. Aura 콘솔에서 재개합니다. 그동안
-  `LUMI_KG_BACKEND`를 비우거나 `json`으로 두면 스냅샷으로 동작합니다.
-- **옛 결과("영상 없음, 다시 분석 필요", 위험도 그래프·자막 없음)**: 옛 코드로 만든 결과이거나 원본 위치가 바뀐 결과입니다.
-  같은 영상을 다시 분석합니다. 같은 설정이면 엔진 결과 캐시를 씁니다.
-- **OpenAI 키 없음·한도 초과**: 분석·건너뛰기·재생은 그대로 되고 장면 설명·자막 문장·답변 생성만 빠집니다. 실패를 가짜 문구로
-  채우지 않습니다.
-- **허용 폴더 밖 영상**: 영상 폴더를 루트 `.env`의 `LUMI_ALLOWED_DIRS`(세미콜론 구분)에 넣습니다. 드라이브 루트는 넣지 않습니다.
+- 루미 엔진은 규칙 기반이며 의료 진단 도구가 아니다. 미검출은 안전 보증이 아니다.
+- 루미 1.2는 실험 모델이다. CUDA GPU와 CuPy가 필요하고, 설명 파이프라인(장면 설명·건너뛰기 자막)을 지원하지 않는다.
+- 장면 설명·답변 생성은 외부 API(OpenAI)에 의존하며, 위험 구간의 축소 프레임을 전송한다. 키가 없거나 한도를 넘으면
+  설명 없이 위험 유형만 표시한다.
+- CNN 탐지 확장은 코드만 있고 기본 설정에서 꺼져 있다(가중치 미포함).
+- 서버는 로컬 루프백 전용이다. 다중 사용자 배포 구성은 제출본에 없다.
+- 논문 PDF, API 키, 생성 데이터, 원본 영상, 분석 캐시는 제출본에 포함하지 않는다.
