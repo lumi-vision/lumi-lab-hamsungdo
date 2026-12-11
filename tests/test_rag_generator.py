@@ -35,7 +35,7 @@ def response(payload=None, finish="STOP", extra_parts=None):
 
 
 def test_template_preserves_pre_migration_request_and_prompt_version():
-    sample_path = Path(__file__).resolve().parents[1] / "examples" / "rag_trace_example.json"
+    sample_path = Path(__file__).resolve().parents[0] / "fixtures" / "rag_trace_example.json"
     trace = json.loads(sample_path.read_text(encoding="utf-8"))["trace"]
     # A template-only change must not alter model input or invalidate paid/cached output.
     from server.hazard_subtitles.rag_generator import RAG_PROMPT_VERSION

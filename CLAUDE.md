@@ -3,7 +3,7 @@
 이 저장소(lumi-vision/lumi-lab-hamsungdo)는 PySide6 플레이어와 Streamable HTTP MCP 서버(:8000/mcp)로 구성된다.
 이번 작업은 **새 폴더 `lumi_pipeline/`에 "게이트형 자막 파이프라인"을 만들고, 이후 장면 질의응답용 Agentic RAG를 붙이는 것**이다.
 작업 순서·완료 기준은 `lumi_pipeline/PLAN.md`, 데이터 계약은 `lumi_pipeline/docs/SCHEMA.md`, 임계값은 `lumi_pipeline/config/pipeline.yaml`에 있다.
-먼저 `TEAM_HANDOFF.md`를 읽고 기존 구조를 파악한 뒤 시작한다.
+먼저 `README.md`와 명세(`docs/spec/`)를 읽고 기존 구조를 파악한 뒤 시작한다. 옛 작업 공유 문서는 `docs/archive/`에 있다.
 
 ## 브랜치
 

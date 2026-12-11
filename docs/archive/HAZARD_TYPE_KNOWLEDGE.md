@@ -87,7 +87,7 @@ MCP는 플레이어가 서버 기능을 호출하는 연결을 담당하고, 프
 기록에는 검색 자료(`retrieval`), 실제 전송 본문(`request`), 검증된 모델 응답(`output`), 상태·오류가 들어 있습니다.
 API 키·영상 파일 경로·이미지는 유형 RAG 입력과 기록에 넣지 않습니다.
 
-실제 무료 프로젝트로 생성하고 반복 조회한 예시는 `examples/rag_trace_example.json`입니다.
+실제 무료 프로젝트로 생성하고 반복 조회한 예시는 `tests/fixtures/rag_trace_example.json`입니다.
 `verification.first_new_requests=1`, `repeat_new_requests=0`과 같은 기록 ID 재사용을 확인했습니다.
 모델의 생성 문구가 원문 정의와 같을 수도 있습니다. RAG 여부는 문구 차이가 아니라 실제 검색 자료의 전달·생성 과정으로 확인합니다.
 

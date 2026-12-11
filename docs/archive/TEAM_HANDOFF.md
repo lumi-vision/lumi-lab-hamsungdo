@@ -148,7 +148,7 @@ PDF 검색은 선택 사항이다. PDF·모델·SQLite 색인은 Git에 포함�
 등록 판본이 다르거나 모든 유형을 뒷받침할 원문이 부족하면 색인 구성이 실패할 수 있다.
 색인이 없을 때도 JSON 근거 카드 기반 경로는 사용할 수 있다.
 
-유형 RAG 요청·검색·응답 예시는 [examples/rag_trace_example.json](examples/rag_trace_example.json),
+유형 RAG 요청·검색·응답 예시는 [tests/fixtures/rag_trace_example.json](../../tests/fixtures/rag_trace_example.json),
 설명은 [HAZARD_TYPE_KNOWLEDGE.md](HAZARD_TYPE_KNOWLEDGE.md)에 있다.
 
 ## 5. MCP 도구

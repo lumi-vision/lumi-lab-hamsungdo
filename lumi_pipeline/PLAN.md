@@ -53,7 +53,7 @@ tests/pipeline/…
 
 - `git checkout -b feat/gated-pipeline`
 - 기존 테스트 기준선 확인: `python -m pytest -q` 결과를 기록 (실패가 있으면 수정하지 말고 사용자에게 알린다).
-- `TEAM_HANDOFF.md`, `server/hazard_subtitles/service.py`, `detector_worker.py`, `contracts.py`, `server/main.py`를 읽는다.
+- `docs/archive/TEAM_HANDOFF.md`, `server/hazard_subtitles/service.py`, `detector_worker.py`, `contracts.py`, `server/main.py`를 읽는다.
 
 완료 기준: 브랜치 생성, 기준선 테스트 결과를 첫 커밋 메시지나 PR 설명에 기록.
 

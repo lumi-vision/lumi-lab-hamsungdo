@@ -551,4 +551,4 @@ $env:LUMI_PIPELINE_TEST_PYTHON = "$env:USERPROFILE\lumi-venv\Scripts\python.exe"
 ## 참고
 
 - 12-11 P1(명세 12 §2.1): `colab/b2_video.py`·`colab/lumi10`·`lumi11`·`lumi12`와 `server/b2_runtime.py`의 실행부를 저장소 최상위 `lumi_engine/`으로 옮겼다(내용 그대로, 출처는 `lumi_engine/SOURCE.md`). 웹은 `server/engine_link.py`로 불러온다.
-- `colab/` 폴더의 나머지(워커·노트북·ROI·ONNX)는 원본 그대로 들어 있다. Colab 연동은 사용자가 요청하기 전까지 쓰지 않는다(루트 `CLAUDE.md`, `TEAM_HANDOFF.md` 7절).
+- `colab/` 폴더의 나머지(워커·노트북·ROI·ONNX)는 원본 그대로 들어 있다. Colab 연동은 사용자가 요청하기 전까지 쓰지 않는다(루트 `CLAUDE.md`, `docs/archive/TEAM_HANDOFF.md` 7절).

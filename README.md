@@ -13,7 +13,6 @@
 원본: [docs/architecture.mmd](docs/architecture.mmd)
 
 ```mermaid
-%% LUMI 최종 아키텍처 (명세 V2.5 기준 완성형)
 flowchart TB
   user(["사용자 · 브라우저<br/>업로드 · 재생 · 건너뛰기 · 챗봇"])
   extai(["외부 AI 클라이언트<br/>공개 MCP Tool 사용"])
@@ -121,7 +120,8 @@ flowchart TB
 | `lumi_engine/` | 루미 엔진 실행부(1.0·1.1, 실험 1.2). 엔진 환경(`LUMI_B2_PYTHON`)의 별도 프로세스, 결과 캐시·작업 잠금 |
 | `lumi_pipeline/` | 설명 파이프라인: 근거 수집 → 불확실 게이트 → 보강 에이전트 → 건너뛰기 자막, 질의응답 |
 | `config/` | 지식그래프 원본·스냅샷, 유형 표시 이름(`hazard_display.json`), PDF 근거 목록 |
-| `player/` | 옛 PySide6 플레이어(선택, `start-player.cmd`). 지금 서비스는 웹플레이어입니다 |
+| `player/`, `vendor/lumi/`, `start-player.cmd` | **개발용**(옛 PySide6 플레이어와 내장 A1 코어). 서비스에는 쓰지 않습니다 |
+| `docs/` | 명세(`docs/spec/`), 구조도(`architecture.mmd`), 백로그·질문 목록. 옛 작업 문서는 `docs/archive/` |
 
 ## 새 컴퓨터 설치 순서
 
