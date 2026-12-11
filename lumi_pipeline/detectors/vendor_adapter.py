@@ -7,6 +7,9 @@
   엔진을 다시 돌리지 않는다. model은 그 엔진의 이름·버전이고, 구간 프레임 측정·기준값·시청 조건·위험 지표는
   model_extra에 둔다(frame_measurements, criteria, viewing, peak_risk).
 
+- EngineRequest(명세 12 P3): MCP 서버의 기본 경로. detections 없이 model_id만 받으면 작업 안에서 lumi_engine
+  결과(웹과 같은 엔진 결과 캐시)로 detections를 만들어 DetectionsInput으로 바꾼다. 내장 A1 엔진은 쓰지 않는다.
+
 규칙 엔진에는 점수가 없으므로 두 경로 모두 score·score_max·threshold는 null이다.
 """
 
@@ -16,7 +19,7 @@ from pathlib import Path
 from typing import Awaitable, Callable
 
 from server.hazard_subtitles.contracts import Hazard
-from server.hazard_subtitles.detector import REVISION, detect_hazards
+from server.hazard_subtitles.detector import REVISION, DetectorError, detect_hazards
 
 from ..contracts import DetectedSegment, Detections, ModelInfo
 from .base import segment_id
@@ -74,6 +77,22 @@ class VendorDetector:
     async def detect(self, video_path: Path, media_id: str) -> list[DetectedSegment]:
         hazards, info = await self._detect(Path(video_path))
         return segments_from_vendor(media_id, hazards, info)
+
+
+class EngineRequest:
+    """아직 실행하지 않은 lumi_engine 판정(model_id). 작업이 시작되면 detections로 바뀐다(직접 탐지하지 않는다).
+
+    캐시 키용 버전은 "<엔진 이름>@lumi_engine"이다. 엔진 결과는 영상 내용·model_id로 정해진다(엔진 결과 캐시와 같은 기준).
+    """
+
+    source = "vendor"
+
+    def __init__(self, model_id: str, engine_name: str) -> None:
+        self.model_id = model_id
+        self.version = f"{engine_name}@lumi_engine"
+
+    async def detect(self, video_path: Path, media_id: str) -> list[DetectedSegment]:
+        raise DetectorError("lumi_engine 판정을 아직 받지 못했습니다.")
 
 
 class DetectionsInput:

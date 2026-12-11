@@ -46,7 +46,7 @@ from .contracts import (
 from .detectors.base import Detector
 from .detectors.cnn_adapter import CnnDetector
 from .detectors.merge import merge_detections
-from .detectors.vendor_adapter import DetectionsInput, VendorDetector
+from .detectors.vendor_adapter import DetectionsInput, EngineRequest, VendorDetector
 from .export import to_danger_segments
 from .gate import UncertaintyGate, load_ood_reference, scene_low_info
 from .store import MAX_JOBS, PipelineStore, cache_key
@@ -208,6 +208,8 @@ class PipelineOrchestrator:
         openai_transport는 테스트용 가짜 OpenAI 응답이다.
         """
         self.settings = settings
+        # 명세 12 P3: model_id만 받은 작업의 detections를 만드는 함수(서버가 lumi_engine 검출 서비스로 연결한다).
+        self.engine_detections: Callable[..., Any] | None = None
         self.config = config or load_config(os.getenv("LUMI_PIPELINE_CONFIG") or None)
         if detectors is None:
             # CNN 탐지기는 CNN 확장 프로필로 cnn 설정이 있을 때만 만든다(V2.5 기본 설정에는 없음).
@@ -291,6 +293,23 @@ class PipelineOrchestrator:
             parts.append(f"ood={self.ood_version}")
         return ";".join(parts)
 
+    def judgment_source(self, job_id: str) -> dict[str, str | None]:
+        """작업의 판정 소스(명세 12 P5): decision_authority(판정한 엔진 이름)와 engine_version(이름@버전, 모르면 None).
+
+        lumi_engine 판정이면 엔진 이름(lumi-1.0·lumi-1.1), 내장 A1 코어(PySide6 개발용)면 a1-dev다.
+        """
+        job = self.store.job(self._job_id(job_id))
+        if job is None:
+            raise ValueError("파이프라인 작업을 찾을 수 없습니다.")
+        for part in str(job["model_version"]).split(";"):
+            if part.startswith("vendor="):
+                value = part[len("vendor="):]
+                name, _, version = value.partition("@")
+                if name in ENGINE_NAMES.values():
+                    return {"decision_authority": name, "engine_version": None if version == "lumi_engine" else value}
+                return {"decision_authority": "a1-dev", "engine_version": f"a1-dev@{value}"}
+        return {"decision_authority": None, "engine_version": None}
+
     def capabilities(self) -> dict[str, Any]:
         return {
             "feature": "gated_pipeline", "pipeline_version": self.config.pipeline_version,
@@ -328,11 +347,26 @@ class PipelineOrchestrator:
             raise ValueError(f"detections 형식이 올바르지 않습니다 ({where}): {first['msg']}") from exc
 
     async def start(self, video_path: str, retry_failed: bool = False,
-                    detections: Detections | Mapping[str, Any] | None = None) -> dict[str, Any]:
-        """작업을 시작한다. detections가 있으면 vendor 엔진을 실행하지 않고 그 판정 구간을 설명한다."""
+                    detections: Detections | Mapping[str, Any] | None = None,
+                    model_id: str | None = None) -> dict[str, Any]:
+        """작업을 시작한다. detections가 있으면 vendor 엔진을 실행하지 않고 그 판정 구간을 설명한다.
+
+        detections 없이 model_id(루미 1.0·1.1)를 주면 작업 안에서 lumi_engine 결과로 detections를 만든다(명세 12 P3,
+        engine_detections가 연결돼 있어야 한다). 둘 다 없으면 내장 A1 엔진(PySide6 개발용)이다.
+        """
         if self.closed:
             raise ValueError("파이프라인 서버가 종료 중입니다.")
-        detectors = self.detectors_for(self._detections(detections))
+        detections = self._detections(detections)
+        if detections is not None and model_id is not None and detections.engine.model_id != model_id:
+            raise ValueError("detections의 엔진과 model_id가 다릅니다.")
+        if detections is None and model_id is not None:
+            if model_id not in ENGINE_NAMES:
+                raise ValueError(f"설명 파이프라인은 {', '.join(ENGINE_NAMES)}만 받습니다.")
+            if self.engine_detections is None:
+                raise ValueError("루미 엔진 실행(lumi_engine)이 이 서버에 연결되지 않았습니다.")
+            detectors = {**self.detectors, "vendor": EngineRequest(model_id, ENGINE_NAMES[model_id])}
+        else:
+            detectors = self.detectors_for(detections)
         identity = await asyncio.to_thread(self._identity, video_path)
         try:
             model_version = await asyncio.to_thread(self.model_version, detectors)
@@ -370,6 +404,14 @@ class PipelineOrchestrator:
                 self.store.update(job_id, status="running", stage="probe", progress=1)
                 current = await asyncio.to_thread(self._identity, identity.path, identity.media_id)
                 metadata = await probe_video(Path(current.path), self.settings.ffmpeg_path, self.settings.ffprobe_path)
+                request = (detectors or {}).get("vendor")
+                if isinstance(request, EngineRequest):   # 명세 12 P3: lumi_engine 결과(캐시)로 detections를 만든다
+                    self.store.update(job_id, stage="detecting", progress=2)
+                    detections = self._detections(
+                        await self.engine_detections(Path(current.path), request.model_id, None))
+                    detectors = self.detectors_for(detections)
+                    # 작업 ID는 요청(model_id) 기준 그대로 두고, 기록에는 실제로 판정한 엔진 버전을 남긴다(공개 응답의 엔진 버전).
+                    self.store.update(job_id, model_version=await asyncio.to_thread(self.model_version, detectors))
 
                 async def verify() -> None:
                     await asyncio.to_thread(self._identity, identity.path, identity.media_id)

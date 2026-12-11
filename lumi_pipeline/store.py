@@ -23,7 +23,7 @@ from server.hazard_subtitles.contracts import SubtitleResult
 from .contracts import PipelineResult, SegmentRecord
 
 MAX_JOBS = 1000
-JOB_COLUMNS = ("status", "stage", "progress", "error")
+JOB_COLUMNS = ("status", "stage", "progress", "error", "model_version")
 
 
 def cache_key(media_id: str, model_version: str, config_hash: str) -> str:

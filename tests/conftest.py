@@ -20,6 +20,12 @@ def media_digest_record(tmp_path_factory):
     os.environ["LUMI_MEDIA_DIGESTS"] = str(tmp_path_factory.mktemp("media") / "media-digests.json")
 
 
+@pytest.fixture(autouse=True, scope="session")
+def engine_cache_folder(tmp_path_factory):
+    """루미 엔진 결과 캐시·엔진 작업 잠금을 임시 폴더에 둔다. 웹 데이터 폴더(web_player/data)를 건드리지 않는다(P3)."""
+    os.environ["LUMI_ENGINE_CACHE_DIR"] = str(tmp_path_factory.mktemp("engine-cache"))
+
+
 OPENAI_ENV = ("OPENAI_API_KEY", "LUMI_OPENAI_ENV_FILE", "LUMI_OPENAI_MODEL", "LUMI_HAZARD_CHAT_DAILY_REQUESTS")
 
 

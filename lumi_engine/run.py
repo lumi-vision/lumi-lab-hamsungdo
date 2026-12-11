@@ -12,7 +12,9 @@ from pathlib import Path
 import signal
 import subprocess
 
+from .cache import default_cache_dir
 from .catalog import check_request, model_info
+from .lock import WAITING, EngineLock
 from .result import EngineResult, read_measurements
 
 PACKAGE = Path(__file__).resolve().parent
@@ -144,6 +146,7 @@ async def run_engine(video_path, model_id, analysis_mode="detect", hazard_types=
     output_path: 보정본을 쓸 자리. 그 폴더에 측정 기록(lumi-measurements.json)과 다른 보정 후보도 생긴다.
     progress(percent, stage): 진행 알림(0~99).
     cache: EngineCache면 같은 요청(영상 내용·모델·검사 유형·모드)에 엔진을 한 번만 돌린다(P2).
+      캐시를 쓰면 웹·MCP 서버가 함께 쓰는 엔진 작업 잠금도 쓴다(동시에 하나만, P3).
     """
     model = check_request(model_id, analysis_mode, hazard_types)
     python = python or engine_python()
@@ -158,9 +161,12 @@ async def run_engine(video_path, model_id, analysis_mode="detect", hazard_types=
         return payload
 
     if cache is None:
-        payload, cached = await execute(output_path), False
+        wait = (lambda: progress(0, WAITING)) if progress is not None else None
+        async with EngineLock(default_cache_dir() / "engine.lock").hold(on_wait=wait):
+            payload, cached = await execute(output_path), False
     else:
-        payload, cached = await cache.run(video_path, model, analysis_mode, hazard_types, output_path, execute)
+        payload, cached = await cache.run(video_path, model, analysis_mode, hazard_types, output_path, execute,
+                                          progress=progress)
         check_payload(payload, output_path, hazard_types)
     return EngineResult(model=model, analysis_mode=analysis_mode, hazard_types=hazard_types, payload=payload,
                         output_dir=output_path.parent, measurements=read_measurements(output_path.parent),

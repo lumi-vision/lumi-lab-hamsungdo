@@ -153,7 +153,8 @@ class MCPClient:
 
     async def start_pipeline_analysis(self, video_path: str, *, retry_failed: bool = False) -> StartAnalysisResponse:
         return StartAnalysisResponse.model_validate(await self._call(
-            "start_pipeline_analysis", {"video_path": video_path, "retry_failed": retry_failed},
+            # PySide6는 개발용 내장 A1 코어를 쓴다(명세 12 P3: MCP 기본 경로는 lumi_engine).
+            "start_pipeline_analysis", {"video_path": video_path, "retry_failed": retry_failed, "model_id": "a1-dev"},
         ))
 
     async def get_pipeline_status(self, job_id: str) -> JobStatusResponse:

@@ -278,6 +278,41 @@ async def test_detections_never_rerun_the_vendor_engine(tmp_path, video, no_a1_w
         await pipeline.close()
 
 
+async def test_model_id_builds_detections_from_lumi_engine(tmp_path, video, no_a1_worker):
+    """명세 12 P3: detections 없이 model_id만 주면 작업 안에서 lumi_engine 결과로 detections를 만든다(A1 엔진 안 씀)."""
+    vendor = CountingVendor()
+    pipeline = orchestrator(tmp_path, video, vendor)
+    calls = []
+
+    async def engine_detections(path, model_id, progress):
+        calls.append((path.name, model_id))
+        return detections()
+
+    try:
+        with pytest.raises(ValueError, match="lumi_engine"):
+            await pipeline.start(str(video), model_id="lumi-partial-1-1")    # 서버가 연결하지 않으면 거절
+        pipeline.engine_detections = engine_detections
+        started = await pipeline.start(str(video), model_id="lumi-partial-1-1")
+        async with asyncio.timeout(120):
+            await pipeline.tasks[started["job_id"]]
+        assert pipeline.status(started["job_id"])["status"] == "completed"
+        assert vendor.calls == [] and calls == [(video.name, "lumi-partial-1-1")]
+        result = PipelineResult.model_validate(pipeline.result(started["job_id"]))
+        assert {(r.segment.model.name, r.segment.model.version) for r in result.segments} == {("lumi-1.1", "d7b1e87")}
+        # 기록에는 실제로 판정한 엔진 버전이 남는다(작업 ID는 요청 기준).
+        assert "vendor=lumi-1.1@d7b1e87;detections=" in pipeline.store.job(started["job_id"])["model_version"]
+        assert pipeline.judgment_source(started["job_id"]) == {"decision_authority": "lumi-1.1",
+                                                               "engine_version": "lumi-1.1@d7b1e87"}
+        again = await pipeline.start(str(video), model_id="lumi-partial-1-1")
+        assert again["job_id"] == started["job_id"] and again["cached"] is True and len(calls) == 1
+        with pytest.raises(ValueError, match="lumi-partial"):
+            await pipeline.start(str(video), model_id="lumi-grid-1-2")      # 실험 모델은 설명 파이프라인에 없다
+        with pytest.raises(ValueError, match="model_id"):
+            await pipeline.start(str(video), detections=detections(), model_id="lumi-partial-b2")
+    finally:
+        await pipeline.close()
+
+
 async def test_engine_versions_make_separate_jobs(tmp_path, video, no_a1_worker):
     """V01: 같은 영상을 1.0과 1.1로 분석하면 작업·캐시 키·구간 기록이 분리되고 model.name이 각각 남는다."""
     vendor = CountingVendor()

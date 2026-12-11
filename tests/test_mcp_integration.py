@@ -101,6 +101,8 @@ async def test_real_streamable_http_tools_schemas_result_cache_and_cancel(http_s
         "start_pipeline_analysis", "get_pipeline_status", "get_pipeline_result", "cancel_pipeline_analysis",
         "get_segment_evidence", "select_keyframes", "measure_pattern", "get_gradcam", "analyze_scene",
         "get_adjacent_scenes", "reinforce_uncertain_segment",
+        # 명세 12 P3: 루미 검출(lumi_engine)
+        "list_models", "start_detection", "get_detection_status", "get_detection_result",
     }
     answer = await client.ask_hazard_question({"question": "적색 플래시는 뭔가요?"})
     assert answer["topic"] == "적색 플래시" and answer["sources"]

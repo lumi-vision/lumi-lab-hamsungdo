@@ -13,6 +13,7 @@ from shared.schemas import (
     AnalysisOptions, AnalysisResult, AgentToolsResponse, CancelAnalysisResponse, CapabilitiesResponse,
     JobStatusResponse, StartAnalysisResponse,
 )
+from server.detection import DetectionService, public_models
 from server.jobs import JobManager
 from server.hazard_subtitles.contracts import Hazard
 from server.hazard_subtitles.display import answer_engine, shown_answer
@@ -25,6 +26,8 @@ from lumi_pipeline.orchestrator import PipelineOrchestrator
 from lumi_pipeline.qa import answer_pipeline_question, answer_pipeline_video_question, chat_backend
 
 PIPELINE_ERRORS = (ValueError, OSError, VideoProcessingError)
+DEFAULT_MODEL = "lumi-partial-1-1"   # 명세 12 P3: detections 없이 부르면 lumi_engine 루미 1.1
+DEV_A1_MODEL = "a1-dev"              # 내장 A1 코어(vendor/lumi/vdcorefs): PySide6 개발용, 내부 /mcp에서만
 
 
 def create_server(settings: Settings | None = None) -> MCPServer:
@@ -34,12 +37,16 @@ def create_server(settings: Settings | None = None) -> MCPServer:
     # 게이트형 파이프라인: vlm.backend가 gemini면 기존 위험 자막 서비스의 Gemini 일일 한도를 함께 쓰고,
     # openai(기본)면 LUMI_HAZARD_CHAT_DAILY_REQUESTS 카운터를 장면 설명·자막 문장·질의응답이 함께 쓴다.
     pipeline = PipelineOrchestrator(settings, before_request=hazard_subtitles._consume_request)
+    # 명세 12 P3: 루미 검출은 웹과 같은 lumi_engine(엔진 결과 캐시·엔진 작업 잠금 공유)으로 한다.
+    detection = DetectionService(settings)
+    pipeline.engine_detections = detection.pipeline_detections
 
     @asynccontextmanager
     async def lifespan(server: MCPServer) -> AsyncIterator[dict]:
         try:
             yield {"jobs": manager}
         finally:
+            await detection.close()
             await pipeline.close()
             await hazard_subtitles.close()
             await manager.close()
@@ -204,12 +211,50 @@ def create_server(settings: Settings | None = None) -> MCPServer:
         """설명 파이프라인의 준비 상태, 장면 설명 백엔드·모델, 외부 전송 안내 문구(privacy_notice), 오늘의 OpenAI 요청 수와 한도를 조회합니다. AI를 호출하지 않습니다."""
         return await asyncio.to_thread(pipeline.capabilities)
 
+    # --- 루미 검출 (명세 12 P3, lumi_engine) ----------------------------------------------------------------
+
     @mcp.tool()
-    async def start_pipeline_analysis(video_path: str, retry_failed: bool = False,
-                                      detections: Detections | None = None) -> dict[str, Any]:
-        """게이트형 파이프라인(탐지→근거 수집→불확실 게이트→건너뛰기·경고 자막)을 시작합니다. detections(이미 실행한 루미 1.0/1.1 판정 결과: 엔진 버전·구간(ms)·프레임 측정·기준값)를 주면 vendor 엔진을 다시 돌리지 않고 그 구간을 설명합니다. 같은 영상·판정 입력·모델·설정이면 캐시를 씁니다."""
+    async def list_models() -> dict[str, Any]:
+        """판정 권한이 있는 루미 모델(규칙 엔진 루미 1.0·1.1)과 각 모델이 검사하는 위험 유형을 조회합니다. 실험 모델은 없습니다."""
+        return {"models": public_models()}
+
+    @mcp.tool()
+    async def start_detection(video_path: str, model_id: str = DEFAULT_MODEL, hazard_types: list[str] | None = None,
+                              analysis_mode: str = "detect") -> dict[str, Any]:
+        """허용 폴더 안의 로컬 영상을 루미 엔진(lumi_engine, 웹플레이어와 같은 엔진·버전)으로 검사합니다. analysis_mode는 detect(원본만 검사, 기본) 또는 verify(보정본 생성·재검사). 같은 영상·모델·유형·모드는 엔진을 다시 돌리지 않고 저장된 결과를 씁니다. 다른 루미 분석이 진행 중이면 끝날 때까지 기다립니다."""
         try:
-            return await pipeline.start(video_path, retry_failed, detections)
+            return await detection.start(video_path, model_id, hazard_types, analysis_mode)
+        except (ValueError, OSError) as exc:
+            raise ToolError(str(exc)) from exc
+
+    @mcp.tool()
+    async def get_detection_status(job_id: str) -> dict[str, Any]:
+        """루미 검출 작업의 상태(queued·running·completed·failed)·단계·진행률을 조회합니다."""
+        try:
+            return await asyncio.to_thread(detection.status, job_id)
+        except ValueError as exc:
+            raise ToolError(str(exc)) from exc
+
+    @mcp.tool()
+    async def get_detection_result(job_id: str) -> dict[str, Any]:
+        """완료된 루미 검출 결과: 위험 구간(정수 ms, 시작 포함·끝 제외), 엔진 이름·버전, 검사한 유형, 보정 상태와 보정본 경로."""
+        try:
+            return await asyncio.to_thread(detection.result, job_id)
+        except ValueError as exc:
+            raise ToolError(str(exc)) from exc
+
+    @mcp.tool()
+    async def start_pipeline_analysis(video_path: str, model_id: str | None = None, retry_failed: bool = False,
+                                      detections: Detections | None = None) -> dict[str, Any]:
+        """게이트형 파이프라인(탐지→근거 수집→불확실 게이트→건너뛰기·경고 자막)을 시작합니다. detections(이미 실행한 루미 1.0/1.1 판정 결과: 엔진 버전·구간(ms)·프레임 측정·기준값)를 주면 엔진을 다시 돌리지 않고 그 구간을 설명합니다. detections가 없으면 model_id(기본 lumi-partial-1-1)의 lumi_engine 결과(웹과 같은 엔진 결과 캐시)로 설명합니다. 같은 영상·판정 입력·모델·설정이면 캐시를 씁니다."""
+        try:
+            if model_id == DEV_A1_MODEL:
+                if detections is not None:
+                    raise ValueError("a1-dev(내장 A1 코어)에는 detections를 함께 줄 수 없습니다.")
+                return await pipeline.start(video_path, retry_failed)
+            if detections is None:
+                model_id = model_id or DEFAULT_MODEL
+            return await pipeline.start(video_path, retry_failed, detections, model_id)
         except PIPELINE_ERRORS as exc:
             raise ToolError(str(exc)) from exc
 

@@ -104,7 +104,7 @@ async def test_pipeline_tools_over_streamable_http(pipeline_server, flash_video)
         assert capabilities["vlm_backend"] == "fake" and capabilities["privacy_notice"] is None
         assert capabilities["ready"] is True and capabilities["daily_request_limit"] is None
 
-        started = await call(client, "start_pipeline_analysis", {"video_path": str(flash_video)})
+        started = await call(client, "start_pipeline_analysis", {"video_path": str(flash_video), "model_id": "a1-dev"})
         job_id = started["job_id"]
         assert started["status"] == "queued" and started["cached"] is False
         async with asyncio.timeout(600):
@@ -160,7 +160,7 @@ async def test_pipeline_tools_over_streamable_http(pipeline_server, flash_video)
         else:
             assert reinforced.is_error and "불확실" in str(reinforced.content)
 
-        cached = await call(client, "start_pipeline_analysis", {"video_path": str(flash_video)})
+        cached = await call(client, "start_pipeline_analysis", {"video_path": str(flash_video), "model_id": "a1-dev"})
         assert cached["job_id"] == job_id and cached["cached"] is True
         # 플레이어 클라이언트가 실제 응답을 건너뛰기 자막 큐로 읽는다.
         skip = await MCPClient(url, timeout=8).get_pipeline_result(job_id)
@@ -193,7 +193,7 @@ async def test_detections_input_over_streamable_http(pipeline_server, flash_vide
                 for r in result.segments] == [("lumi-1.1", 200, 1200, "휘도 플래시")]
         again = await call(client, "start_pipeline_analysis", arguments)
         assert again["job_id"] == started["job_id"] and again["cached"] is True
-        plain = await call(client, "start_pipeline_analysis", {"video_path": str(flash_video)})
+        plain = await call(client, "start_pipeline_analysis", {"video_path": str(flash_video), "model_id": "a1-dev"})
         assert plain["job_id"] != started["job_id"]                   # 내장 엔진 결과와 섞이지 않는다
         experimental = {**detections, "engine": {**detections["engine"], "model_id": "lumi-spectral-roi-1-2"}}
         refused = await client.call_tool("start_pipeline_analysis",

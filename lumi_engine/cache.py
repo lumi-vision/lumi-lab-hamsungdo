@@ -16,6 +16,7 @@ import uuid
 
 from .catalog import ModelInfo
 from .digest import DigestMemo
+from .lock import WAITING, EngineLock
 
 FORMAT = "lumi-engine-cache/1"
 ENTRY = "entry.json"
@@ -27,6 +28,7 @@ class EngineCache:
     def __init__(self, directory: str | Path, *, memo: DigestMemo | None = None):
         self.directory = Path(directory)
         self.memo = memo or DigestMemo(self.directory / "media-digests.json")
+        self.lock = EngineLock(self.directory / "engine.lock")   # 웹·MCP 서버가 함께 쓰는 엔진 작업 잠금
         self._locks: dict[str, list] = {}   # 키 → [잠금, 쓰는 요청 수]
 
     @staticmethod
@@ -78,8 +80,13 @@ class EngineCache:
 
     # --- 실행 ---------------------------------------------------------------------------------------------------
 
-    async def run(self, video_path, model: ModelInfo, analysis_mode: str, hazard_types, output_path: Path, execute):
-        """(출력 JSON, 캐시에서 꺼냈는가). execute(work_output_path)는 엔진을 한 번 돌려 출력 JSON을 준다."""
+    async def run(self, video_path, model: ModelInfo, analysis_mode: str, hazard_types, output_path: Path, execute,
+                  progress=None):
+        """(출력 JSON, 캐시에서 꺼냈는가). execute(work_output_path)는 엔진을 한 번 돌려 출력 JSON을 준다.
+
+        캐시에 없으면 엔진 작업 잠금을 잡고(다른 프로세스의 엔진 작업이 끝나기를 기다린다) 캐시를 한 번 더 본다.
+        그 사이 다른 프로세스가 같은 요청을 끝냈으면 엔진을 돌리지 않는다(E01x).
+        """
         video_sha256 = await asyncio.to_thread(self.memo.sha256, video_path)
         key = self.key(video_sha256, model.model_id, hazard_types, analysis_mode)
         slot = self._locks.setdefault(key, [asyncio.Lock(), 0])
@@ -89,25 +96,46 @@ class EngineCache:
                 entry = await asyncio.to_thread(self.load, key)
                 cached = entry is not None
                 if entry is None:
-                    work = self.directory / f"{key}.part-{uuid.uuid4().hex}"
-                    work.mkdir(parents=True)
-                    try:
-                        payload = await execute(work / MAIN_OUTPUT)
-                        request = {"video_sha256": video_sha256, "model_id": model.model_id,
-                                   "hazard_types": hazard_types, "analysis_mode": analysis_mode}
-                        await asyncio.to_thread(self.store, key, work, payload, request)
-                    except BaseException:
-                        shutil.rmtree(work, ignore_errors=True)
-                        raise
-                    entry = await asyncio.to_thread(self.load, key)
-                    if entry is None:
-                        raise RuntimeError("루미 결과를 캐시에 저장하지 못했습니다.")
+                    wait = (lambda: progress(0, WAITING)) if progress is not None else None
+                    async with self.lock.hold(on_wait=wait):
+                        entry = await asyncio.to_thread(self.load, key)
+                        cached = entry is not None
+                        if entry is None:
+                            await self._execute(key, work_request(video_sha256, model, hazard_types, analysis_mode),
+                                                execute)
+                            entry = await asyncio.to_thread(self.load, key)
+                            if entry is None:
+                                raise RuntimeError("루미 결과를 캐시에 저장하지 못했습니다.")
                 payload = await asyncio.to_thread(self.materialize, key, entry, output_path)
         finally:
             slot[1] -= 1
             if not slot[1]:
                 self._locks.pop(key, None)
         return payload, cached
+
+    async def _execute(self, key: str, request: dict, execute) -> None:
+        work = self.directory / f"{key}.part-{uuid.uuid4().hex}"
+        work.mkdir(parents=True)
+        try:
+            payload = await execute(work / MAIN_OUTPUT)
+            await asyncio.to_thread(self.store, key, work, payload, request)
+        except BaseException:
+            shutil.rmtree(work, ignore_errors=True)
+            raise
+
+
+def work_request(video_sha256: str, model: ModelInfo, hazard_types, analysis_mode: str) -> dict:
+    return {"video_sha256": video_sha256, "model_id": model.model_id, "hazard_types": hazard_types,
+            "analysis_mode": analysis_mode}
+
+
+def default_cache_dir() -> Path:
+    """웹과 MCP 서버가 함께 쓰는 엔진 결과 캐시 폴더. LUMI_ENGINE_CACHE_DIR, 없으면 웹 데이터 폴더의 engine-cache.
+
+    웹 백엔드의 기본 데이터 폴더(web_player/data)와 같은 곳이라 따로 설정하지 않아도 두 서버가 같은 결과를 쓴다.
+    """
+    value = os.getenv("LUMI_ENGINE_CACHE_DIR", "").strip()
+    return Path(value) if value else Path(__file__).resolve().parents[1] / "web_player" / "data" / "engine-cache"
 
 
 def relative(value, work: Path):
