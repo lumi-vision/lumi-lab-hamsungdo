@@ -82,8 +82,11 @@ def media(tmp_path):
     return folder
 
 
-def server_for(tmp_path, media):
-    return create_server(Settings(data_dir=tmp_path / "data", allowed_dirs=(media,), model_version=""))
+def server_for(tmp_path, media, *, corrected=True):
+    folder = tmp_path / "lumi-corrected"
+    allowed = (media, folder) if corrected else (media,)
+    return create_server(Settings(data_dir=tmp_path / "data", allowed_dirs=allowed, corrected_dir=folder,
+                                  model_version=""))
 
 
 async def call(server, name, arguments):
@@ -125,7 +128,7 @@ async def test_detection_result_has_ms_segments_engine_version_and_no_correction
     assert engine() == 1
 
 
-async def test_verify_mode_writes_corrected_video_inside_the_allowed_folder(tmp_path, media, engine):
+async def test_verify_mode_writes_corrected_video_in_the_dedicated_allowed_folder(tmp_path, media, engine):
     server = server_for(tmp_path, media)
     started = await call(server, "start_detection", {"video_path": str(media / "clip.mp4"),
                                                      "model_id": "lumi-partial-b2", "analysis_mode": "verify",
@@ -136,8 +139,13 @@ async def test_verify_mode_writes_corrected_video_inside_the_allowed_folder(tmp_
     [video] = result["correction"]["videos"]
     path = Path(video["path"])
     assert video["reduction_percent"] == 30 and path.is_file()
-    assert path.parent == media.resolve() / "lumi-corrected" / started["job_id"]
+    assert path.parent == (tmp_path / "lumi-corrected").resolve() / started["job_id"]   # 업로드 폴더와 섞지 않는다
+    assert not (media / "lumi-corrected").exists()
     assert result["hazard_types_checked"] == ["휘도 플래시"]
+    # 보정본 폴더가 허용 폴더가 아니면 verify 작업을 시작하지 않는다.
+    with pytest.raises(ToolError, match="LUMI_ALLOWED_DIRS"):
+        await server_for(tmp_path, media, corrected=False).call_tool(
+            "start_detection", {"video_path": str(media / "clip.mp4"), "analysis_mode": "verify"})
 
 
 async def test_bad_requests_are_refused_before_a_job_starts(tmp_path, media, engine):

@@ -438,7 +438,8 @@ async def test_input_segment_beyond_the_video_fails_the_job(tmp_path, video):
 def test_web_upload_folder_is_allowed_by_default(monkeypatch):
     monkeypatch.setattr(shared_config, "load_dotenv", lambda *args, **kwargs: None)   # 로컬 .env는 읽지 않는다
     monkeypatch.delenv("LUMI_ALLOWED_DIRS", raising=False)
-    expected = (PROJECT_ROOT / "media", PROJECT_ROOT / "web_player" / "data" / "videos")
+    expected = (PROJECT_ROOT / "media", PROJECT_ROOT / "web_player" / "data" / "videos",
+                PROJECT_ROOT / "data" / "lumi-corrected")      # MCP 검출 보정본 전용 폴더(P3)
     assert Settings.from_env().allowed_dirs == tuple(path.resolve() for path in expected)
     assert Settings().allowed_dirs == expected
     # 웹플레이어 보정본 폴더는 허용하지 않는다(설명·측정 대상은 원본).

@@ -3,8 +3,9 @@
 검출은 웹과 같은 `lumi_engine`(같은 엔진·같은 버전·같은 결과)으로 한다. 엔진 결과 캐시와 엔진 작업 잠금을 웹과
 함께 쓰므로, 같은 영상·model_id·검사 유형·모드면 엔진은 한 번만 돌고, 웹이 분석 중이면 이 작업은 기다린다(T03x).
 
-작업 기록은 서버 데이터 폴더의 `detections/<작업 ID>/`에 둔다. 보정본(verify 모드)은 원본이 있는 허용 폴더의
-`lumi-corrected/<작업 ID>/`에 만들어 결과의 경로를 플레이어·다른 Tool이 그대로 열 수 있게 한다. 원본 영상은 복사하지 않는다.
+작업 기록은 서버 데이터 폴더의 `detections/<작업 ID>/`에 둔다. 보정본(verify 모드)은 전용 폴더
+`data/lumi-corrected/<작업 ID>/`(Settings.corrected_dir, 기본 허용 폴더)에 만들어 결과의 경로를 플레이어·다른 Tool이
+그대로 열 수 있게 한다. 웹 업로드 폴더와 섞지 않는다. 원본 영상은 복사하지 않는다.
 """
 from __future__ import annotations
 
@@ -23,7 +24,6 @@ from server.hazard_subtitles.service import resolve_media
 from shared.config import Settings
 
 JOB_FILE = "job.json"
-CORRECTED_FOLDER = "lumi-corrected"
 MAX_ACTIVE = 4
 ACTIVE = ("queued", "running")
 
@@ -106,6 +106,8 @@ class DetectionService:
         model = judged_model(model_id)
         lumi_engine.catalog.check_request(model_id, analysis_mode, hazard_types)
         identity = await asyncio.to_thread(resolve_media, video_path, self.settings.allowed_dirs)
+        if analysis_mode == "verify":
+            self._corrected_root()
         if not lumi_engine.engine_python():
             raise ValueError("루미 실행 환경(LUMI_B2_PYTHON)이 연결되지 않아 검출을 시작할 수 없어요.")
         if sum(not task.done() for task in self.tasks.values()) >= MAX_ACTIVE:
@@ -149,15 +151,17 @@ class DetectionService:
             self._update(job_id, status="failed", stage="failed", error=message)
 
     def _output_folder(self, record: dict[str, Any]) -> Path:
-        """보정본은 원본이 있는 허용 폴더 안, 원본만 검사할 때는 작업 폴더(영상을 만들지 않는다)."""
+        """보정본은 전용 폴더(data/lumi-corrected/<작업 ID>), 원본만 검사할 때는 작업 폴더(영상을 만들지 않는다)."""
         if record["analysis_mode"] == "detect":
             return self._folder(record["job_id"])
-        source = Path(record["source_path"])
-        for root in self.settings.allowed_dirs:
-            root = Path(root).resolve()
-            if source.is_relative_to(root):
-                return root / CORRECTED_FOLDER / record["job_id"]
-        raise ValueError("허용 폴더 밖의 파일은 분석할 수 없습니다.")
+        return self._corrected_root() / record["job_id"]
+
+    def _corrected_root(self) -> Path:
+        root = Path(self.settings.corrected_dir).resolve()
+        if not any(root.is_relative_to(Path(item).resolve()) for item in self.settings.allowed_dirs):
+            raise ValueError("보정본 폴더(data/lumi-corrected)가 LUMI_ALLOWED_DIRS에 없어 보정본을 만들 수 없어요. "
+                             ".env의 LUMI_ALLOWED_DIRS에 추가해 주세요.")
+        return root
 
     def status(self, job_id: str) -> dict[str, Any]:
         record = self._read(job_id)

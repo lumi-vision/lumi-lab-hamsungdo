@@ -11,7 +11,10 @@ from dotenv import load_dotenv
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 # 기본 허용 영상 폴더: 이 저장소의 media와 웹플레이어 업로드 폴더(web_player/data/videos, V2.5 M2).
 # 웹플레이어 결과 폴더(data/results)는 보정본이라 넣지 않는다. 설명·측정 대상은 원본 영상이다.
-DEFAULT_ALLOWED_DIRS = "media;web_player/data/videos"
+# data/lumi-corrected: MCP start_detection(verify)의 보정본 전용 폴더. 결과 경로를 외부 클라이언트·플레이어가 열 수 있게
+# 허용 폴더에 둔다(명세 12 P3). 웹 업로드 폴더와 섞지 않는다.
+CORRECTED_DIR = "data/lumi-corrected"
+DEFAULT_ALLOWED_DIRS = f"media;web_player/data/videos;{CORRECTED_DIR}"
 
 
 def project_path(value: str) -> Path:
@@ -25,7 +28,9 @@ class Settings:
     host: str = "127.0.0.1"
     port: int = 8000
     data_dir: Path = PROJECT_ROOT / "data"
-    allowed_dirs: tuple[Path, ...] = (PROJECT_ROOT / "media", PROJECT_ROOT / "web_player" / "data" / "videos")
+    allowed_dirs: tuple[Path, ...] = (PROJECT_ROOT / "media", PROJECT_ROOT / "web_player" / "data" / "videos",
+                                      PROJECT_ROOT / CORRECTED_DIR)
+    corrected_dir: Path = PROJECT_ROOT / CORRECTED_DIR   # MCP 검출 보정본(허용 폴더 안이어야 한다)
     ffmpeg_path: str | None = None
     ffprobe_path: str | None = None
     model_version: str = "mock-v1"

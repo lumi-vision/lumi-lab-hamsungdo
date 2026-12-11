@@ -45,7 +45,7 @@ list_models() -> list[ModelInfo]          # lumi-partial-b2, lumi-partial-1-1 (+
 - 위치: 이 저장소 최상위 `lumi_engine/`(실행기 `runner/`는 웹 `colab/`에서 그대로 옮김). 웹 백엔드는 `web_player/server/engine_link.py`로 읽는다.
 - 엔진 결과 캐시: `LUMI_ENGINE_CACHE_DIR`, 없으면 `web_player/data/engine-cache`. 웹과 MCP 서버가 같은 폴더를 쓴다.
 - 엔진 작업 잠금: 캐시 폴더의 `engine.lock`(운영체제 파일 잠금, 프로세스가 죽으면 풀림). 웹과 MCP 서버가 엔진을 동시에 하나만 돌린다. 잠금을 잡은 뒤 캐시를 한 번 더 보므로, 같은 요청이 거의 동시에 와도 엔진은 한 번만 돈다. 기다리는 작업의 단계는 "다른 루미 분석이 끝나기를 기다리는 중"이다.
-- MCP 서버(P3): `start_detection` 등 검출 Tool 4개(`server/detection.py`). 작업 기록은 서버 데이터 폴더 `detections/<작업 ID>/`, 보정본(verify)은 원본이 있는 허용 폴더의 `lumi-corrected/<작업 ID>/`에 만든다.
+- MCP 서버(P3): `start_detection` 등 검출 Tool 4개(`server/detection.py`). 작업 기록은 서버 데이터 폴더 `detections/<작업 ID>/`, 보정본(verify)은 전용 폴더 `data/lumi-corrected/<작업 ID>/`(기본 허용 폴더, 웹 업로드 폴더와 분리)에 만든다.
 - `start_pipeline_analysis`에 `detections`가 없으면 `model_id`(기본 `lumi-partial-1-1`)의 엔진 결과(캐시)로 detections를 만든다. 내장 A1 코어는 내부 `/mcp`에서 `model_id="a1-dev"`로만 쓴다(PySide6 플레이어).
 
 ### 2.2 MCP 엔드포인트 분리 [현행: P4]
@@ -61,7 +61,7 @@ list_models() -> list[ModelInfo]          # lumi-partial-b2, lumi-partial-1-1 (+
 |---|---|
 | `list_models()` | 판정 권한이 있는 모델만(규칙 엔진 1.0/1.1, V3에서 승인된 CNN 포함 모델). 실험 모델 제외 |
 | `start_detection(video_path, model_id, hazard_types, analysis_mode)` | `lumi_engine` 실행. `analysis_mode`: `detect`(기본) / `verify`(보정본 생성) |
-| `get_detection_status(job_id)` / `get_detection_result(job_id)` | 구간(ms), 엔진 버전, 보정 상태·보정본 경로(원본이 있는 허용 폴더의 `lumi-corrected/<작업 ID>/`) |
+| `get_detection_status(job_id)` / `get_detection_result(job_id)` | 구간(ms), 엔진 버전, 보정 상태·보정본 경로(전용 폴더 `data/lumi-corrected/<작업 ID>/`(기본 허용 폴더, 웹 업로드 폴더와 분리)) |
 | `start_pipeline_analysis(video_path, model_id)` | 설명 파이프라인. 내부에서 `lumi_engine` 결과를 쓴다(A1 코어 사용 안 함). 판정 입력 `detections`는 공개에서 받지 않는다 |
 | `get_pipeline_status`, `get_pipeline_result`, `get_segment_evidence` | 현행 |
 | `ask_hazard_question(question, pipeline_job_id, segment_id, previous_topic, hazard_types)` | 현행. 옛 위험 자막 작업 지정(`job_id`·`event_id`·`event_ids`)은 공개에서 받지 않는다 |

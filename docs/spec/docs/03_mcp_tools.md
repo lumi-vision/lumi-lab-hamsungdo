@@ -61,7 +61,7 @@ V2.1의 "공개 Tool 4종 + 내부 함수"는 채택하지 않는다. 이미 근
 | `list_models()` | 판정 권한이 있는 모델(루미 1.0 `lumi-partial-b2`, 루미 1.1 `lumi-partial-1-1`)과 검사 유형·분석 모드. 실험 모델(1.2)은 없다 |
 | `start_detection(video_path, model_id, hazard_types, analysis_mode)` | `lumi_engine` 실행(`detect` 기본, `verify`는 보정본 생성). 웹과 같은 엔진 결과 캐시·엔진 작업 잠금을 쓴다(웹 분석 중이면 대기) |
 | `get_detection_status(job_id)` | 상태·단계·진행률, `decision_authority`, `engine_version` |
-| `get_detection_result(job_id)` | 구간(정수 ms), 엔진 이름·버전, 검사한 유형, 보정 상태·보정본 경로(원본이 있는 허용 폴더의 `lumi-corrected/<작업 ID>/`), 캐시 여부 |
+| `get_detection_result(job_id)` | 구간(정수 ms), 엔진 이름·버전, 검사한 유형, 보정 상태·보정본 경로(전용 폴더 `data/lumi-corrected/<작업 ID>/`(기본 허용 폴더, 웹 업로드 폴더와 분리)), 캐시 여부 |
 
 ### 1.4 지식그래프 Tool 3종 (명세 13 K-6)
 
