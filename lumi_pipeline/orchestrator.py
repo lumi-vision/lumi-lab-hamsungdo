@@ -150,7 +150,8 @@ class PipelineToolbox:
             state.adjacent = adjacent
             return f"앞 장면 {len(adjacent.prev)}개 · 뒤 장면 {len(adjacent.next)}개 설명"
         if tool == "transcript":
-            text = await get_transcript(self.video, segment, config.evidence.transcript)
+            text = await get_transcript(self.video, segment, config.evidence.transcript,
+                                        ffmpeg_path=pipeline.settings.ffmpeg_path)
             if text is None:
                 raise EvidenceError("이 구간의 대사를 찾지 못했습니다.")
             state.transcript = text
@@ -482,6 +483,8 @@ class PipelineOrchestrator:
         self.store.close()
         if self.openai_quota is not None:
             self.openai_quota.close()
+        if callable(getattr(self.describer, "close", None)):   # 로컬 모델 서버(qwen_llama)를 끈다
+            await self.describer.close()
 
     # --- 고정 순서 실행 ----------------------------------------------------------------------------------------
 
@@ -565,7 +568,8 @@ class PipelineOrchestrator:
                 if isinstance(exc, DescriberError):
                     model_failed.add(step)
         try:
-            values["transcript"] = await get_transcript(video, segment, self.config.evidence.transcript)
+            values["transcript"] = await get_transcript(video, segment, self.config.evidence.transcript,
+                                                        ffmpeg_path=self.settings.ffmpeg_path)
         except EvidenceError as exc:
             errors["transcript"] = str(exc)
         return SegmentEvidence(**values), errors, model_failed

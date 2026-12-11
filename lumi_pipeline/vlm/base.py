@@ -92,4 +92,8 @@ def create_describer(config: VlmConfig, *, api_key: str = "", model: str = "",
         from .fake_backend import FakeSceneDescriber
 
         return FakeSceneDescriber()
-    raise VlmError("qwen_llama 백엔드는 아직 구현하지 않았습니다(선택 기능). vlm.backend를 openai나 gemini로 두세요.")
+    if config.backend == "qwen_llama":   # 로컬 Qwen VLM(llama.cpp), V2.5 M9 선택 기능
+        from .qwen_llama_backend import QwenLlamaSceneDescriber
+
+        return QwenLlamaSceneDescriber.from_env(timeout=config.timeout_seconds, transport=transport)
+    raise VlmError(f"알 수 없는 vlm.backend입니다: {config.backend}")

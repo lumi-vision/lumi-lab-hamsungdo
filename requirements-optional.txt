@@ -1,0 +1,6 @@
+# 선택 기능(기본 꺼짐). 필요할 때만 루트 환경(lumi-venv)에 설치한다: pip install -r requirements-optional.txt
+# 대사 추출(V2.5 M9, lumi_pipeline/tools/transcript.py): lumi_pipeline/config/pipeline.yaml의 evidence.transcript: true일 때만 쓴다.
+# 웹플레이어(web_player/requirements.txt)와 같은 버전. 다른 환경에 설치했다면 루트 .env의 LUMI_STT_PYTHON에 그 python.exe를 적는다.
+faster-whisper==1.2.1
+# 로컬 Qwen VLM(vlm.backend: qwen_llama)은 파이썬 패키지가 아니라 llama.cpp llama-server 실행 파일과 GGUF 모델이 필요하다
+# (.env의 LUMI_SCENE_SERVER·LUMI_SCENE_MODEL·LUMI_SCENE_PROJECTOR).

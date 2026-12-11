@@ -417,7 +417,7 @@ def test_create_describer():
     for key, model in (("", ""), ("not a key", ""), ("not-a-real-key", "bad model name")):
         with pytest.raises(VlmError):
             create_describer(config, api_key=key, model=model)
-    with pytest.raises(VlmError, match="qwen_llama"):
+    with pytest.raises(VlmError, match="qwen_llama"):     # 로컬 모델 경로가 없으면 대체 백엔드로 바꾸지 않는다
         create_describer(config.model_copy(update={"backend": "qwen_llama"}))
 
 
@@ -514,8 +514,8 @@ async def test_scan_scenes_finds_hard_cut(make_video):
 async def test_transcript_is_off_by_default_and_never_invented():
     assert load_config().evidence.transcript is False
     assert await get_transcript("v.mp4", segment(0, 1000), False) is None
-    with pytest.raises(EvidenceError, match="구현하지 않았습니다"):
-        await get_transcript("v.mp4", segment(0, 1000), True)
+    with pytest.raises(EvidenceError):                     # 켜져 있어도 읽을 수 없으면 지어내지 않고 실패(M9)
+        await get_transcript("없는 영상.mp4", segment(0, 1000), True)
 
 
 def test_tool_outputs_fit_segment_evidence_contract():

@@ -15,3 +15,4 @@ tokenizers>=0.20,<1
 PyMuPDF>=1.25,<3
 # 지식그래프 Neo4j(AuraDB) 동기화와 neo4j 백엔드(LUMI_KG_BACKEND=neo4j일 때만 씀). 공식 드라이버.
 neo4j==6.4.1
+# 선택 기능(대사 추출 faster-whisper 등)은 requirements-optional.txt에 있다. 기본 설치에는 넣지 않는다.
