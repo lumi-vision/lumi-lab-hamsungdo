@@ -13,9 +13,11 @@ from .result import (
     MEASUREMENTS_FILE, MEASUREMENTS_FORMAT, EngineResult, EngineResultError, detections_from_measurements,
 )
 from .run import EngineError, available, engine_python, run_engine
+from .cache import EngineCache
+from .digest import DigestMemo
 
 __all__ = [
     "ANALYSIS_MODES", "HAZARD_TYPES", "MODELS", "ModelInfo", "list_models", "model_info",
     "MEASUREMENTS_FILE", "MEASUREMENTS_FORMAT", "EngineResult", "EngineResultError", "detections_from_measurements",
-    "EngineError", "available", "engine_python", "run_engine",
+    "EngineError", "available", "engine_python", "run_engine", "EngineCache", "DigestMemo",
 ]

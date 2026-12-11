@@ -23,6 +23,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from server import b2_runtime, integrations, skip_captions
+from server.engine_link import lumi_engine
 from server.contracts import HAZARD_TYPES, JobRequest, LUMI12_ID, ROI_ID, ROI_MODEL, RUNNER_HAZARD_TYPES, RUNNER_MODELS
 from server.db import Store, now
 from server import hazard_chat, hazard_display
@@ -41,6 +42,8 @@ def create_app(data_dir=None):
     data.mkdir(parents=True, exist_ok=True)
     for folder in ("videos", "models", "results"):
         (data / folder).mkdir(exist_ok=True)
+    # Spec 12 P2: one LUMI engine run per (video content sha256, model, hazard types, mode). MCP shares it via the env.
+    engine_cache = lumi_engine.EngineCache(os.getenv("LUMI_ENGINE_CACHE_DIR") or data / "engine-cache")
     secret_path = data / ".signing-key"
     if not secret_path.exists():
         secret_path.write_text(secrets.token_hex(32), encoding="utf-8")
@@ -114,6 +117,7 @@ def create_app(data_dir=None):
                             b2_runtime.infer(
                                 source, out / "processed.mp4", model["id"],
                                 analysis_mode=analysis_mode, hazard_types=hazard_types, on_progress=update_progress,
+                                cache=engine_cache,
                             )
                         )
                         # Skip captions come from the explanation pipeline (M4); nothing describes frames here.

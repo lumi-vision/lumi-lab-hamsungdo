@@ -14,6 +14,12 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+@pytest.fixture(autouse=True, scope="session")
+def media_digest_record(tmp_path_factory):
+    """영상 식별값(내용 sha256) 기록을 테스트용 임시 파일에 쓴다. 저장소 data/에 남기지 않는다(백로그 15)."""
+    os.environ["LUMI_MEDIA_DIGESTS"] = str(tmp_path_factory.mktemp("media") / "media-digests.json")
+
+
 OPENAI_ENV = ("OPENAI_API_KEY", "LUMI_OPENAI_ENV_FILE", "LUMI_OPENAI_MODEL", "LUMI_HAZARD_CHAT_DAILY_REQUESTS")
 
 

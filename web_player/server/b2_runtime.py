@@ -46,11 +46,12 @@ def web_result(engine_result, destination):
     return data
 
 
-async def infer(source, destination, model_id=B2_ID, *, analysis_mode="verify", hazard_types=None, on_progress=None):
+async def infer(source, destination, model_id=B2_ID, *, analysis_mode="verify", hazard_types=None, on_progress=None,
+                cache=None):
     python = local_python()
     if not python:
         raise RuntimeError(engine_run.NOT_CONNECTED)
     engine_result = await lumi_engine.run_engine(
-        source, model_id, analysis_mode, hazard_types, on_progress, output_path=destination, python=python,
+        source, model_id, analysis_mode, hazard_types, on_progress, output_path=destination, python=python, cache=cache,
     )
     return web_result(engine_result, destination)

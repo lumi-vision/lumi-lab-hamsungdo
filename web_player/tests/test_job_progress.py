@@ -90,7 +90,7 @@ def test_subtitles_and_experimental_models_have_no_tracks(record):
 
 def lumi_with_progress(environment, release, *, verified=True):
     """A LUMI run that reports progress, then waits for the test before it finishes."""
-    async def infer(source, destination, model_id, *, analysis_mode, hazard_types, on_progress):
+    async def infer(source, destination, model_id, *, analysis_mode, hazard_types, on_progress, cache=None):
         on_progress(10, "원본 검사 중")
         (destination.parent / pipeline_adapter.MEASUREMENTS_FILE).write_text(
             json.dumps(measurement_record(model_id)), encoding="utf-8")

@@ -36,8 +36,10 @@ def test_cache_identity_changes_on_replacement(tmp_path):
     path.write_bytes(b"replacement")
     assert identify_media(path).media_id != first.media_id
     identity = identify_media(path)
+    # Backlog 15: the id is the content's sha256, so touching the file keeps it (the identity's mtime still moves).
     os.utime(path, ns=(path.stat().st_atime_ns, path.stat().st_mtime_ns + 1000000))
-    assert identify_media(path).media_id != identity.media_id
+    touched = identify_media(path)
+    assert touched.media_id == identity.media_id and touched != identity
 
 
 def test_unknown_analysis_options_are_rejected():

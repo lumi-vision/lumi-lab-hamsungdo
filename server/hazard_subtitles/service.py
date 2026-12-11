@@ -33,6 +33,10 @@ VIDEO_SUFFIXES = {
 }
 
 
+MEDIA_CHANGED = ("영상 파일이 바뀌었거나, 영상 식별 방식이 바뀌기 전(2026-12-11)에 저장된 기록이에요. "
+                 "영상을 다시 분석해 주세요.")
+
+
 class MediaMissingError(ValueError):
     """영상 파일이 그 경로에 없다(옮겨졌거나 지워졌다)."""
 
@@ -52,7 +56,9 @@ def resolve_media(video_path: str | Path, allowed_dirs, expected: str | None = N
     except (OSError, RuntimeError) as exc:
         raise ValueError("로컬 영상 파일을 읽을 수 없습니다.") from exc
     if expected is not None and identity.media_id != expected:
-        raise ValueError("영상 파일이 변경되었습니다. 영상을 다시 열고 분석하세요.")
+        # 2026-12-11부터 media_id는 영상 내용의 sha256이다(백로그 15). 그 전의 기록(경로·크기·수정 시각 기준)도
+        # 여기서 다르게 나온다. 옛 기록은 옮기지 않고 다시 분석하도록 안내한다.
+        raise ValueError(MEDIA_CHANGED)
     return identity
 
 

@@ -109,7 +109,7 @@ def test_correction_contract_refuses_inconsistent_records(record):
 
 def lumi_verify(environment, *, verified=True, before_finish=None, fail=False):
     """Stand in for the LUMI subprocess in verify mode (b2_runtime.infer's return shape)."""
-    async def infer(source, destination, model_id, *, analysis_mode, hazard_types, on_progress):
+    async def infer(source, destination, model_id, *, analysis_mode, hazard_types, on_progress, cache=None):
         import json
         from server import pipeline_adapter
         (destination.parent / pipeline_adapter.MEASUREMENTS_FILE).write_text(

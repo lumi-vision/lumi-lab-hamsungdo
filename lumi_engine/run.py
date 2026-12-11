@@ -138,19 +138,30 @@ def check_payload(payload, output_path: Path, hazard_types):
 
 
 async def run_engine(video_path, model_id, analysis_mode="detect", hazard_types=None, progress=None, *,
-                     output_path, python=None) -> EngineResult:
+                     output_path, python=None, cache=None) -> EngineResult:
     """루미를 실행한다(명세 12 §2.1).
 
     output_path: 보정본을 쓸 자리. 그 폴더에 측정 기록(lumi-measurements.json)과 다른 보정 후보도 생긴다.
     progress(percent, stage): 진행 알림(0~99).
+    cache: EngineCache면 같은 요청(영상 내용·모델·검사 유형·모드)에 엔진을 한 번만 돌린다(P2).
     """
     model = check_request(model_id, analysis_mode, hazard_types)
     python = python or engine_python()
     if not python:
         raise EngineError(NOT_CONNECTED)
     output_path = Path(output_path)
-    payload = await run_runner(python, video_path, output_path, model_id, analysis_mode=analysis_mode,
-                               hazard_types=hazard_types, progress=progress)
-    check_payload(payload, output_path, hazard_types)
+
+    async def execute(target):
+        payload = await run_runner(python, video_path, target, model_id, analysis_mode=analysis_mode,
+                                   hazard_types=hazard_types, progress=progress)
+        check_payload(payload, target, hazard_types)
+        return payload
+
+    if cache is None:
+        payload, cached = await execute(output_path), False
+    else:
+        payload, cached = await cache.run(video_path, model, analysis_mode, hazard_types, output_path, execute)
+        check_payload(payload, output_path, hazard_types)
     return EngineResult(model=model, analysis_mode=analysis_mode, hazard_types=hazard_types, payload=payload,
-                        output_dir=output_path.parent, measurements=read_measurements(output_path.parent))
+                        output_dir=output_path.parent, measurements=read_measurements(output_path.parent),
+                        cached=cached)

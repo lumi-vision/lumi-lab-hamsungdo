@@ -120,7 +120,7 @@ async def test_allowed_paths_extensions_and_changed_source(settings, video, tmp_
         started = await service.start(str(video), [hazard()])
         assert (await terminal(service, started))["status"] == "completed"
         video.write_bytes(video.read_bytes() + b"changed")
-        with pytest.raises(ValueError, match="변경"):
+        with pytest.raises(ValueError, match="바뀌었거나"):
             service.result(started["job_id"])
         assert video.exists()
     finally:

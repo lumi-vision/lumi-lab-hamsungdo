@@ -268,8 +268,10 @@ def test_lumi_original_only_runs_one_detection_pass(monkeypatch, tmp_path, short
 def test_lumi_original_only_job_reports_risk_segments(client, monkeypatch):
     from server import b2_runtime
 
-    async def infer(source, destination, model_id, *, analysis_mode, hazard_types, on_progress):
+    async def infer(source, destination, model_id, *, analysis_mode, hazard_types, on_progress, cache=None):
         assert analysis_mode == "detect" and model_id == "lumi-partial-1-1"
+        # Spec 12 P2: every LUMI job goes through the shared engine result cache in the web data folder.
+        assert cache.directory == destination.parents[2] / "engine-cache"
         assert hazard_types == ["휘도 플래시"]
         return {"kind": "detection", "verified_strengths": [],
                 "danger_segments": [{"start": 1, "end": 2, "risk": "휘도 플래시"}]}
@@ -371,7 +373,7 @@ def test_b2_exposes_only_verified_strength_files(client, monkeypatch, model_inde
 
     corrections = {"corrections": ["red_chroma"]} if model_index == 1 else {}
 
-    async def fake_b2(source, destination, selected_model_id, *, analysis_mode, hazard_types, on_progress):
+    async def fake_b2(source, destination, selected_model_id, *, analysis_mode, hazard_types, on_progress, cache=None):
         assert selected_model_id == model_id and analysis_mode == "verify" and hazard_types is None
         assert source.read_bytes() == b"test-video"
         destination.write_bytes(b"minimum")

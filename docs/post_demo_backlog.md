@@ -199,6 +199,12 @@
 - 검토: 명세 12(`docs/spec/docs/12_external_access.md`)의 엔진 결과 캐시 키처럼 영상 내용(sha256) 기준으로 바꾼다. 명세 00(`00_naming_map.md`)도 `media_id`를 "파일 sha256"(내용 해시)으로 적고 있다.
   - 큰 영상의 전체 해시 비용: 처음 한 번만 계산하고, 경로·크기·수정 시각이 같으면 저장된 값을 다시 쓰는 방법.
 - 기존 기록 이전 방법도 같이 정한다(옛 `media_id`와 작업 ID를 새 기준으로 바꾸는 이전 스크립트, 또는 다시 분석 안내).
+- 반영(12-11, 명세 12 P2와 함께):
+  - `media_id` = 영상 내용 sha256(`shared/media_identity.py`). 계산은 `lumi_engine/digest.py`의 기록을 쓴다.
+    경로·크기·수정 시각이 같으면 저장된 값을 쓰고 영상을 다시 읽지 않는다. 기록 파일은 `LUMI_MEDIA_DIGESTS`, 없으면 `<data>/media-digests.json`.
+  - 기존 기록 이전(사용자 결정): 이전 스크립트는 만들지 않는다. 옛 기록은 `resolve_media`가 "다시 분석해 주세요"로 안내한다.
+  - 엔진 결과 캐시 키도 같은 내용 sha256을 쓴다(`lumi_engine/cache.py`). 웹은 `LUMI_ENGINE_CACHE_DIR`, 없으면 `web_player/data/engine-cache`.
+  - 남은 것: 엔진 결과 캐시 정리(용량 한도·오래된 항목 지우기)는 아직 없다.
 
 ## 12-10에 더한 항목
 

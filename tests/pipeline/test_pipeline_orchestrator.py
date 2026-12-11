@@ -336,8 +336,11 @@ async def test_changed_video_is_not_served_from_cache(tmp_path, make_video, call
     try:
         started = await pipeline.start(str(video))
         await finish(pipeline, started["job_id"])
+        # media_id is the content's sha256 (backlog 15): touching the file keeps the result, new content does not.
         os.utime(video, ns=(video.stat().st_atime_ns, video.stat().st_mtime_ns + 10_000_000))
-        with pytest.raises(ValueError, match="변경"):
+        assert pipeline.result(started["job_id"])["media_id"]
+        video.write_bytes(video.read_bytes() + b"changed")
+        with pytest.raises(ValueError, match="바뀌었거나"):
             pipeline.result(started["job_id"])
     finally:
         await pipeline.close()

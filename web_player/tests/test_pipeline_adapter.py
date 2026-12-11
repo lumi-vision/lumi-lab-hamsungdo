@@ -142,7 +142,7 @@ def connect(environment, fake, url="http://127.0.0.1:8000/mcp"):
 
 def lumi_run(environment, record=None, *, before_finish=None, segments=SEGMENTS):
     """Stand in for the LUMI subprocess: save the original check's measurements, then finish."""
-    async def infer(source, destination, model_id, *, analysis_mode, hazard_types, on_progress):
+    async def infer(source, destination, model_id, *, analysis_mode, hazard_types, on_progress, cache=None):
         if record is not False:
             data = record or measurement_record(model_id)
             (destination.parent / pipeline_adapter.MEASUREMENTS_FILE).write_text(json.dumps(data), encoding="utf-8")
