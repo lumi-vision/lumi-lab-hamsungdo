@@ -2,11 +2,11 @@
 
 [← 메인 문서](../README.md) · [이전](02_e2e_contract.md) · [다음](04_caption_player.md)
 
-서버: hamsungdo `server/main.py` `create_server` (`mcp.server.MCPServer`), Streamable HTTP, `127.0.0.1`, 경로 `/mcp`, `json_response=True`. 루프백이 아닌 호스트에서는 시작하지 않는다.
+서버: hamsungdo `server/main.py` `create_app` (`mcp.server.MCPServer` 두 개), Streamable HTTP, `127.0.0.1`, `json_response=True`. 경로는 `/mcp`(내부: 웹 백엔드·PySide6, 전체 Tool)와 `/mcp/public`(외부 AI: 공개 Tool만, [12 §2.2](12_external_access.md))이다. 루프백이 아닌 호스트에서는 시작하지 않는다.
 
 **클라이언트:** 웹플레이어 백엔드(kim-gwanuk `server/main.py`)가 본체 클라이언트다. PySide6 플레이어는 개발용 클라이언트로 남는다.
 
-## 0. 웹 백엔드가 쓰는 Tool [미구현: 어댑터]
+## 0. 웹 백엔드가 쓰는 Tool [현행: `web_player/server/pipeline_adapter.py`]
 
 | 웹 기능 | 웹 쪽 진입점 | 호출하는 MCP Tool |
 |---|---|---|
@@ -27,7 +27,7 @@
 - `segment_id` 찾기: 재생 시각(초)을 ms로 바꿔 `[start_ms, end_ms)`에 들어가는 `SegmentRecord`를 고른다. 여러 개면 모두 넘기거나 가장 짧은 구간을 고른다(현행 `hazard_chat.playback_event`의 겹침 규칙과 같게).
 - `view = "result"`(보정본 화면)일 때도 구간 기준은 원본 시간이다(보정본은 원본과 같은 시간축 유지, kim-gwanuk 계약).
 
-## 1. 현행 Tool 27종 [현행]
+## 1. 현행 Tool 34종 [현행] (내부 `/mcp`)
 
 ### 1.1 기존 Tool 15종 — 유지, 삭제·재정의 금지
 
@@ -47,18 +47,35 @@
 | 묶음 | Tool | 권한·동작 |
 |---|---|---|
 | 서버 정보 (M7) | `get_pipeline_capabilities()` | 설명 파이프라인의 준비 상태(`ready`, `configuration_message`), 장면 설명 백엔드·모델(`vlm_backend`, `vlm_model`), 외부 전송 안내(`privacy_notice`, 외부로 보내지 않는 백엔드면 `null`), OpenAI 일일 한도와 오늘 사용량(`daily_request_limit`, `daily_requests_used`). AI를 부르지 않고 키 값은 돌려주지 않는다 |
-| 작업형 | `start_pipeline_analysis`, `get_pipeline_status`, `get_pipeline_result`, `cancel_pipeline_analysis` | 설명 파이프라인 작업. `detections`가 없으면 vendor 엔진도 실행한다. 보강 에이전트 툴박스에는 없다. [02 §3](02_e2e_contract.md) |
+| 작업형 | `start_pipeline_analysis(video_path, model_id, retry_failed, detections)`, `get_pipeline_status`, `get_pipeline_result`, `cancel_pipeline_analysis` | 설명 파이프라인 작업. `detections`가 없으면 `model_id`(기본 `lumi-partial-1-1`)의 `lumi_engine` 결과(웹과 공용 캐시)로 판정 구간을 만든다. `model_id="a1-dev"`는 내장 A1 코어(PySide6 개발용, 내부 전용). 보강 에이전트 툴박스에는 없다. [02 §3](02_e2e_contract.md) |
 | 근거 조회형 | `get_segment_evidence(job_id, segment_id)` | 저장된 구간 기록을 계산 없이 반환 |
 | 근거 조회형 | `select_keyframes`, `measure_pattern`, `get_gradcam`, `analyze_scene`, `get_adjacent_scenes` (모두 `job_id, segment_id`) | **캐시 우선.** 구간 기록에 없을 때만 `lumi_pipeline/tools/`의 같은 함수로 계산해서 저장한다. 판정·게이트는 쓰지 않는다. V2.4에서 `get_gradcam`은 CNN 구간이 없어 항상 "해당 없음"이고, `measure_pattern`은 `detections.measurements`가 있으면 그 값을 반환한다 |
 | 보강 | `reinforce_uncertain_segment(job_id, segment_id)` | 게이트가 불확실로 표시한 구간에만 `SegmentAgent`를 실행한다. 판정·게이트 사유는 바꾸지 않는다 |
 
 V2.1의 "공개 Tool 4종 + 내부 함수"는 채택하지 않는다. 이미 근거별 Tool이 플레이어·질의응답·테스트에 연결되어 있고, 각 Tool이 캐시 우선으로 동작해서 묶을 이유가 작다. 근거 종류별 실패도 Tool 단위로 드러난다.
 
-### 1.3 Tool 수를 늘릴 때
+### 1.3 루미 검출 Tool 4종 (명세 12 P3)
+
+| Tool | 동작 |
+|---|---|
+| `list_models()` | 판정 권한이 있는 모델(루미 1.0 `lumi-partial-b2`, 루미 1.1 `lumi-partial-1-1`)과 검사 유형·분석 모드. 실험 모델(1.2)은 없다 |
+| `start_detection(video_path, model_id, hazard_types, analysis_mode)` | `lumi_engine` 실행(`detect` 기본, `verify`는 보정본 생성). 웹과 같은 엔진 결과 캐시·엔진 작업 잠금을 쓴다(웹 분석 중이면 대기) |
+| `get_detection_status(job_id)` | 상태·단계·진행률, `decision_authority`, `engine_version` |
+| `get_detection_result(job_id)` | 구간(정수 ms), 엔진 이름·버전, 검사한 유형, 보정 상태·보정본 경로(원본이 있는 허용 폴더의 `lumi-corrected/<작업 ID>/`), 캐시 여부 |
+
+### 1.4 지식그래프 Tool 3종 (명세 13 K-6)
+
+`kg_trace(hazard_type, engine)`, `kg_compare_versions(hazard_type, a, b)`, `kg_get_sources(item_id)`. 고정 질의·읽기 전용이고 결과에 `provenance`·`role`이 있다. `kg_trace`는 확정 근거 카드가 있는 위험 이유(`risk_reasons`)도 돌려준다. 공개 엔드포인트와 같은 Tool이다([13 §3.2](13_knowledge_graph_neo4j.md)).
+
+### 1.5 공개 엔드포인트 `/mcp/public` (12종)
+
+`list_models`, `start_detection`, `get_detection_status`, `get_detection_result`, `start_pipeline_analysis(video_path, model_id)`, `get_pipeline_status`, `get_pipeline_result`, `get_segment_evidence`, `ask_hazard_question(question, pipeline_job_id, segment_id, previous_topic, hazard_types)`, `kg_trace`, `kg_compare_versions`, `kg_get_sources`. 내부와 같은 서비스를 부르고, 응답에 `decision_authority`·`engine_version`·`notice`(미검출은 안전 보증 아님), 설명 결과에는 `explanation_note`(판정 근거가 아닌 설명)를 붙인다. 판정 입력(`detections`)·내장 A1 코어·보강·옛 작업 Tool·설정 변경은 없다([12 §2.2·§3](12_external_access.md)). 확인 스크립트: `scripts/try_public_mcp.py`([12 §6](12_external_access.md)).
+
+### 1.6 Tool 수를 늘릴 때
 
 - 새 근거 함수는 먼저 `lumi_pipeline/tools/`에 만들고, 파이프라인·에이전트·질의응답이 공통으로 쓰게 한 다음 필요할 때만 Tool로 등록한다.
 - 지식 검색만 돌려주는 Tool(`retrieve_knowledge` 성격)은 LLM 에이전트를 붙일 때 추가를 검토한다([05 §3](05_agent_harness.md)). 그 전에는 `ask_hazard_question` 내부 검색으로 충분하다.
-- 외부 LLM 클라이언트에 공개하는 Tool 묶음은 [01 §2.1](01_architecture.md)의 엔드포인트 분리를 따른다.
+- 외부 LLM 클라이언트에 공개하는 Tool 묶음은 [12 §2.2](12_external_access.md)의 엔드포인트 분리를 따른다(`server/public.py`의 `PUBLIC_TOOLS`).
 
 ## 2. 오류 처리
 

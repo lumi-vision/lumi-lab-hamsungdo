@@ -104,6 +104,8 @@ async def test_real_streamable_http_tools_schemas_result_cache_and_cancel(http_s
         "get_adjacent_scenes", "reinforce_uncertain_segment",
         # 명세 12 P3: 루미 검출(lumi_engine)
         "list_models", "start_detection", "get_detection_status", "get_detection_result",
+        # 명세 13 K-6: 지식그래프 고정 질의
+        "kg_trace", "kg_compare_versions", "kg_get_sources",
     }
     answer = await client.ask_hazard_question({"question": "적색 플래시는 뭔가요?"})
     assert answer["topic"] == "적색 플래시" and answer["sources"]
@@ -148,6 +150,16 @@ async def test_real_streamable_http_tools_schemas_result_cache_and_cancel(http_s
         await client.start_analysis(str(video), feature="pse_risk")
     with pytest.raises(MCPConnectionError, match="Unknown"):
         await client.get_job_status("missing-job")
+
+
+def test_try_public_mcp_script_walks_the_public_tools(http_server):
+    """scripts/try_public_mcp.py(사용자 확인용)가 실제 공개 엔드포인트에서 끝까지 돈다(영상·OpenAI 없이)."""
+    url = http_server[0] + "/public"
+    done = subprocess.run([sys.executable, "-X", "utf8", str(PROJECT_ROOT / "scripts" / "try_public_mcp.py"), "--url", url],
+                          cwd=PROJECT_ROOT, capture_output=True, text=True, encoding="utf-8", timeout=120)
+    assert done.returncode == 0, done.stderr[-2000:]
+    assert f"공개 Tool {len(PUBLIC_TOOLS)}개" in done.stdout and "risk_reasons" in done.stdout
+    assert "거부·오류" in done.stdout                                      # 내부 Tool(reinforce) 호출 거부
 
 
 @pytest.mark.asyncio

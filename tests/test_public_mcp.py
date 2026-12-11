@@ -18,7 +18,7 @@ from test_detection_mcp import engine, media  # noqa: F401  (픽스처: 가짜 �
 PUBLIC = {
     "list_models", "start_detection", "get_detection_status", "get_detection_result",
     "start_pipeline_analysis", "get_pipeline_status", "get_pipeline_result", "get_segment_evidence",
-    "ask_hazard_question",
+    "ask_hazard_question", "kg_trace", "kg_compare_versions", "kg_get_sources",
 }
 INTERNAL_ONLY = {
     "reinforce_uncertain_segment",                                                   # 비용·시간이 큼

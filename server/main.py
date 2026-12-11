@@ -20,6 +20,7 @@ from shared.schemas import (
 from server.detection import DetectionService, public_models
 from server.public import PUBLIC_PATH, create_public_server
 from server.jobs import JobManager
+from server.kg_tools import register_kg_tools
 from server.hazard_subtitles.contracts import Hazard
 from server.hazard_subtitles.display import answer_engine, shown_answer
 from server.hazard_subtitles.service import LocalSubtitleService
@@ -352,6 +353,8 @@ def create_servers(settings: Settings | None = None) -> tuple[MCPServer, MCPServ
         return shown_answer(answer, answer_engine(answer))
 
     public = create_public_server(detection, pipeline, public_ask)
+    for server in (mcp, public):   # 명세 13 K-6: 지식그래프 고정 질의는 두 엔드포인트에 같은 Tool로
+        register_kg_tools(server)
     return mcp, public
 
 

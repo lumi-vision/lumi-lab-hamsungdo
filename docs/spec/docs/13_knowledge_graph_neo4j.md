@@ -55,7 +55,7 @@
 
 `IMPLEMENTED_AS.provenance`: `standard_as_is` / `standard_interpreted` / `lumi_design`.
 
-## 3. 저장과 조회: JSON이 원본, Neo4j는 조회용 [미구현]
+## 3. 저장과 조회: JSON이 원본, Neo4j는 조회용 [현행: K-2~K-6]
 
 ```mermaid
 flowchart LR
@@ -98,6 +98,13 @@ CREATE CONSTRAINT parameter_id IF NOT EXISTS FOR (n:Parameter) REQUIRE n.id IS U
 | `kg_compare_versions(hazard_type, a, b)` | 유형, 두 버전 | 기준별 파라미터 값 차이, 한쪽에만 있는 유형 |
 | `kg_get_sources(criterion_id 또는 claim_id)` | ID | 문서, PDF 페이지, 인쇄 페이지, 절, 짧은 시작 문구, DOI·공식 URL |
 
+**MCP Tool [현행: K-6, 2026-12-11]** `server/kg_tools.py`가 세 함수를 내부 `/mcp`와 공개 `/mcp/public`에 같은 Tool로 등록한다. 고정 질의만 부르고 읽기 전용이다(원시 Cypher Tool 없음). 결과는 위 함수 결과 그대로(파라미터의 `provenance`, 근거 카드의 `role` 포함)에 다음을 붙인다.
+
+- `kg_trace`의 `risk_reasons`: 그 유형의 위험 이유 중 확정 근거 카드가 있는 것만(카드가 0장인 이유는 내지 않는다).
+- 공개 응답 규칙(12 §3): `decision_authority`, `engine_version`(지식그래프에 기록된 엔진 이름@기준 커밋), `notice`.
+
+json 백엔드와 neo4j 백엔드(가짜 드라이버로 동기화한 그래프)의 Tool 결과가 같은지 `tests/test_kg_tools.py`가 확인한다.
+
 ```cypher
 // kg_trace: 정적 공간 패턴, 루미 1.1
 MATCH (h:HazardType {label: $hazard})-[:DETECTED_BY]->(r:Rule)-[:HAS_CRITERION]->(c:Criterion)
@@ -126,9 +133,11 @@ RETURN c.text, pa.name, pa.value, pb.value
 | K04 | 모든 PDF `Document`의 sha256이 실제 파일과 일치, 구절 시작·끝 문구가 해당 페이지에 있음 |
 | K05 | `kg_sync.py`를 두 번 실행해도 노드·엣지 수가 같음 (K02와 같이 접속할 수 없으면 건너뜀). `Passage`에 본문 필드가 없음 |
 
-## 4. 근거 출처를 Notion에서 논문 원문 PDF로 [미구현]
+## 4. 근거 출처를 Notion에서 논문 원문 PDF로 [현행: K-1]
 
 ### 4.1 현황 (2026-12-07 갱신)
+
+**[현행]** K-1 완료: 모든 카드의 `card`(Notion) 필드를 지웠고, JOR-4 구절을 등록했으며, W3C·IRIS는 출처 유형(`web_snapshot`·`code`)으로 지정했고, 링크는 출처 유형별 함수로 만든다(`tests/test_research_sources.py`). 아래 표는 그 전의 할 일 목록이다.
 
 | 상태 | 카드 | 할 일 |
 |---|---|---|
@@ -175,3 +184,5 @@ RETURN c.text, pa.name, pa.value, pb.value
 | K-6 | 공개 MCP Tool(`kg_trace`, `kg_compare_versions`, `kg_get_sources`) | 12 §2.2 |
 
 K-1은 Neo4j와 상관없이 먼저 할 수 있고, 질의응답이 Notion 대신 논문 원문을 근거로 보여주게 된다.
+
+K-1~K-6 완료(K-6: 2026-12-11).

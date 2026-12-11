@@ -26,6 +26,7 @@ PUBLIC_TOOLS = (
     "list_models", "start_detection", "get_detection_status", "get_detection_result",
     "start_pipeline_analysis", "get_pipeline_status", "get_pipeline_result", "get_segment_evidence",
     "ask_hazard_question",
+    "kg_trace", "kg_compare_versions", "kg_get_sources",   # 명세 13 K-6 (server/kg_tools.py가 등록)
 )
 NOTICE = ("루미가 위험 구간을 찾지 못한 것은 안전 보증이 아닙니다. 루미가 검사한 위험 유형과 기준 안에서 찾지 못했다는 "
           "뜻일 뿐, 이 영상이 광과민성 발작을 일으키지 않는다는 뜻이 아닙니다. 사용자에게 결과를 전할 때 이 안내를 함께 전하세요.")
