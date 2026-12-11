@@ -53,7 +53,8 @@ def read_passages(path, doc):
             raw = " ".join(b[4] for b in blocks if b[6] == 0)
             cleaned = " ".join(raw.replace("\u00ad", "").split())
             left = cleaned.find(start)
-            right = cleaned.find(end, left + len(start))
+            # 끝 문구가 빈 문자열이면 그 쪽 끝까지다(W79-7 환자 M.T. 재검사 문장이 PDF 8쪽 끝에서 끝난다).
+            right = len(cleaned) if end == "" else cleaned.find(end, left + len(start))
             if left < 0 or right < 0 or cleaned.find(start, left + 1) >= 0:
                 raise ValueError(f"{doc['id']} PDF p.{page}: 지정한 근거 문단의 경계를 확인하세요.")
             passage = cleaned[left:right].strip()
@@ -107,7 +108,7 @@ def build(directory, supplied):
     paths = graph.passage_paths(graph.walk_rules(graph.rules), passages)
     for p in passages:
         p["labels"] = list(dict.fromkeys(path["topic"] for path in paths.get(p["id"], ())))
-        # passage_metadata의 rules: []는 규칙 근거 검색에 쓰지 않는 구절이라는 표시다(해석 주의 카드 F05-1 등).
+        # passage_metadata의 rules: []는 규칙 근거 검색에 쓰지 않는 구절이라는 표시다(해석 주의 카드 F05-1, 위험 이유 카드 등).
         # 그런 구절은 유형 없이 색인하고, 규칙에서 닿지 않으므로 근거 검색 결과에 나오지 않는다.
         unscoped = manifest["passage_metadata"].get(p["id"].rsplit("-", 1)[0], {}).get("rules") == []
         if not p["labels"] and not unscoped:

@@ -6,10 +6,13 @@
 - 챗봇은 유형이 왜 위험한지 물으면 이 노드로만 답한다. 이유가 없으면 "아직 등록된 근거가 없어요"라고 답하고,
   생성 모델·PDF 검색을 부르지 않는다(지어내지 않는다).
 - 장면·구간을 고른 질문과 "왜 위험으로 검출됐나요"처럼 검출 이유를 묻는 질문은 지금처럼 기준·측정값으로 답한다.
-아래 이유 문장은 구조를 확인하는 테스트용이다(검증된 위험 이유가 아니다). 실제 OpenAI·앱은 쓰지 않는다.
+- 2026-12-11: 사용자가 정적 공간 패턴(W79·F25 일부)을 원문으로 검증해 RR-O07-1~6을 확정했다(아래 CONFIRMED).
+  모든 유형에 공통인 이유는 노드 하나(RR-COMMON-번호)를 모든 유형에 잇는다. 공통 카드는 검증 전이라 구조만 있다.
+FIRST·SECOND·COMMON 문장은 구조를 확인하는 테스트용이다(검증된 위험 이유가 아니다). 실제 OpenAI·앱은 쓰지 않는다.
 """
 
 import copy
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -18,8 +21,9 @@ from server.hazard_subtitles import chat as chat_module
 from server.hazard_subtitles.chat import (
     NO_RISK_REASON, RISK_REASON_NOTE, answer_question, answer_scene_question, risk_reason_question,
 )
-from server.knowledge_graph.build import KGBuildError, build_snapshot, load_mapping, load_snapshot
+from server.knowledge_graph.build import KGBuildError, build_snapshot, load_mapping
 from server.knowledge_graph.graph import JsonKnowledgeGraph, KGBackendError, KGQueryError
+from shared.config import PROJECT_ROOT
 
 FIRST = "테스트용 이유 문장(검증된 위험 이유가 아님)"
 SECOND = "두 번째 테스트 문장"
@@ -27,6 +31,28 @@ REASONS = {"O07": [
     {"id": "RR-O07-1", "text": FIRST, "support": ["W79-1"], "reference": ["W79-2"], "caveat": ["F05-1"]},
     {"id": "RR-O07-2", "text": SECOND, "support": ["W79-2"]},
 ]}
+COMMON = "공통 테스트 문장(검증된 위험 이유가 아님)"
+
+# 사용자가 확정한 정적 공간 패턴 위험 이유(2026-12-11): 문장과 역할별 카드(적은 순서 그대로)
+CONFIRMED = [
+    ("RR-O07-1", "줄무늬는 시각피질의 많은 세포를 한꺼번에 자극하고, 자극받는 세포가 많을수록 발작성 뇌파 반응이 "
+                 "일어날 확률이 커진다는 연구 가설이 있어요.",
+     {"support": ["W79-3", "W79-10"], "caveat": ["F05-1", "F25-4"]}),
+    ("RR-O07-2", "사람 눈이 가장 예민하게 보는 줄 간격의 줄무늬가 발작성 뇌파 반응을 가장 잘 일으켰어요.",
+     {"support": ["W79-4"], "reference": ["HAR-2"], "caveat": ["F05-1"]}),
+    ("RR-O07-3", "밝고 어두운 줄의 대비가 클수록 반응이 늘었어요. 이 연구에서 밝기를 맞춘 빨강·초록 줄무늬는 반응을 "
+                 "일으키지 않았어요.",
+     {"support": ["W79-9", "W79-5"], "reference": ["W79-2"], "caveat": ["W79-6", "F05-1"]}),
+    ("RR-O07-4", "한 방향 줄무늬가 체크무늬나 겹친 줄무늬보다 반응을 더 잘 일으켰어요. 저자들은 여러 방향을 함께 "
+                 "자극하는 무늬가 덜 유발한다고 정리했어요.",
+     {"support": ["W79-7", "W79-8", "W79-11"]}),
+    ("RR-O07-5", "무늬가 시야에서 차지하는 면적이 클수록 반응 확률이 가파르게 커졌어요.",
+     {"support": ["W79-10"], "reference": ["W79-2", "F25-5"]}),
+    ("RR-O07-6", "무늬 반응은 확률적이라 오래 보일수록 위험이 커진다고 봐요. 2005년 지침 검토 당시에는 이를 직접 다룬 "
+                 "정식 연구가 없었어요.",
+     {"support": ["W05-1"]}),
+]
+WORDS = {"support": "근거", "reference": "참고", "contrast": "대조", "caveat": "해석 주의"}
 
 
 @pytest.fixture(scope="module")
@@ -34,11 +60,30 @@ def mapping():
     return load_mapping()
 
 
+def edited_snapshot(mapping, reasons, common=()):
+    edited = copy.deepcopy(mapping)
+    edited["risk_reasons"], edited["common_risk_reasons"] = copy.deepcopy(reasons), copy.deepcopy(list(common))
+    return build_snapshot(mapping=edited)
+
+
+@pytest.fixture(scope="module")
+def confirmed(mapping):
+    return build_snapshot(mapping=mapping)
+
+
+@pytest.fixture(scope="module")
+def plain(mapping):
+    return edited_snapshot(mapping, {})
+
+
 @pytest.fixture(scope="module")
 def reasoned(mapping):
-    edited = copy.deepcopy(mapping)
-    edited["risk_reasons"] = copy.deepcopy(REASONS)
-    return build_snapshot(mapping=edited)
+    return edited_snapshot(mapping, REASONS)
+
+
+@pytest.fixture(scope="module")
+def with_common(mapping):
+    return edited_snapshot(mapping, REASONS, [{"id": "RR-COMMON-1", "text": COMMON, "support": ["F05-1"]}])
 
 
 class NoModel:
@@ -97,8 +142,7 @@ def test_risk_reasons_become_nodes_under_the_hazard_type(reasoned):
                      ("risk_reason:RR-O07-2", "claim:W79-2", "support")]
 
 
-def test_risk_reasons_add_only_their_own_nodes_and_edges(reasoned):
-    plain = load_snapshot()
+def test_risk_reasons_add_only_their_own_nodes_and_edges(reasoned, plain):
     added_nodes = {n["id"] for n in reasoned["nodes"]} - {n["id"] for n in plain["nodes"]}
     assert added_nodes == {"risk_reason:RR-O07-1", "risk_reason:RR-O07-2"}
     assert [n for n in reasoned["nodes"] if n["id"] not in added_nodes] == plain["nodes"]
@@ -106,9 +150,87 @@ def test_risk_reasons_add_only_their_own_nodes_and_edges(reasoned):
     assert len(added_edges) == 2 + 4 and len(reasoned["edges"]) == len(plain["edges"]) + 6
 
 
-def test_the_mapping_keeps_risk_reasons_as_a_section(mapping):
-    # 초안은 문서에만 있고, 매핑에는 사용자가 확인한 이유만 들어간다(구역은 지금부터 있다).
-    assert "risk_reasons" in mapping and isinstance(mapping["risk_reasons"], dict)
+def roles(reason):
+    grouped = {}
+    for claim in reason["claims"]:
+        grouped.setdefault(claim["role"], []).append(claim["id"])
+    return grouped
+
+
+def test_the_confirmed_static_pattern_reasons_are_registered_as_decided(mapping, confirmed):
+    # 초안은 문서에만 있고, 매핑에는 사용자가 원문으로 확인한 이유만 들어간다(12-11: 정적 공간 패턴만).
+    assert list(mapping["risk_reasons"]) == ["O07"] and mapping["common_risk_reasons"] == []
+    kg = JsonKnowledgeGraph(confirmed)
+    reasons = kg.kg_risk_reasons("정적 공간 패턴")
+    assert [(r["id"], r["text"], roles(r)) for r in reasons] == CONFIRMED
+    assert not any(r["common"] for r in reasons)
+    others = sorted(n["props"]["label"] for n in confirmed["nodes"]
+                    if n["label"] == "HazardType" and n["props"]["label"] != "정적 공간 패턴")
+    assert len(others) >= 6 and all(kg.kg_risk_reasons(label) == [] for label in others)
+
+
+def test_f25_10_is_a_static_pattern_reference_and_not_a_reason(confirmed):
+    # F25-10은 정적 공간 패턴 규칙의 참고 카드로만 잇는다(어느 위험 이유의 근거로도 쓰지 않는다).
+    links = [(e["source"], e["props"].get("role")) for e in confirmed["edges"]
+             if e["type"] == "SUPPORTED_BY" and e["target"] == "claim:F25-10"]
+    assert links == [("rule:O07", "reference")]
+
+
+def test_confirmed_cards_keep_the_users_corrections():
+    research = json.loads((PROJECT_ROOT / "config/hazard_research.json").read_text(encoding="utf8"))
+    evidence = json.loads((PROJECT_ROOT / "config/pdf_evidence.json").read_text(encoding="utf8"))
+    cards = {c["id"]: c for c in research["sources"]}
+    docs = {d["id"]: d for d in evidence["documents"]}
+    used = {card for _, _, by_role in CONFIRMED for ids in by_role.values() for card in ids} | {"F25-10"}
+    assert used <= cards.keys()
+    # W79-7: 선행연구 요약 구절 + 같은 쪽의 환자 M.T. 재검사 구절(PDF 8쪽 끝까지, 끝 문구 없음)
+    assert cards["W79-7"]["kind"] == "선행연구 요약 + 실험 결과(M.T. 재검사)"
+    w79_7 = [docs["W79"]["passages"][i - 1] for i in cards["W79-7"]["evidence"]["passage_index"]]
+    assert [(p[0], p[4], p[5]) for p in w79_7] == [
+        (8, "They found that the probability of the", "In the course of an investigation"),
+        (8, "Patient M.T., who was also the subject", "")]
+    assert "환자 2명(실험마다 1명)" in cards["W79-8"]["limit"]
+    assert "원문이 다루지 않는다" in cards["W79-4"]["limit"]          # 공간 주파수 양쪽 끝 감소의 기전(기전 생략 표시)
+    # F25: 전문가 합의 문서의 설명·권고(새 실험 결과처럼 쓰지 않는다)
+    assert all(cards[c]["kind"] == "전문가 합의(설명·권고)" for c in ("F25-4", "F25-5", "F25-10"))
+    assert "충분히 검사하면 약 90%" in cards["F25-4"]["claim"]
+    assert "EEG 검사를 의뢰받은 PPR 양성자 중 VPS가 있던 사람은 약 3분의 2" in cards["F25-4"]["claim"]
+    assert "약 25% 초과, 약 0.5초 초과" in cards["F25-5"]["title"]
+    assert cards["F25-5"]["location"].endswith("Table 4 내부 마지막 설명")
+    assert "시각 유발 발작(VPS)의 특수한 하위 유형" in cards["F25-10"]["claim"]
+    # 위험 이유·참고로만 쓰는 새 카드의 구절은 규칙 근거 검색에 쓰지 않는다(rules: []).
+    new = [f"W79-{n}" for n in range(3, 12)] + ["F25-4", "F25-5", "F25-10"]
+    for cid in new:
+        evidence_of = cards[cid]["evidence"]
+        for i in evidence_of["passage_index"]:
+            assert evidence["passage_metadata"][f"PDF-{evidence_of['document_id']}-{i}"] == {"rules": []}, cid
+
+
+def test_a_common_reason_is_one_node_linked_from_every_hazard_type(with_common):
+    nodes = {n["id"]: n for n in with_common["nodes"]}
+    assert nodes["risk_reason:RR-COMMON-1"]["props"] == {"code": "RR-COMMON-1", "scope": "common", "text": COMMON}
+    hazards = {n["id"]: n["props"]["label"] for n in with_common["nodes"] if n["label"] == "HazardType"}
+    linked = {e["source"]: e["props"]["order"] for e in with_common["edges"]
+              if e["type"] == "HAS_RISK_REASON" and e["target"] == "risk_reason:RR-COMMON-1"}
+    assert linked == dict.fromkeys(hazards, 1)
+    kg = JsonKnowledgeGraph(with_common)
+    for label in hazards.values():
+        assert [(r["id"], r["common"]) for r in kg.kg_risk_reasons(label)][0] == ("RR-COMMON-1", True)
+    assert [(r["id"], r["common"]) for r in kg.kg_risk_reasons("정적 공간 패턴")] == [
+        ("RR-COMMON-1", True), ("RR-O07-1", False), ("RR-O07-2", False)]
+
+
+@pytest.mark.parametrize("common, message", [
+    ([{"id": "RR-O07-9", "text": "x", "support": ["F05-1"]}], "'RR-COMMON-'로 시작하고 겹치지 않아야"),
+    ([{"id": "RR-COMMON-1", "text": "x", "caveat": ["F05-1"]}], "근거(support) 카드가 없습니다"),
+    ({"RR-COMMON-1": "x"}, "common_risk_reasons는 목록이어야 합니다"),
+])
+def test_broken_common_reasons_stop_the_build(mapping, common, message):
+    edited = copy.deepcopy(mapping)
+    edited["common_risk_reasons"] = common
+    with pytest.raises(KGBuildError) as info:
+        build_snapshot(mapping=edited)
+    assert any(message in problem for problem in info.value.problems), info.value.problems
 
 
 @pytest.mark.parametrize("reasons, message", [
@@ -176,6 +298,32 @@ async def test_why_dangerous_answers_only_from_the_registered_reasons(graph):
     assert tags(answer) == {"W79-1": "근거", "W79-2": "근거·참고", "F05-1": "해석 주의"}
     assert all("PDF" in source["title"] for source in answer["sources"])
     assert answer["unavailable"] == [] and answer["agent_steps"] == [] and answer["evidence_paths"] == []
+
+
+async def test_the_confirmed_graph_answers_why_static_patterns_are_dangerous(monkeypatch, confirmed):
+    monkeypatch.setattr(chat_module, "load_knowledge_graph", lambda: JsonKnowledgeGraph(confirmed))
+    monkeypatch.setattr(chat_module, "retrieve", lambda *a, **k: pytest.fail("PDF 검색을 불렀습니다"))
+    answer = await answer_scene_question(service(), "정적 공간 패턴은 왜 위험해?")
+    cited = [" · ".join(f"{WORDS[role]} {'·'.join(ids)}" for role, ids in by_role.items())
+             for _, _, by_role in CONFIRMED]
+    assert answer["text"].split("\n") == [
+        "[정적 공간 패턴 · 왜 위험한가요]",
+        *(f"- {text} ({c})" for (_, text, _), c in zip(CONFIRMED, cited, strict=True)),
+        RISK_REASON_NOTE,
+    ]
+    assert tags(answer) == {
+        "W79-3": "근거", "W79-10": "근거", "F05-1": "해석 주의", "F25-4": "해석 주의", "W79-4": "근거",
+        "HAR-2": "참고", "W79-9": "근거", "W79-5": "근거", "W79-2": "참고", "W79-6": "해석 주의",
+        "W79-7": "근거", "W79-8": "근거", "W79-11": "근거", "F25-5": "참고", "W05-1": "근거"}
+    assert answer["unavailable"] == [] and answer["generation_error"] is None
+
+
+async def test_a_common_reason_is_marked_and_comes_first(monkeypatch, with_common):
+    monkeypatch.setattr(chat_module, "load_knowledge_graph", lambda: JsonKnowledgeGraph(with_common))
+    answer = await answer_scene_question(service(), "적색 플래시가 왜 위험한가요?")
+    assert answer["text"].split("\n") == [
+        "[적색 플래시 · 왜 위험한가요]", f"- (모든 유형 공통) {COMMON} (근거 F05-1)", RISK_REASON_NOTE]
+    assert answer["unavailable"] == []
 
 
 async def test_a_type_without_reasons_says_there_is_no_registered_basis(graph):

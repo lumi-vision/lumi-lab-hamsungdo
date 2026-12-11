@@ -99,7 +99,7 @@ def test_review_decisions_are_in_the_graph(built):
     role = {(short_id(e["source"]), short_id(e["target"])): e["props"]["role"] for e in edges(built, "SUPPORTED_BY")
             if e["source"].startswith("criterion:")}
     assert all(e["target"].startswith("source:") for e in edges(built, "SUPPORTED_BY")
-               if not e["source"].startswith(("criterion:", "rule:")))
+               if not e["source"].startswith(("criterion:", "rule:", "risk_reason:")))
     assert role[("O04.saturated_red", "W3C-1")] == "reference"          # 현행 정의(WCAG 2.2)
     assert role[("O04.saturated_red", "JOR-5")] == "contrast"           # 구정의와 현행 정의 사이의 공백
     assert role[("O04.chromaticity", "W3C-1")] == "support"
@@ -112,13 +112,13 @@ def test_review_decisions_are_in_the_graph(built):
     for criterion, card in (("O03.transition_duration", "JOR-1"), ("O03.sync_window", "JOR-2"),
                             ("O03.ultrafast_merge", "JOR-3")):
         assert role[(criterion, card)] == "reference"
-    # R6·R10: 규칙 단위 참고 근거(기준에는 잇지 않는다)
+    # R6·R10: 규칙 단위 참고 근거(기준에는 잇지 않는다). F25-10은 12-11 사용자 검증으로 더한 정적 공간 패턴 참고다.
     rule_refs = {(short_id(e["source"]), short_id(e["target"])): e["props"] for e in edges(built, "SUPPORTED_BY")
                  if e["source"].startswith("rule:")}
-    assert set(rule_refs) == {("O03", "FLA-2"), ("O07", "W05-2")}
+    assert set(rule_refs) == {("O03", "FLA-2"), ("O07", "W05-2"), ("O07", "F25-10")}
     assert all(props["role"] == "reference" and props["note"] for props in rule_refs.values())
     assert "다른 기준 체계 비교용" in rule_refs[("O07", "W05-2")]["note"]
-    assert not any(card in ("FLA-2", "W05-2") for _, card in role)
+    assert not any(card in ("FLA-2", "W05-2", "F25-10") for _, card in role)
 
     provenance = {(short_id(e["source"]), e["target"].rsplit(":", 1)[1]): e["props"]["provenance"]
                   for e in edges(built, "IMPLEMENTED_AS")}
@@ -149,7 +149,7 @@ def test_unlinked_cards_are_reported_not_fatal(built):
     assert unlinked[("O03", "FLA-2")]["rule_role"] == unlinked[("O07", "W05-2")]["rule_role"] == "reference"
     # 규칙 출처 밖에서 사용자 결정으로 더한 카드도 이유와 함께 보고한다.
     assert {(item["rule"], item["claim"]) for item in built["report"]["added_sources"]} == {
-        ("O03", "JOR-1"), ("O03", "JOR-2"), ("O03", "JOR-3")}
+        ("O03", "JOR-1"), ("O03", "JOR-2"), ("O03", "JOR-3"), ("O07", "F25-10")}
     # 이유를 지워도 빌드는 실패하지 않고 '이유를 적지 않음'으로 알린다.
     mapping = copy.deepcopy(load_mapping())
     _criterion(mapping, "O07.cpd")["reference"].remove("W79-1")
@@ -163,7 +163,9 @@ def test_passages_hold_location_only_and_no_notion_links(built):
     passages = nodes(built, "Passage")
     assert passages
     for props in passages.values():
-        assert set(props) <= allowed and len(props["start"]) <= 40 and len(props["end"]) <= 40
+        assert set(props) <= allowed and len(props["start"]) <= 40 and len(props.get("end", "")) <= 40
+    # 끝 문구가 없는 구절은 그 쪽 끝까지 읽는 W79-7의 환자 M.T. 재검사 구절뿐이다(12-11).
+    assert [pid for pid, props in passages.items() if "end" not in props] == ["passage:W79#8"]
     assert "notion" not in json.dumps(built).lower()
     cited = {e["target"] for e in edges(built, "CITES")}
     assert cited <= set(passages)
@@ -188,7 +190,10 @@ def test_wilkins_manuscript_and_fisher_2005_documents(built):
         "passage:F05#1", "passage:F05#2", "passage:F05#3"}
     assert {e["target"] for e in edges(built, "CITES") if e["source"] == "claim:F05-1"} == {
         "passage:F05#1", "passage:F05#2", "passage:F05#3"}
-    assert not [e for e in built["edges"] if e["target"] == "claim:F05-1"]
+    # 기준·규칙에는 잇지 않고, 위험 이유의 해석 주의로만 쓴다(12-11 정적 공간 패턴 확정).
+    assert {(e["source"], e["type"], e["props"].get("role")) for e in built["edges"] if e["target"] == "claim:F05-1"} == {
+        ("risk_reason:RR-O07-1", "SUPPORTED_BY", "caveat"), ("risk_reason:RR-O07-2", "SUPPORTED_BY", "caveat"),
+        ("risk_reason:RR-O07-3", "SUPPORTED_BY", "caveat")}
 
 
 def test_display_types_follow_each_engine_version(built):

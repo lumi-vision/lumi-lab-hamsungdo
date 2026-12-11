@@ -75,7 +75,9 @@ class KnowledgeGraph(ABC):
 
     @abstractmethod
     def kg_risk_reasons(self, hazard_type: str) -> list[dict]:
-        """유형 → 위험 이유 [{id, text, claims}] (등록 순서). claims는 역할(근거·참고·대조·해석 주의)이 붙은 근거 카드.
+        """유형 → 위험 이유 [{id, text, common, claims}] (등록 순서). claims는 역할(근거·참고·대조·해석 주의)이 붙은 근거 카드.
+
+        common은 모든 유형에 공통인 이유(RR-COMMON-번호)이고 유형별 이유보다 먼저 온다.
 
         사용자가 원문으로 확인해 매핑에 넣은 이유만 있다. 없으면 빈 목록이다(챗봇은 이유를 지어내지 않는다).
         """
@@ -310,9 +312,12 @@ class JsonKnowledgeGraph(KnowledgeGraph):
         reasons = []
         for target, edge in self._targets("HAS_RISK_REASON", hazard_id):
             props = self._props(target)
-            claims = sorted((self._claim(t, e.get("role")) for t, e in self._targets("SUPPORTED_BY", target)),
-                            key=lambda c: (ROLE_ORDER[c["role"]], c["id"]))
-            reasons.append((edge.get("order", 0), {"id": props["code"], "text": props["text"], "claims": claims}))
+            # 역할 순서(근거 → 참고 → 대조 → 해석 주의) 안에서는 매핑에 적은 순서다(관계의 order).
+            supported = sorted(self._targets("SUPPORTED_BY", target),
+                               key=lambda te: (ROLE_ORDER[te[1].get("role")], te[1].get("order", 0), te[0]))
+            claims = [self._claim(t, e.get("role")) for t, e in supported]
+            reasons.append((edge.get("order", 0), {"id": props["code"], "text": props["text"],
+                                                   "common": props.get("scope") == "common", "claims": claims}))
         return [reason for _, reason in sorted(reasons, key=lambda item: (item[0], item[1]["id"]))]
 
 

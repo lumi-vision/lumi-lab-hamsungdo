@@ -101,7 +101,8 @@ def test_trace_follows_type_rule_criteria_values_claims_and_assumptions(kg):
     cpd = next(c for c in rule["criteria"] if c["id"] == "O07.cpd")
     assert [(c["id"], c["role"]) for c in cpd["claims"]] == [("F25-1", "reference"), ("HAR-2", "reference"),
                                                               ("W79-1", "reference")]
-    assert [(c["id"], c["role"]) for c in rule["rule_references"]] == [("W05-2", "reference")]
+    assert [(c["id"], c["role"]) for c in rule["rule_references"]] == [("F25-10", "reference"),
+                                                                         ("W05-2", "reference")]
     assert rule["rule_references"][0]["note"]
     assert {a["name"] for a in trace["assumptions"]} == {"display_peak_luminance", "viewing_geometry"}
     assert trace["metrics"]["pattern_area"].startswith("무늬 면적 비율")
@@ -196,10 +197,12 @@ def test_wording_keeps_op_provenance_and_role(kg):
     assert any("한 전이로 보는 최대 시간 66.8 ms 이하 (표준을 LUMI가 해석·적용) · 참고 JOR-1" in line for line in scene)
 
 
-@pytest.mark.parametrize("hazard, card", [("빠른 장면 전환", "FLA-2"), ("정적 공간 패턴", "W05-2")])
+@pytest.mark.parametrize("hazard, card", [("빠른 장면 전환", "FLA-2"), ("정적 공간 패턴", "W05-2"),
+                                          ("정적 공간 패턴", "F25-10")])
 def test_rule_level_references_are_never_called_the_basis(kg, hazard, card):
     lines = wording.criteria_text(kg, hazard)
-    assert f"- 규칙 배경 참고(기준값의 근거 아님) · {card}" in lines
+    head = "- 규칙 배경 참고(기준값의 근거 아님) · "
+    assert any(line.startswith(head) and card in line[len(head):].split("·") for line in lines)
     assert not any(card in line and "근거 " + card in line for line in lines)
     roles = wording.card_roles(kg, hazard)
     assert roles[card] == ["규칙 배경 참고(기준값의 근거 아님)"]          # 규칙 ID 없이(K-4 보완)

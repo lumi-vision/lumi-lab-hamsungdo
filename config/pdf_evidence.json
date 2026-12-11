@@ -215,6 +215,46 @@
           ],
           "The patterns that are most likely",
           "The risk increases with pattern size"
+        ],
+        [
+          3,
+          "3",
+          "PPR과 시각 유발 발작",
+          [
+            "F25-4"
+          ],
+          "A PPR is only a risk factor",
+          "A hospital-based survey"
+        ],
+        [
+          6,
+          "6",
+          "PPR의 임상적 의미",
+          [
+            "F25-4"
+          ],
+          "Clinicians should be aware that a PPR",
+          "A European expert group"
+        ],
+        [
+          11,
+          "11",
+          "Table 4 · 마지막 설명",
+          [
+            "F25-5"
+          ],
+          "The above stimuli are particularly",
+          "aMaximum risk"
+        ],
+        [
+          10,
+          "10",
+          "§5.4 · Patterns",
+          [
+            "F25-10"
+          ],
+          "Pattern-sensitive patients are a",
+          "There are also patients who use"
         ]
       ]
     },
@@ -341,6 +381,116 @@
           ],
           "3. The brightness contrast of",
           "Patterns other than square-wave"
+        ],
+        [
+          1,
+          "1",
+          "Introduction",
+          [
+            "W79-3"
+          ],
+          "The present investigation describes the",
+          "The hypothesis is an extension"
+        ],
+        [
+          4,
+          "4",
+          "Study 1 · Discussion",
+          [
+            "W79-4"
+          ],
+          "The spatial frequency optimum for",
+          "The functions relating probability"
+        ],
+        [
+          7,
+          "7",
+          "Study 3 · Results",
+          [
+            "W79-5"
+          ],
+          "Results. No paroxysmal activity was",
+          "Indeed Patients D.E. and M.V.D.H."
+        ],
+        [
+          8,
+          "8",
+          "Study 3 · Discussion",
+          [
+            "W79-6"
+          ],
+          "Discussion. The failure of patients to",
+          "Study 4. Checkerboards v. Gratings"
+        ],
+        [
+          8,
+          "8",
+          "Study 4 · 선행연구 요약",
+          [
+            "W79-7"
+          ],
+          "They found that the probability of the",
+          "In the course of an investigation"
+        ],
+        [
+          8,
+          "8",
+          "Study 4 · 환자 M.T. 재검사",
+          [
+            "W79-7"
+          ],
+          "Patient M.T., who was also the subject",
+          ""
+        ],
+        [
+          12,
+          "12",
+          "Study 5 · Discussion",
+          [
+            "W79-8"
+          ],
+          "Discussion. Even though the superimposed",
+          "The origin of the apparent"
+        ],
+        [
+          19,
+          "19",
+          "Study 8 · Discussion (Fig. 7)",
+          [
+            "W79-9"
+          ],
+          "Discussion. Fig. 7 provides a summary",
+          "A more direct way to examine"
+        ],
+        [
+          21,
+          "21",
+          "Study 9 · Discussion",
+          [
+            "W79-10"
+          ],
+          "This being the case, the simplest",
+          "If the probability of paroxysmal"
+        ],
+        [
+          23,
+          "23",
+          "Summary",
+          [
+            "W79-11"
+          ],
+          "Patterns other than square-wave",
+          "The above findings are compatible"
+        ],
+        [
+          23,
+          "23",
+          "Summary",
+          [
+            "W79-11"
+          ],
+          "The above findings are compatible with",
+          "Further evidence against a"
         ]
       ]
     }
@@ -355,7 +505,22 @@
     "PDF-JOR-6": {"subject": "지침 비교표. 일본 NHK/JBA의 화면 반전·장면 전환 빈도 기준과 지침별 플래시 횟수·면적", "rules": ["O03"]},
     "PDF-F05-1": {"subject": "빛·무늬 자극에 대한 EEG 이상 반응(광과민성)의 유병률과 빛 자극 발작의 유병률을 따로 적은 초록", "rules": []},
     "PDF-F05-2": {"subject": "광과민성, 유발 발작, 발작 없는 광근간대 반응, 임상 증상 없는 광발작 EEG 변화, 뇌전증 발생은 임상적 의미와 기전이 다를 수 있다는 용어 정리", "rules": []},
-    "PDF-F05-3": {"subject": "광유발 발작, 광발작 반응(PPR), 광과민성의 정의", "rules": []}
+    "PDF-F05-3": {"subject": "광유발 발작, 광발작 반응(PPR), 광과민성의 정의", "rules": []},
+    "PDF-W79-3": {"rules": []},
+    "PDF-W79-4": {"rules": []},
+    "PDF-W79-5": {"rules": []},
+    "PDF-W79-6": {"rules": []},
+    "PDF-W79-7": {"rules": []},
+    "PDF-W79-8": {"rules": []},
+    "PDF-W79-9": {"rules": []},
+    "PDF-W79-10": {"rules": []},
+    "PDF-W79-11": {"rules": []},
+    "PDF-W79-12": {"rules": []},
+    "PDF-W79-13": {"rules": []},
+    "PDF-F25-4": {"rules": []},
+    "PDF-F25-5": {"rules": []},
+    "PDF-F25-6": {"rules": []},
+    "PDF-F25-7": {"rules": []}
   },
   "topics": {
     "O01": "밝은 빛과 어두운 화면이 번갈아 번쩍인다. 밝아졌다 어두워지는 깜빡임, 화면 밝기와 휘도의 변화.",

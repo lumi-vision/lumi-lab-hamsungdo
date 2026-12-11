@@ -299,7 +299,7 @@ def build_snapshot(root=PROJECT_ROOT, mapping=None, sources=None):
                       symbol=symbol, line=line, repository=info.get("repository"), commit=info.get("commit"),
                       upstream_path=upstream)
 
-    # 3. 문서와 구절(위치 정보만)
+    # 3. 문서와 구절(위치 정보만). 끝 문구가 빈 구절(그 쪽 끝까지, W79#8)은 end 속성이 없다.
     for doc in pdf["documents"]:
         doc_id = g.node(f"document:{doc['id']}", "Document", code=doc["id"], title=doc["title"],
                         filename=doc["filename"], sha256=doc["sha256"], url=doc.get("url") or doc.get("download"),
@@ -589,39 +589,53 @@ def build_snapshot(root=PROJECT_ROOT, mapping=None, sources=None):
     # 9. 위험 이유: (:HazardType)-[:HAS_RISK_REASON {order}]->(:RiskReason)-[:SUPPORTED_BY {role}]->(:Claim).
     # 사용자가 PDF 원문으로 확인한 이유만 매핑에 넣는다(초안은 docs/risk_reason_drafts.md). 챗봇은 "왜 위험해?"를
     # 이 노드로만 답한다. 규칙 ID로 묶지만 노드는 위험 유형에 잇는다(이유는 검출 규칙이 아니라 유형에 대한 것이다).
+    # 모든 유형에 공통인 이유(common_risk_reasons, 'RR-COMMON-번호')는 노드 하나를 모든 위험 유형에 잇고,
+    # 유형별 이유보다 먼저 답한다(12-11 사용자 결정: 유형마다 복사하지 않는다).
     reason_ids = set()
+
+    def risk_reason(prefix, order, item, hazards, **props):
+        rid = str(item.get("id") or "")
+        if not rid.startswith(prefix) or rid in reason_ids:
+            problems.append(f"위험 이유 id {rid or '(없음)'}는 '{prefix}'로 시작하고 겹치지 않아야 합니다")
+        reason_ids.add(rid)
+        for key in sorted(item.keys() - RISK_REASON_KEYS):
+            problems.append(f"위험 이유 {rid}: 알 수 없는 항목 {key}")
+        text = item.get("text")
+        if not isinstance(text, str) or not text.strip():
+            problems.append(f"위험 이유 {rid}: 답에 보일 문장(text)이 없습니다")
+            return
+        if INTERNAL_TERMS.search(text):
+            problems.append(f"위험 이유 {rid}: text에 내부 이름이 있습니다({INTERNAL_TERMS.search(text).group(0)})")
+        if not item.get("support"):
+            problems.append(f"위험 이유 {rid}: 이유를 직접 말하는 근거(support) 카드가 없습니다")
+        node_id = g.node(f"risk_reason:{rid}", "RiskReason", code=rid, text=text.strip(), **props)
+        for hazard_id in hazards:
+            g.edge("HAS_RISK_REASON", hazard_id, node_id, order=order)
+        role_of = {}
+        for role in RISK_REASON_ROLES:
+            # order: 같은 역할 안에서 매핑에 적은 순서(사용자가 정한 순서대로 답에 나온다)
+            for index, card_id in enumerate(item.get(role) or [], start=1):
+                if card_id in role_of:
+                    problems.append(f"위험 이유 {rid}: {card_id}가 두 역할에 함께 있습니다")
+                elif card_id not in cards:
+                    problems.append(f"위험 이유 {rid}: 근거 카드 {card_id}가 없습니다")
+                else:
+                    g.edge("SUPPORTED_BY", node_id, f"claim:{card_id}", role=role, order=index)
+                role_of[card_id] = role
+
+    common = mapping.get("common_risk_reasons") or []
+    if not isinstance(common, list):
+        problems.append("common_risk_reasons는 목록이어야 합니다")
+        common = []
+    for order, item in enumerate(common, start=1):
+        risk_reason("RR-COMMON-", order, item, list(hazard_ids.values()), scope="common")
     for rule_id, items in (mapping.get("risk_reasons") or {}).items():
         rule = rules.get(rule_id)
         if rule is None or rule["label"] not in hazard_ids:
             problems.append(f"위험 이유 {rule_id}: {JSON_SOURCES['research']}에 없는 규칙입니다")
             continue
-        for order, item in enumerate(items or [], start=1):
-            rid = str(item.get("id") or "")
-            if not rid.startswith(f"RR-{rule_id}-") or rid in reason_ids:
-                problems.append(f"위험 이유 id {rid or '(없음)'}는 'RR-{rule_id}-'로 시작하고 겹치지 않아야 합니다")
-            reason_ids.add(rid)
-            for key in sorted(item.keys() - RISK_REASON_KEYS):
-                problems.append(f"위험 이유 {rid}: 알 수 없는 항목 {key}")
-            text = item.get("text")
-            if not isinstance(text, str) or not text.strip():
-                problems.append(f"위험 이유 {rid}: 답에 보일 문장(text)이 없습니다")
-                continue
-            if INTERNAL_TERMS.search(text):
-                problems.append(f"위험 이유 {rid}: text에 내부 이름이 있습니다({INTERNAL_TERMS.search(text).group(0)})")
-            if not item.get("support"):
-                problems.append(f"위험 이유 {rid}: 이유를 직접 말하는 근거(support) 카드가 없습니다")
-            node_id = g.node(f"risk_reason:{rid}", "RiskReason", code=rid, hazard=rule["label"], text=text.strip())
-            g.edge("HAS_RISK_REASON", hazard_ids[rule["label"]], node_id, order=order)
-            role_of = {}
-            for role in RISK_REASON_ROLES:
-                for card_id in item.get(role) or []:
-                    if card_id in role_of:
-                        problems.append(f"위험 이유 {rid}: {card_id}가 두 역할에 함께 있습니다")
-                    elif card_id not in cards:
-                        problems.append(f"위험 이유 {rid}: 근거 카드 {card_id}가 없습니다")
-                    else:
-                        g.edge("SUPPORTED_BY", node_id, f"claim:{card_id}", role=role)
-                    role_of[card_id] = role
+        for order, item in enumerate(items or [], start=len(common) + 1):
+            risk_reason(f"RR-{rule_id}-", order, item, [hazard_ids[rule["label"]]], hazard=rule["label"])
 
     # 10. 표시 유형(엔진 버전별로 합친 표, 그 버전이 검사하는 유형만)
     known_types = set(hazard_ids)

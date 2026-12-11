@@ -2,8 +2,10 @@
 
 K03: 근거 카드는 §4.2 출처 유형(pdf·web_snapshot·code)을 갖고 Notion 링크가 없다.
      W79-1·W79-2도 2026-12-10 제외 해제로 W79 PDF 구절을 가리킨다(옛 `card` 필드를 지웠다).
-     규칙 출처가 아닌 카드는 해석 주의 카드(F05-1)뿐이고, 그 구절은 규칙 근거 검색에 쓰지 않는다(rules: []).
+     규칙 출처가 아닌 카드는 해석 주의 카드(F05-1), 위험 이유 카드(12-11 확정, 백로그 18), 매핑에서 규칙 참고로만
+     잇는 카드(F25-10)이고, 그 구절은 규칙 근거 검색에 쓰지 않는다(rules: []).
 K04: 로컬에 있는 PDF는 sha256이 등록값과 같고, 구절 시작·끝 문구가 그 쪽에 있다(색인 코드와 같은 방식).
+     끝 문구가 빈 문자열이면 그 쪽 끝까지다(W79-7의 환자 M.T. 재검사 구절).
 """
 
 import json
@@ -20,6 +22,11 @@ from server.hazard_subtitles.research_graph import load_research_graph
 from shared.config import PROJECT_ROOT
 
 INTERPRETATION = {"F05-1"}   # 어느 기준·규칙에도 잇지 않는 해석 주의 카드(12-10 사용자 결정)
+# 위험 이유에만 쓰는 카드(12-11 사용자 검증, config/kg_mapping.yaml의 risk_reasons)와
+# 규칙 출처를 고치지 않고 매핑의 added_sources로 정적 공간 패턴 참고에 잇는 카드
+RISK_REASON_ONLY = {f"W79-{n}" for n in range(3, 12)} | {"F25-4", "F25-5"}
+MAPPING_ONLY = {"F25-10"}
+OUTSIDE_RULE_SOURCES = INTERPRETATION | RISK_REASON_ONLY | MAPPING_ONLY
 REQUIRED = {"pdf": {"document_id", "passage_index"},
             "web_snapshot": {"url", "retrieved", "section", "snapshot", "sha256"},
             "code": {"repository", "path", "commit", "lines"}}
@@ -56,10 +63,10 @@ def test_every_card_has_a_source_type_and_no_notion_link():
             for cid in passage[3]:
                 evidence = cards[cid]["evidence"]
                 assert evidence["document_id"] == doc["id"] and i in evidence["passage_index"]
-    # 해석 주의 카드 말고는 모든 카드가 어떤 규칙의 출처로 쓰이고, 규칙의 출처는 모두 등록된 카드다.
-    assert {s for rule in research["rules"] for s in rule["sources"]} == set(cards) - INTERPRETATION
-    # 해석 주의 카드의 구절은 모두 규칙 근거 검색에 쓰지 않는다고 표시돼 있다.
-    for cid in INTERPRETATION:
+    # 해석 주의·위험 이유·매핑 참고 카드 말고는 모든 카드가 어떤 규칙의 출처로 쓰이고, 규칙의 출처는 모두 등록된 카드다.
+    assert {s for rule in research["rules"] for s in rule["sources"]} == set(cards) - OUTSIDE_RULE_SOURCES
+    # 그 카드들의 구절은 모두 규칙 근거 검색에 쓰지 않는다고 표시돼 있다.
+    for cid in OUTSIDE_RULE_SOURCES:
         evidence = cards[cid]["evidence"]
         for i in evidence["passage_index"]:
             assert manifest["passage_metadata"][f"PDF-{evidence['document_id']}-{i}"]["rules"] == [], cid
@@ -175,6 +182,19 @@ async def test_chat_sources_have_no_notion_links():
         assert all("notion" not in source["url"] for source in reply["sources"]), label
 
 
+def test_an_empty_end_phrase_reads_to_the_end_of_the_page(tmp_path):
+    pymupdf = pytest.importorskip("pymupdf")
+    path = tmp_path / "one.pdf"
+    with pymupdf.open() as pdf:
+        pdf.new_page().insert_text((72, 72), "First sentence here. Second sentence starts. Last words.")
+        pdf.save(path)
+    doc = {"id": "T", "title": "t", "url": "https://example.org", "passages": [
+        [1, "1", "s", ["T-1"], "Second sentence", ""],
+        [1, "1", "s", ["T-1"], "First sentence", "Last words"]]}
+    bodies = [p["body"] for p in read_passages(path, doc)]
+    assert bodies == ["Second sentence starts. Last words.", "First sentence here. Second sentence starts."]
+
+
 def test_local_pdfs_match_registered_versions_and_passage_bounds():
     pytest.importorskip("pymupdf")
     folder = Path(os.getenv("LUMI_TEST_PDF_DIR") or PROJECT_ROOT / "data/hazard_subtitles/pdf_rag/papers")
@@ -208,7 +228,12 @@ def test_f25_passages_are_registered_in_order_and_card_location_is_unchanged():
     assert [tuple(p[:4]) for p in document["passages"]] == [
         (11, "11", "§5.7 · Overview for designers", ["F25-1"]),
         (9, "9", "§5.3 · Flicker", ["F25-1"]),
-        (10, "10", "§5.4 · Patterns", ["F25-1"])]
+        (10, "10", "§5.4 · Patterns", ["F25-1"]),
+        # 12-11 위험 이유 검증으로 확정한 카드(뒤에 붙여 앞 구절 번호를 바꾸지 않는다)
+        (3, "3", "PPR과 시각 유발 발작", ["F25-4"]),
+        (6, "6", "PPR의 임상적 의미", ["F25-4"]),
+        (11, "11", "Table 4 · 마지막 설명", ["F25-5"]),
+        (10, "10", "§5.4 · Patterns", ["F25-10"])]
     assert all(len(p[4]) <= 60 and len(p[5]) <= 60 for p in document["passages"])
     # 카드의 원문 위치 문구(Table 4 포함)는 그대로 두고, 구절 연결만 세 구절로 넓힌다.
     assert card["location"] == F25_LOCATION
@@ -225,7 +250,7 @@ def test_f25_value_passages_hold_the_card_values_in_one_or_two_sentences():
     assert digest(path) == F25_SHA256
     flicker, cycles = re.findall(r"\d+–\d+", card["value"])      # "고위험 점멸 10–20 Hz 및 패턴 약 1–8 cpd"
     bodies = {p["id"]: p["body"] for p in read_passages(path, document)}
-    assert list(bodies) == ["PDF-F25-1-1", "PDF-F25-2-1", "PDF-F25-3-1"]
+    assert list(bodies) == [f"PDF-F25-{i}-1" for i in range(1, 8)]
     assert f"{flicker} Hz" in bodies["PDF-F25-2-1"]                 # §5.3 Flicker
     assert f"{cycles} cycles per degree" in bodies["PDF-F25-3-1"]   # §5.4 Patterns (cpd = cycles per degree)
     for passage_id in ("PDF-F25-2-1", "PDF-F25-3-1"):

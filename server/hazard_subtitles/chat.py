@@ -278,7 +278,8 @@ def risk_reason_answer(labels, safety):
                 if word not in tags.setdefault(claim["id"], []):
                     tags[claim["id"]].append(word)
             cited = " · ".join(f"{word} {'·'.join(ids)}" for word, ids in by_role.items())
-            lines.append(f"- {reason['text']} ({cited})")
+            common = "(모든 유형 공통) " if reason.get("common") else ""
+            lines.append(f"- {common}{reason['text']} ({cited})")
     lines.append(RISK_REASON_NOTE)
     text = "\n".join(lines)
     order = list(wording.RISK_ROLE_WORDS.values())   # 참고 자료 목록의 역할 표시도 근거 → 해석 주의 순서

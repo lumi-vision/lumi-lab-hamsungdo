@@ -438,7 +438,7 @@ def test_passage_nodes_carry_location_only(snapshot):
     assert all(set(row["props"]) <= kg_sync.PASSAGE_FIELDS for row in sent)          # 보내는 행에 본문이 없다
     stored = [n for n in driver.nodes.values() if "Passage" in n["labels"]]
     assert all(set(n["props"]) - {"id", "kg"} <= kg_sync.PASSAGE_FIELDS for n in stored)
-    assert all(len(n["props"][key]) <= kg_sync.PHRASE_LIMIT for n in stored for key in ("start", "end"))
+    assert all(len(n["props"].get(key, "")) <= kg_sync.PHRASE_LIMIT for n in stored for key in ("start", "end"))
     # 본문 필드가 든 스냅샷은 동기화하지 않는다
     edited = copy.deepcopy(snapshot)
     passage = next(n for n in edited["nodes"] if n["label"] == "Passage")
@@ -518,7 +518,9 @@ def test_unknown_inputs_raise_the_same_error(call, kg_json, synced):
 
 def test_risk_reasons_are_the_same_in_both_backends():
     # 백로그 18: 위험 이유는 위험 유형에서 따라가는 고정 질의(kg:hazard)로 읽는다. 이유 문장은 구조 확인용이다.
+    # 공통 이유(RR-COMMON-번호)는 노드 하나가 모든 위험 유형에 이어지고 유형별 이유보다 먼저 온다.
     mapping = copy.deepcopy(load_mapping())
+    mapping["common_risk_reasons"] = [{"id": "RR-COMMON-1", "text": "공통 테스트 문장", "support": ["F05-1"]}]
     mapping["risk_reasons"] = {"O07": [
         {"id": "RR-O07-1", "text": "테스트용 이유 문장", "support": ["W79-1"], "reference": ["W79-2"],
          "caveat": ["F05-1"]},
@@ -527,10 +529,12 @@ def test_risk_reasons_are_the_same_in_both_backends():
     driver = FakeDriver(reverse=True)
     kg_sync.sync(driver, "neo4j", reasoned)
     kg, kg_json = Neo4jKnowledgeGraph(driver, "neo4j"), JsonKnowledgeGraph(reasoned)
-    for hazard in ("정적 공간 패턴", "적색 플래시"):
-        assert kg.kg_risk_reasons(hazard) == kg_json.kg_risk_reasons(hazard)
+    for hazard in query_inputs(reasoned)[0]:
+        assert kg.kg_risk_reasons(hazard) == kg_json.kg_risk_reasons(hazard), hazard
+        assert [(r["id"], r["common"]) for r in kg.kg_risk_reasons(hazard)][0] == ("RR-COMMON-1", True)
     reasons = kg.kg_risk_reasons("정적 공간 패턴")
-    assert [r["id"] for r in reasons] == ["RR-O07-1", "RR-O07-2"]
+    assert [r["id"] for r in reasons] == ["RR-COMMON-1", "RR-O07-1", "RR-O07-2"]
+    reasons = reasons[1:]
     assert [(c["id"], c["role"]) for c in reasons[0]["claims"]] == [("W79-1", "support"), ("W79-2", "reference"),
                                                                      ("F05-1", "caveat")]
 
