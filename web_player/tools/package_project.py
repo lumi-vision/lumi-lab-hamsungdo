@@ -18,6 +18,10 @@ for path in sorted(root.rglob("*")):
     if (len(relative.parts) == 1 and path.name in top) or relative.parts[0] in folders:
         files.append((path, "웹플레이어/" + relative.as_posix()))
 # V2.5 M8: the chatbot asks the root MCP server; the old ../MCP and ../RAG packages are not packaged.
+# Spec 12 P1: the LUMI runner and engine code live in the top-level lumi_engine package (server/engine_link.py).
+for path in sorted((root.parent / "lumi_engine").rglob("*")):
+    if path.is_file() and "__pycache__" not in path.parts:
+        files.append((path, "lumi_engine/" + path.relative_to(root.parent / "lumi_engine").as_posix()))
 subtitle_docs = root.parent / "자동 자막" / "README.md"
 if subtitle_docs.is_file():
     files.append((subtitle_docs, "자동 자막/README.md"))

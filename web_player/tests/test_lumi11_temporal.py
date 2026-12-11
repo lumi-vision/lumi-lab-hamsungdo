@@ -1,4 +1,4 @@
-"""루미 1.1 시간축 보정(colab/lumi11/residual_correction.temporal_frames).
+"""루미 1.1 시간축 보정(lumi_engine/runner/lumi11/residual_correction.temporal_frames).
 
 엔진 코드는 torch·cv2·pandas가 있는 엔진 환경(LUMI_B2_PYTHON)에서 돈다. 웹 환경에 torch를 넣지 않도록
 (검출 엔진은 별도 Python 프로세스) 이 검사도 test_measurements.py의 실제 엔진 검사처럼 그 환경의 하위 프로세스로 돌린다.
@@ -17,7 +17,7 @@ CHECK = textwrap.dedent('''
     import sys
     sys.path.insert(0, sys.argv[1])
     import numpy as np
-    from colab.lumi11.residual_correction import temporal_frames
+    from lumi_engine.runner.lumi11.residual_correction import temporal_frames
 
     frames = []
     for i in range(18):
@@ -47,7 +47,7 @@ def test_temporal_flashes_preserve_moving_edges(tmp_path):
     script = tmp_path / "temporal_check.py"
     script.write_text(CHECK, encoding="utf-8")
     environment = dict(os.environ, PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1", LUMI_B2_DEVICE="cpu")
-    process = subprocess.run([ENGINE_PYTHON, str(script), str(WEB_PLAYER)], capture_output=True, text=True,
+    process = subprocess.run([ENGINE_PYTHON, str(script), str(WEB_PLAYER.parent)], capture_output=True, text=True,
                              encoding="utf-8", env=environment, timeout=300)
     assert process.returncode == 0, process.stderr[-2000:]
     assert process.stdout.strip().endswith("ok")

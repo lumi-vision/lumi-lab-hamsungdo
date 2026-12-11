@@ -179,6 +179,10 @@
 
 - 엔진 환경에 OpenMP 런타임이 둘 이상 들어 있어, 루미 1.1 추가 보정 단계가 OMP Error #15로 실패한다.
 - 패키지를 정리해서 런타임이 하나만 남게 한다. `KMP_DUPLICATE_LIB_OK`는 쓰지 않는다.
+- 해결(12-11, 사용자): Anaconda와 분리한 새 엔진 가상환경 `lumi-engine-venv`를 만들어 OpenMP 런타임이 하나만 남게 했다.
+  `LUMI_B2_PYTHON`이 이 환경의 python을 가리킨다. `KMP_DUPLICATE_LIB_OK`는 쓰지 않았다.
+  - 엔진 실행부는 P1에서 `lumi_engine/`으로 옮겼다(명세 12 §2.1). 엔진 환경은 그대로 `LUMI_B2_PYTHON` 하나다.
+  - 남은 것: 14(1.1 추가 보정 단계까지 가는 영상으로 다시 확인).
 
 ### 14. 1.1 보정 검증 다시 확인
 

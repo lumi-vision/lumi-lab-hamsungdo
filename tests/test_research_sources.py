@@ -161,7 +161,7 @@ def test_links_follow_the_source_type():
 def test_dynamic_pattern_code_source_points_at_the_motion_rule():
     # LUMI11-1은 d7b1e87의 루미 1.1 코드다. web_player/는 지금 lumi 260f170 사본이지만 spatial_stft.py와
     # config.py는 d7b1e87과 같아서(web_player/SOURCE.md) 같은 줄 번호로 확인한다.
-    folder = PROJECT_ROOT / "web_player/colab/lumi11/vdcoreps"
+    folder = PROJECT_ROOT / "lumi_engine/runner/lumi11/vdcoreps"
     stft = (folder / "spatial_stft.py").read_text(encoding="utf8").splitlines()
     config = (folder / "config.py").read_text(encoding="utf8").splitlines()
     assert "Motion Discrimination" in stft[890] and stft[967].strip() == "is_dynamic = bool(has_dyn_area and is_moving)"

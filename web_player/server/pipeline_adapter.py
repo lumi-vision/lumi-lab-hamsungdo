@@ -28,11 +28,14 @@ from pydantic import ValidationError
 
 from server.contracts import (B2_ENGINE_NAMES, B2_HAZARD_TYPES, CORRECTION_CHECKED, PIPELINE_MODELS, Correction,
                               DangerSegment, SavedSubtitle)
+from server.engine_link import lumi_engine  # noqa: F401  (loads the shared package)
+from lumi_engine import result as engine_result
 
-MEASUREMENTS_FILE = "lumi-measurements.json"  # colab/b2_video.py writes it right after the original check
-MEASUREMENTS_FORMAT = "lumi-measurements/1"
+# lumi_engine/runner/b2_video.py writes the measurement file right after the original check (lumi_engine.result).
+MEASUREMENTS_FILE, MEASUREMENTS_FORMAT = engine_result.MEASUREMENTS_FILE, engine_result.MEASUREMENTS_FORMAT
 RESULT_FILE = "pipeline-result.json"
-JUDGMENT_COLUMNS = ("hazard_labels", "is_dangerous", "pattern_is_dynamic")  # engine verdicts, not measurements
+JUDGMENT_COLUMNS = engine_result.JUDGMENT_COLUMNS  # engine verdicts, not measurements
+to_ms, ms_span, is_number_list = engine_result.to_ms, engine_result.ms_span, engine_result.is_number_list
 ACTIVE = ("waiting", "queued", "running")
 CLEARED = {"pipeline_status": None, "pipeline_job_id": None, "pipeline_stage": None,
            "pipeline_progress": None, "pipeline_error": None}
@@ -66,17 +69,6 @@ def unreachable(error):
                for item in leaves(error))
 
 
-def to_ms(seconds):
-    """Web seconds → pipeline ms (spec 02 §4: round(초 × 1000))."""
-    return round(seconds * 1000)
-
-
-def ms_span(start, end):
-    """A web segment's pipeline [start_ms, end_ms); at least 1 ms so rounding never empties it (W06)."""
-    start_ms = to_ms(start)
-    return start_ms, max(to_ms(end), start_ms + 1)
-
-
 def pipeline_url():
     """`LUMI_PIPELINE_MCP_URL`, or None when the pipeline is not connected. Loopback only (spec 01 §3.1)."""
     value = os.getenv("LUMI_PIPELINE_MCP_URL", "").strip()
@@ -93,37 +85,12 @@ def pipeline_url():
     return value
 
 
-def is_number_list(values):
-    return isinstance(values, list) and all(
-        value is None or (isinstance(value, (int, float)) and not isinstance(value, bool)) for value in values
-    )
-
-
 def detections_from_measurements(record, model_id):
-    """Build the `detections` input (spec 02 §4) from the measurement file of one LUMI run."""
-    if not isinstance(record, dict) or record.get("format") != MEASUREMENTS_FORMAT:
-        raise PipelineError("루미 측정 파일 형식을 알 수 없어 장면 설명을 시작하지 않았어요.")
-    if record.get("status") != "completed":
-        raise PipelineError("루미 측정을 저장하지 못해 장면 설명을 시작하지 않았어요.")
+    """Build the `detections` input (spec 02 §4) from the measurement file of one LUMI run (lumi_engine)."""
     try:
-        engine = record["engine"]
-        if engine["model_id"] != model_id:
-            raise PipelineError("측정 파일의 루미 버전이 분석 작업과 달라 장면 설명을 시작하지 않았어요.")
-        segments = []
-        for item in record["segments"]:
-            start_ms, end_ms = ms_span(item["start"], item["end"])
-            segment = {"start_ms": start_ms, "end_ms": end_ms, "hazard_type": item["hazard_type"]}
-            if item.get("peak_risk"):
-                segment["peak_risk"] = item["peak_risk"]
-            segments.append(segment)
-        # Per-frame judgment labels and flags are not measurements; the pipeline takes numbers only. A flag of an
-        # unchecked type is all null and would pass as numbers, so judgment columns are dropped by name too.
-        measurements = {name: values for name, values in record["measurements"].items()
-                        if name not in JUDGMENT_COLUMNS and is_number_list(values)}
-        return {"engine": engine, "hazard_types_checked": list(record["hazard_types_checked"]),
-                "segments": segments, "measurements": measurements, "criteria": record["criteria"]}
-    except (KeyError, TypeError, AttributeError) as exc:
-        raise PipelineError("루미 측정 파일 형식이 올바르지 않아 장면 설명을 시작하지 않았어요.") from exc
+        return engine_result.detections_from_measurements(record, model_id)
+    except engine_result.EngineResultError as exc:
+        raise PipelineError(str(exc)) from exc
 
 
 def engine_segment(record, model_id):

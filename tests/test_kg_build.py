@@ -264,7 +264,7 @@ def test_inconsistent_sources_stop_the_build(case):
 
 def _engine_copy(tmp_path, edit):
     folder = tmp_path / "vdcoreps"
-    shutil.copytree(PROJECT_ROOT / "web_player/colab/lumi11/vdcoreps", folder,
+    shutil.copytree(PROJECT_ROOT / "lumi_engine/runner/lumi11/vdcoreps", folder,
                     ignore=shutil.ignore_patterns("__pycache__"))
     config = folder / "config.py"
     config.write_text(edit(config.read_text(encoding="utf-8")), encoding="utf-8")

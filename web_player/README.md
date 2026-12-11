@@ -113,7 +113,7 @@ python -m pytest -q
 
 - web/: 웹플레이어
 - server/: API, 업로드, 작업 관리, 모델·자막 연결
-- colab/: GPU 워커와 실행 노트북
+- colab/: GPU 워커와 실행 노트북(루미 실행기와 엔진 코드는 저장소 최상위 `lumi_engine/`)
 - subtitle_mcp/: 기존 자막 함수를 연결하는 MCP 서버
 - deploy/: AWS 실행 안내
 - tests/: 서버·MCP 검증
@@ -149,7 +149,7 @@ if (!(Test-Path .env)) { Copy-Item .env.example .env }
 
 ## 두 번째 모델 · 루미 1.1
 
-모델 목록에서 루미 1.1을 선택합니다. `colab/lumi11/vdcoreps`에 동봉된 루미 1.1 기준 코드와 기본 설정으로 원본을 검사합니다. 1.1의 핵심 마스크 내부에서 기준 코드의 프레임별 가중치를 사용해 감광하고, 각 영상 후보도 같은 1.1 기준으로 재검사합니다. 분석 작업에 `lumi11-masks/masks.npz`, `intervals.csv`, `report.json`이 저장됩니다.
+모델 목록에서 루미 1.1을 선택합니다. `lumi_engine/runner/lumi11/vdcoreps`(저장소 최상위, 12-11 P1에서 옮김)에 동봉된 루미 1.1 기준 코드와 기본 설정으로 원본을 검사합니다. 1.1의 핵심 마스크 내부에서 기준 코드의 프레임별 가중치를 사용해 감광하고, 각 영상 후보도 같은 1.1 기준으로 재검사합니다. 분석 작업에 `lumi11-masks/masks.npz`, `intervals.csv`, `report.json`이 저장됩니다.
 
 루미 1.1은 분석 작업 폴더의 `lumi11-masks`에 프레임별 마스크와 검출 구간을 저장합니다. 서버 안에서는 각 루미 버전을 별도 프로세스로 실행합니다.
 

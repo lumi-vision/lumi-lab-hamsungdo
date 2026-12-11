@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from colab import b2_video
+from lumi_engine.runner import b2_video
 from server.contracts import B2_HAZARD_TYPES, B2_VERSIONS, HAZARD_TYPES, PIPELINE_MODELS
 
 COLAB = Path(b2_video.__file__).resolve().parent
@@ -380,3 +380,30 @@ def test_real_engines_write_measurement_files(tmp_path, version, mode):
     else:
         assert record["masks"] == "confirmed_core"
         assert all(segment["mask"]["frames_with_mask"] > 0 for segment in record["segments"])
+
+
+@needs_engine
+@pytest.mark.parametrize("version", ["1.0", "1.1"])
+def test_real_engines_run_through_the_shared_lumi_engine(tmp_path, version, monkeypatch):
+    """W01 (spec 12 P1): the web backend runs LUMI 1.0 and 1.1 through lumi_engine in the real engine environment."""
+    import asyncio
+
+    import imageio_ffmpeg
+    from server import b2_runtime
+
+    clip = tmp_path / "clip.mp4"
+    subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-v", "error", "-y", "-f", "lavfi", "-i",
+                    "color=c=white:s=160x90:r=30:d=2", "-vf", "negate=enable='lt(mod(n,5),2)'",
+                    "-pix_fmt", "yuv420p", str(clip)], check=True)
+    monkeypatch.setenv("LUMI_B2_PYTHON", ENGINE_PYTHON)
+    monkeypatch.setenv("LUMI_B2_DEVICE", "cpu")
+    if not os.getenv("LUMI_B2_FFMPEG_DIR"):
+        monkeypatch.setenv("LUMI_B2_FFMPEG_DIR", str(Path(imageio_ffmpeg.get_ffmpeg_exe()).parent))
+    model_id = {"1.0": "lumi-partial-b2", "1.1": "lumi-partial-1-1"}[version]
+    out = tmp_path / "out"
+    out.mkdir()
+    result = asyncio.run(b2_runtime.infer(clip, out / "processed.mp4", model_id, analysis_mode="detect"))
+    assert result["kind"] == "detection" and isinstance(result["danger_segments"], list)
+    record = read(out / b2_video.MEASUREMENTS_FILE)
+    assert record["status"] == "completed" and record["engine"]["model_id"] == model_id
+    assert record["hazard_types_checked"] == list(B2_HAZARD_TYPES[model_id])

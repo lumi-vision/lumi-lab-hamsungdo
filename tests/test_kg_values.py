@@ -134,7 +134,7 @@ def test_changed_from_lists_the_version_difference():
     assert snapshot["report"]["engine_changes"]["lumi-1.1"]["diff"] == edge["props"]["diff"]
 
 
-def _engine_copy(tmp_path, edit, folder="web_player/colab/lumi11/vdcoreps", engine="lumi-1.1", key="config"):
+def _engine_copy(tmp_path, edit, folder="lumi_engine/runner/lumi11/vdcoreps", engine="lumi-1.1", key="config"):
     target = tmp_path / "engine"
     shutil.copytree(PROJECT_ROOT / folder, target, ignore=shutil.ignore_patterns("__pycache__"))
     config = target / "config.py"

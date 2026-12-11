@@ -159,7 +159,7 @@ def test_lumi_candidate_preserves_aac_tail(tmp_path):
     import shutil
     import subprocess
 
-    from colab import b2_video
+    from lumi_engine.runner import b2_video
 
     ffmpeg = shutil.which("ffmpeg")
     ffprobe = shutil.which("ffprobe")
@@ -197,7 +197,7 @@ def test_lumi_candidate_preserves_aac_tail(tmp_path):
 def test_vfr_preserves_midstream_changes_and_last_duration(monkeypatch):
     import json
     from types import SimpleNamespace
-    from colab import b2_video
+    from lumi_engine.runner import b2_video
 
     pts = [0, .033, .066, .071, .121, .18]
     stream = {"avg_frame_rate": "30", "duration": ".201"}
@@ -222,7 +222,7 @@ def test_lumi_original_only_runs_one_detection_pass(monkeypatch, tmp_path, short
     from pathlib import Path
     from types import SimpleNamespace
 
-    from colab import b2_video
+    from lumi_engine.runner import b2_video
 
     monkeypatch.syspath_prepend(str(Path(b2_video.__file__).parent))
     from lumi11 import lumi11_masks
@@ -353,7 +353,7 @@ def test_lumi_jobs_publish_live_progress(client, monkeypatch, cancel):
 
 
 def test_lumi11_keeps_time_for_residuals_when_masked_candidates_slow_down(monkeypatch):
-    from colab import b2_video
+    from lumi_engine.runner import b2_video
 
     timings = iter([55, 115, 115, 205, 205, 345])
     monkeypatch.setattr(b2_video, "monotonic", lambda: next(timings))

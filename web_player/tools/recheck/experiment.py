@@ -15,7 +15,7 @@ from planner import evaluate, fit
 
 HERE = Path(__file__).resolve().parent
 PLAYER = HERE.parents[1]
-sys.path.insert(0, str(PLAYER / "colab"))
+sys.path.insert(0, str(PLAYER.parent / "lumi_engine" / "runner"))  # 12-11 P1: 실행기는 lumi_engine으로 옮김
 from lumi12 import engine
 
 # Source IDs assigned before measurements. All renditions of a source stay together.

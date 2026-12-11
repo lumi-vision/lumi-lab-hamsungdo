@@ -12,7 +12,7 @@
 #
 # 숫자 값은 적지 않는다. "면적 > 40%" 같은 기준 문장은 조회할 때 파라미터 이름·op와 그 버전의 값을 합쳐 만든다.
 # 주석의 「…」는 hazard_research.json의 bounds·limit 문장이나 카드의 value·limit 문장으로, 판단 근거다.
-# 코드 위치는 엔진 폴더(web_player/colab/lumi10/vdcoreps, 1.1은 lumi11/vdcoreps) 기준이다.
+# 코드 위치는 엔진 폴더(lumi_engine/runner/lumi10/vdcoreps, 1.1은 lumi11/vdcoreps) 기준이다(12-11 P1에서 web_player/colab에서 옮김).
 #
 # 표시
 #   claims / reference / contrast → 기준과 근거 카드의 연결. 역할은 아래 claim_roles
@@ -60,7 +60,7 @@ engines:
   lumi-1.0:
     model_id: lumi-partial-b2
     label: 루미 1.0
-    config: web_player/colab/lumi10/vdcoreps/config.py      # 명세 02 §2: rockrovks Partial/B2 vdcoreps
+    config: lumi_engine/runner/lumi10/vdcoreps/config.py      # 명세 02 §2: rockrovks Partial/B2 vdcoreps
     repository: lumi-vision/lumi-lab-rockrovks
     commit: 8f70d413b7cece00bf310158c836dff6dc46359f
     path: Partial/B2/vdcoreps
@@ -69,7 +69,7 @@ engines:
   lumi-1.1:
     model_id: lumi-partial-1-1
     label: 루미 1.1
-    config: web_player/colab/lumi11/vdcoreps/config.py
+    config: lumi_engine/runner/lumi11/vdcoreps/config.py
     repository: lumi-vision/lumi
     commit: 260f170d66b916633f1df1e352bdd1b66d8964f6
     # ↑ R1: 지금 사본의 커밋. LUMI11-1 카드의 d7b1e87과 config.py·spatial_stft.py가 같다(web_player/SOURCE.md)

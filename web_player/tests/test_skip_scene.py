@@ -7,6 +7,7 @@ record nor copy is usable, skipping keeps working and the caption shows the haza
 """
 import asyncio
 from contextlib import contextmanager
+from pathlib import Path
 import socket
 import time
 
@@ -372,11 +373,30 @@ def test_no_local_scene_model_or_prepass_is_left(monkeypatch, tmp_path):
 
 
 def test_lumi_engine_results_carry_no_pipeline_fields(monkeypatch, tmp_path):
-    async def run_prediction(*arguments, **options):
-        return b2_runtime.Prediction.model_validate(
-            {"kind": "detection", "danger_segments": [{"start": 1, "end": 2, "risk": "휘도 플래시"}]})
+    async def run_runner(*arguments, **options):  # the lumi_engine runner subprocess (spec 12 §2.1 P1)
+        return {"kind": "detection", "danger_segments": [{"start": 1, "end": 2, "risk": "휘도 플래시"}]}
 
     monkeypatch.setattr(b2_runtime, "local_python", lambda: "python")
-    monkeypatch.setattr(b2_runtime, "run_prediction", run_prediction)
+    monkeypatch.setattr(b2_runtime.engine_run, "run_runner", run_runner)
     result = asyncio.run(b2_runtime.infer(tmp_path / "in.mp4", tmp_path / "out.mp4", LUMI11))
     assert result["danger_segments"] == [{"start": 1.0, "end": 2.0, "risk": "휘도 플래시", "scene": ""}]
+
+
+def test_the_web_runs_lumi_through_the_shared_engine_module():
+    """Spec 12 §2.1 P1: the web backend uses the top-level lumi_engine package, and its ids match the web contract."""
+    import lumi_engine
+    from server import contracts
+    from server.engine_link import DEFAULT_FOLDER
+
+    assert Path(lumi_engine.__file__).resolve().parent == DEFAULT_FOLDER
+    assert Path(contracts.__file__).resolve().parents[1] == Path(__file__).resolve().parents[1]  # web's own server
+    assert b2_runtime.engine_run is lumi_engine.run
+    models = lumi_engine.MODELS
+    assert set(models) == set(contracts.B2_VERSIONS)
+    for model_id, model in models.items():
+        assert model.runner_version == contracts.B2_VERSIONS[model_id] == contracts.RUNNER_VERSIONS[model_id]
+        assert model.engine == contracts.B2_ENGINE_NAMES[model_id]
+        assert model.hazard_types == tuple(contracts.B2_HAZARD_TYPES[model_id])
+        assert model.name == contracts.B2_MODELS[model_id]["name"]
+    assert [model.model_id for model in lumi_engine.list_models()] == list(contracts.PIPELINE_MODELS)
+    assert lumi_engine.HAZARD_TYPES == contracts.HAZARD_TYPES
