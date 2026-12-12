@@ -1,0 +1,5 @@
+# 루트 환경(lumi-venv) 테스트용: 서비스 의존성(requirements.txt) + pytest.
+# 설치: %USERPROFILE%\lumi-venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+-r requirements.txt
+pytest==9.2.0
+pytest-asyncio==1.5.0

@@ -1,0 +1,4 @@
+# 웹 환경(apps\web_player\.venv) 테스트용: 웹 의존성(requirements.txt) + pytest.
+# 설치(저장소 루트에서): apps\web_player\.venv\Scripts\python.exe -m pip install -r apps\web_player\requirements-dev.txt
+-r requirements.txt
+pytest==9.1.1

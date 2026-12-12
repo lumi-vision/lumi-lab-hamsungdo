@@ -1,5 +1,22 @@
+# 프로젝트 메타데이터와 루트 pytest 설정. 설치용 패키지 정의(build-system)는 없다: 의존성은 환경별 requirements*.txt.
+# version은 서비스 버전(V2.5)과 같게 둔다. requires-python은 실제 설치·테스트로 확인한 버전만 적는다(3.13, 2026-12-12).
 [project]
 name = "lumi-player"
-version = "0.1.0"
+version = "2.5.0"
 description = "LUMI web player and Streamable HTTP MCP explanation server"
-requires-python = ">=3.11"
+requires-python = "==3.13.*"
+
+[tool.pytest.ini_options]
+# 루트 환경(lumi-venv)의 기본 테스트. 웹 테스트(apps/web_player/tests)는 웹 환경에서 따로 돈다(tests/README.md).
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "-ra --strict-markers"
+markers = [
+    "integration: 서버를 실제로 띄우거나 여러 계층을 함께 거치는 테스트(기본 실행에 포함)",
+    "engine: 실제 루미 엔진 환경(LUMI_B2_PYTHON / lumi-engine-venv)이 있어야 도는 테스트",
+    "openai: 실제 OpenAI API를 부르는 테스트(비용 발생, 기본 꺼짐)",
+    "neo4j: 실제 Neo4j(AuraDB) 계정이 있어야 도는 테스트(기본 꺼짐)",
+    "pdf: 팀에서 받은 PDF 원문·색인이 있어야 도는 테스트",
+    "gpu: GPU가 있어야 도는 테스트",
+]
