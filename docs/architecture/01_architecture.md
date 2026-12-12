@@ -70,3 +70,30 @@ sequenceDiagram
 - 이식: `LocalSceneModel` → `core/explanation/vlm/qwen_llama_backend.py`(선택), `lecture_stt` → `core/explanation/tools/transcript.py`(선택).
 - 꺼 둠(코드 유지): CNN 어댑터(`core/explanation/detectors/cnn_adapter.py`, `cnn_worker.py`, `models_8class.py`), `get_gradcam`, CNN 점수 기반 게이트 트리거(`config/pipeline.cnn.yaml` 프로필로만 켠다). 가중치 파일은 제출본에 없다.
 - 제출본에서 뺌: 개발용 PySide6 데스크톱 플레이어. 내장 A1 코어(`vendor/lumi/vdcorefs`)는 내부 `/mcp`의 개발용 탐지 경로(`model_id="a1-dev"`)와 패턴 측정 워커(`core/explanation/tools/pattern_worker.py`)가 쓰므로 남긴다.
+
+## 5. 계층 책임과 의존 방향
+
+| 계층 | 책임 | 의존해도 되는 계층 |
+|---|---|---|
+| `apps/` (UI·API·서버 어댑터) | 화면(`web_player/web`), 웹 API(`web_player/backend`), MCP 서버(`mcp_server`). 요청 검증·작업 큐·어댑터 | `core/*`, `knowledge`, `shared`, `config` |
+| `core/engine/` (판정·보정) | 루미 엔진 실행부, 결과 계약, 결과 캐시, 작업 잠금 | 표준 라이브러리만(엔진 코드는 엔진 환경의 별도 프로세스) |
+| `core/explanation/` (근거·게이트·설명·질의응답) | 근거 수집, 게이트, 보강 에이전트, 건너뛰기 자막, 질의응답 | `knowledge`, `shared`, `config` |
+| `knowledge/` (지식그래프·PDF RAG·연구 근거) | 그래프 구축·조회, Neo4j 백엔드, PDF 색인·검색, 근거 원본(`sources/`) | `shared` |
+| `shared/` (공통 규격·경로·설정) | 앱에 종속되지 않는 데이터 규격, 저장소 경로, 설정 읽기, 미디어 유틸리티 | 표준 라이브러리·외부 패키지만 |
+| `config/` (설정·정책) | 파이프라인·게이트 임계값, 표시 정책 | - |
+| `vendor/` (외부·기존 코어) | 내장 A1 코어. 수정하지 않는다 | - |
+
+방향: `apps → core/explanation → knowledge → shared`, `apps → core/engine`. `shared`에는 앱 정책(화면 규칙, Tool 구성, 특정
+클라이언트 동작)을 넣지 않고, 아래 계층은 위 계층을 import하지 않는다. 웹 백엔드는 `core/explanation`을 직접 부르지 않고 MCP를
+거친다. 2026-12-12 import 분석 결과 이 방향을 어기는 것은 아래 후보뿐이다.
+
+### 5.1 경계가 모호한 파일(후보, 옮기지 않음)
+
+| 파일 | 내용 | 모호한 점 |
+|---|---|---|
+| `shared/media_identity.py` | 영상 식별값(내용 sha256) | `core.engine.digest`를 import한다(공통 계층이 엔진 계층에 의존) |
+| `shared/mcp_client.py`, `shared/skip_subtitles.py` | MCP 클라이언트, 건너뛰기 자막 결과 해석 | 삭제된 PySide6 플레이어용 클라이언트. `start_pipeline_analysis`가 개발용 `model_id="a1-dev"`를 고정한다(앱 정책). 지금은 `apps/mcp_server/startup.py`의 기동 확인만 쓴다 |
+| `shared/config.py` | 설정 읽기 | MCP 서버 전용 설정(캡션 백엔드, Gemini, 허용 폴더 기본값)이 들어 있다 |
+| `apps/web_player/backend/korean.py` | 조사 처리 | `shared/korean.py`와 같은 내용의 사본(테스트가 같음을 확인). 웹 환경에서 루트 의존성 없이 쓰려는 의도 |
+| `apps/web_player/web/local.js` | 서버 없는 미리보기 모드 | 미리보기 빌드 도구가 제출본에서 빠져 `LUMI_LOCAL`일 때만 쓰인다 |
+| `core/explanation/contracts.py` | 파이프라인 계약 | 계약 모듈이 함수 안에서 `knowledge.graph`를 읽는다(엔진별 유형 목록) |

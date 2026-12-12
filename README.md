@@ -43,6 +43,22 @@ flowchart LR
   (`lumi-engine-venv`, torch). 엔진 코드는 엔진 환경의 별도 프로세스에서만 돈다.
 - 자세한 구조: [아키텍처 명세](docs/architecture/01_architecture.md) · [Mermaid 구조도](docs/architecture/architecture.mmd)
 
+### 3.1 계층 책임과 의존 방향
+
+| 계층 | 책임 | 하지 않는 일 |
+| --- | --- | --- |
+| `apps/` | UI(`web_player/web`), 웹 API(`web_player/backend`), MCP 서버 어댑터(`mcp_server`): 요청을 받아 아래 계층을 부른다 | 판정 규칙, 설명 생성 규칙 보유 |
+| `core/engine/` | 판정·보정(루미 1.0·1.1·1.2 실행부, 결과 캐시, 작업 잠금) | 설명, LLM 호출 |
+| `core/explanation/` | 근거 수집, 게이트, 보강 에이전트, 건너뛰기 자막, 질의응답 | 판정 변경, 보정 |
+| `knowledge/` | 지식그래프 구축·조회, PDF RAG 색인·검색, 연구 근거 원본(`sources/`) | 판정 변경 |
+| `shared/` | 앱에 종속되지 않는 공통 규격(`schemas.py`), 경로(`paths.py`), 설정, 미디어 유틸리티 | 앱 정책(화면 규칙, Tool 구성) |
+| `config/` | 파이프라인·게이트 정책(`pipeline.yaml`), 표시 정책(`hazard_display.json`) | 코드 |
+| `vendor/` | 외부·기존 코어(내장 A1 `vdcorefs`). 그대로 둔다 | - |
+
+의존 방향은 `apps → core/explanation → knowledge → shared`, `apps → core/engine`이다. 아래 계층은 위 계층을 부르지 않는다
+(엔진은 표준 라이브러리만 쓰고 앱·설명·지식 계층을 import하지 않는다. `tests/engine/test_lumi_engine.py`의 `test_the_engine_code_moved_unchanged_and_the_package_stays_light`가 확인).
+예외로 `shared/media_identity.py`가 `core.engine.digest`를 쓴다. 이런 경계가 모호한 파일(옮기지 않고 후보로만 둔다)은 [아키텍처 명세 §5](docs/architecture/01_architecture.md#5-계층-책임과-의존-방향)에 있다.
+
 ## 4. 핵심 설계 원칙
 
 1. **판정은 엔진만**: 측정·VLM·RAG·에이전트·게이트는 판정과 게이트 사유를 바꾸지 않는다. 공개 MCP에는 판정 입력이나
@@ -71,9 +87,10 @@ flowchart LR
 ```text
 .
 ├─ setup.cmd / start.cmd        설치 / 실행 진입점
+├─ pyproject.toml, requirements*.txt   메타데이터·pytest 설정, 환경별 의존성(7.1)
 ├─ apps/
 │  ├─ web_player/               웹 프론트엔드(web/), 웹 백엔드(backend/), 자막 MCP(subtitle_mcp/),
-│  │                            원격 GPU 워커(colab/, 선택), 웹 의존성·환경변수 예시
+│  │                            원격 GPU 워커(colab/, 선택), 웹 테스트(tests/), 웹 의존성·환경변수 예시
 │  └─ mcp_server/               내부·공개 MCP 인터페이스와 서버 실행부(main.py, public.py, kg_tools.py, detection.py)
 ├─ core/
 │  ├─ engine/                   루미 판정·보정 엔진(runner/lumi10·lumi11·lumi12), 실행부·결과 캐시·작업 잠금
@@ -87,8 +104,9 @@ flowchart LR
 ├─ vendor/lumi/vdcorefs         내장 A1 코어(패턴 측정 워커·개발용 탐지 경로가 사용)
 ├─ scripts/
 │  ├─ setup/                    실행 전 점검(preflight.py), 환경변수 양식 비밀값 검사
-│  ├─ run/                      MCP 서버·웹플레이어 개별 실행
+│  ├─ run/                      MCP 서버·웹플레이어 개별 실행, 전체 테스트(run-tests.cmd)
 │  └─ knowledge/                지식그래프 빌드·동기화, PDF 색인
+├─ tests/                       루트 환경 테스트(engine·explanation·knowledge·mcp·shared), tests/README.md
 ├─ data/                        실행 중 생성되는 데이터(Git 제외)
 ├─ media/                       입력 영상(Git 제외)
 └─ docs/                        기술 명세
@@ -101,6 +119,7 @@ flowchart LR
 ## 7. 설치 및 실행 방법
 
 필요한 것: Windows 10/11, **python.org 파이썬 3.13**(Anaconda 아님), FFmpeg·ffprobe(원본만 검사할 때도 필요).
+지원 파이썬은 실제 새 설치·테스트로 확인한 **3.13**뿐이다(3.13.14, `pyproject.toml`의 `requires-python`). 다른 버전은 확인하지 않았다.
 저장소 경로에 공백이나 한글이 있어도 된다.
 
 1. **`setup.cmd`** 실행: 루트 환경(`%USERPROFILE%\lumi-venv`), 엔진 환경(`%USERPROFILE%\lumi-engine-venv`, torch CPU),
@@ -112,6 +131,7 @@ flowchart LR
    | --- | --- | --- |
    | `.env` | `OPENAI_API_KEY` | 장면 설명·건너뛰기 자막 문장·챗봇 답변. 없으면 이 기능만 꺼진다 |
    | `.env` **와** `apps\web_player\.env` | `LUMI_B2_PYTHON` | 엔진 환경의 `python.exe`. **두 파일에 같은 경로** |
+   | `apps\web_player\.env` | `LUMI_PIPELINE_MCP_URL` | `http://127.0.0.1:8000/mcp`. 비우면 웹이 루트 MCP 서버에 붙지 않아 설명 파이프라인·챗봇·건너뛰기 자막이 꺼진다(판정·재생은 된다) |
    | `.env` **와** `apps\web_player\.env` | `LUMI_B2_FFMPEG_DIR` | FFmpeg가 PATH에 없을 때만, 그 `bin` 폴더 |
    | `.env` | `LUMI_KG_BACKEND`, `NEO4J_*` | 선택. 비우면 지식그래프는 json 스냅샷 |
 
@@ -139,6 +159,36 @@ flowchart LR
 - **대사 추출·로컬 Qwen VLM**: `config/pipeline.yaml`의 `evidence.transcript`, `vlm.backend: qwen_llama`와
   [requirements-optional.txt](requirements-optional.txt). 기본은 꺼져 있다.
 - **Git 훅**: `git config core.hooksPath .githooks`로 켜면 `.env.example` 양식에 실제 값이 들어간 커밋을 막는다.
+
+### 7.1 의존성 파일과 실행 환경
+
+세 실행 환경은 합치지 않는다. 버전을 한꺼번에 올리지 않는다.
+
+| 파일 | 설치 대상 | 역할 |
+| --- | --- | --- |
+| `pyproject.toml` | - | 프로젝트 메타데이터(서비스 버전 V2.5 = `2.5.0`), 지원 파이썬 버전, 루트 pytest 설정·marker. 설치용 패키지 정의는 아니다 |
+| `requirements.txt` | 루트 환경 `lumi-venv` | MCP 서버·설명 파이프라인·지식그래프·PDF RAG (`mcp==2.3.0`, OpenCV, ONNX Runtime, PyMuPDF, neo4j) |
+| `requirements-engine.txt` | 엔진 환경 `lumi-engine-venv` | 루미 판정·보정 엔진 (`torch` CPU, `numpy==2.4.6`, OpenCV headless, pandas, Pillow) |
+| `requirements-optional.txt` | 루트 환경(선택) | 대사 추출(faster-whisper) 등 기본으로 꺼진 기능 |
+| `apps/web_player/requirements.txt` | 웹 환경 `apps\web_player\.venv` | 웹 백엔드 (FastAPI, Uvicorn, `mcp==1.30.0`) |
+| `requirements-dev.txt`, `apps/web_player/requirements-dev.txt` | 루트·웹 환경 | 각 환경 의존성 + 테스트 도구(pytest). [tests/README.md](tests/README.md) |
+
+환경을 나눈 이유
+
+- **MCP SDK**: 루트 MCP 서버는 `mcp==2.3.0`, 웹 백엔드는 `mcp==1.30.0` 클라이언트를 쓴다. 두 버전은 한 환경에 함께 설치할 수 없다.
+- **PyTorch·NumPy**: 엔진만 torch가 필요하고, torch와 맞춘 `numpy==2.4.6`을 고정한다. 루트·웹 환경에는 torch를 넣지 않는다
+  (엔진은 별도 프로세스로만 돈다).
+- **OMP 중복**: Anaconda 기반 환경에서 torch를 쓰면 Intel OpenMP 런타임(`libiomp5md.dll`)이 두 벌 올라와
+  `OMP Error #15`로 멈춘다. 엔진 환경은 python.org 파이썬의 venv로 만든다(`setup.cmd`가 확인).
+
+### 7.2 테스트
+
+```powershell
+scripts\run\run-tests.cmd
+```
+
+루트 환경 → 웹 환경 → 화면 JS 순서로 기본 테스트를 돌리고, 하나라도 실패하면 종료 코드 1로 끝난다. 기본 테스트는 API 키·PDF·Neo4j·GPU
+없이 돌고 비용이 들지 않는다. 테스트 의존성 설치, marker, 선택 테스트 켜는 법: [tests/README.md](tests/README.md).
 
 ## 8. 기술 명세
 
