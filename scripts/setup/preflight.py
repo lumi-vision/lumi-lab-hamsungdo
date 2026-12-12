@@ -5,6 +5,7 @@
 
 항목마다 OK/문제와 고치는 방법 한 줄을 보여 준다. 키·엔진 경로 같은 .env 값은 출력하지 않는다(있음/없음, 같음/다름만).
 P3부터 MCP 서버도 루미 엔진을 직접 돌리므로 루트 .env와 apps/web_player/.env 모두에 같은 엔진 경로(LUMI_B2_PYTHON)가 있어야 한다.
+웹이 루트 MCP 서버에 붙는 주소(apps/web_player/.env의 LUMI_PIPELINE_MCP_URL)가 비면 챗봇·장면 설명이 꺼지므로 따로 알린다.
 표준 라이브러리만 쓴다(루트 환경 설치가 덜 됐어도 돈다).
 """
 
@@ -148,6 +149,12 @@ def run_checks(root: Path = ROOT, environ: Mapping[str, str] = os.environ,
                      and filled(root_env, "NEO4J_USERNAME", "NEO4J_USER"))
             items.append(Item("루트 .env Neo4j 접속 정보", ready, "채워짐" if ready else "비어 있는 값 있음",
                               "NEO4J_URI·NEO4J_USERNAME·NEO4J_PASSWORD를 채우거나 LUMI_KG_BACKEND를 json으로 두세요."))
+    if web_env is not None:
+        connected = filled(web_env, "LUMI_PIPELINE_MCP_URL")
+        mcp_port = (root_env or {}).get("LUMI_PORT", "").strip() or "8000"
+        items.append(Item("apps/web_player/.env LUMI_PIPELINE_MCP_URL", connected,
+                          "채워짐" if connected else "비어 있음 — 챗봇·장면 설명이 꺼짐",
+                          f"apps/web_player/.env에 LUMI_PIPELINE_MCP_URL=http://127.0.0.1:{mcp_port}/mcp를 넣으세요."))
     paths = {}
     for label, env, base in (("루트 .env", root_env, root), ("apps/web_player/.env", web_env, root)):
         if env is None:

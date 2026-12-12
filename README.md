@@ -123,7 +123,7 @@ flowchart LR
 저장소 경로에 공백이나 한글이 있어도 된다.
 
 1. **`setup.cmd`** 실행: 루트 환경(`%USERPROFILE%\lumi-venv`), 엔진 환경(`%USERPROFILE%\lumi-engine-venv`, torch CPU),
-   웹 환경(`apps\web_player\.venv`), `.env` 두 개(값은 비어 있음)를 만들고 FFmpeg를 확인한다. 이미 있는 환경과 `.env`는
+   웹 환경(`apps\web_player\.venv`), `.env` 두 개(키·엔진 경로는 비어 있음)를 만들고 FFmpeg를 확인한다. 이미 있는 환경과 `.env`는
    덮어쓰지 않는다.
 2. **`.env` 두 개 채우기** (값은 채팅·커밋에 넣지 않는다)
 
@@ -131,7 +131,7 @@ flowchart LR
    | --- | --- | --- |
    | `.env` | `OPENAI_API_KEY` | 장면 설명·건너뛰기 자막 문장·챗봇 답변. 없으면 이 기능만 꺼진다 |
    | `.env` **와** `apps\web_player\.env` | `LUMI_B2_PYTHON` | 엔진 환경의 `python.exe`. **두 파일에 같은 경로** |
-   | `apps\web_player\.env` | `LUMI_PIPELINE_MCP_URL` | `http://127.0.0.1:8000/mcp`. 비우면 웹이 루트 MCP 서버에 붙지 않아 설명 파이프라인·챗봇·건너뛰기 자막이 꺼진다(판정·재생은 된다) |
+   | `apps\web_player\.env` | `LUMI_PIPELINE_MCP_URL` | 양식 기본값 `http://127.0.0.1:8000/mcp`(MCP 서버 포트를 바꿨으면 그 포트). 비우면 웹이 루트 MCP 서버에 붙지 않아 설명 파이프라인·챗봇·건너뛰기 자막이 꺼진다(판정·재생은 된다). 점검에서 알려 준다 |
    | `.env` **와** `apps\web_player\.env` | `LUMI_B2_FFMPEG_DIR` | FFmpeg가 PATH에 없을 때만, 그 `bin` 폴더 |
    | `.env` | `LUMI_KG_BACKEND`, `NEO4J_*` | 선택. 비우면 지식그래프는 json 스냅샷 |
 

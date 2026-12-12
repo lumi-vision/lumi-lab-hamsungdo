@@ -27,7 +27,8 @@ def project(tmp_path, *, root_engine, web_engine, key=SECRET, extra=""):
     (tmp_path / "apps" / "web_player").mkdir(parents=True)
     (tmp_path / ".env").write_text(f'# 주석\nOPENAI_API_KEY="{key}"\nLUMI_B2_PYTHON={root_engine}\n'
                                    f"LUMI_PORT={free_port()}\n{extra}", encoding="utf-8")
-    (tmp_path / "apps" / "web_player" / ".env").write_text(f"LUMI_B2_PYTHON={web_engine}  # 엔진\n", encoding="utf-8")
+    (tmp_path / "apps" / "web_player" / ".env").write_text(
+        f"LUMI_B2_PYTHON={web_engine}  # 엔진\nLUMI_PIPELINE_MCP_URL=http://127.0.0.1:8000/mcp\n", encoding="utf-8")
     return tmp_path
 
 
@@ -90,6 +91,29 @@ def test_missing_env_files_and_engine_path(tmp_path):
     assert items["엔진 경로(루트 .env LUMI_B2_PYTHON)"].detail == "없음"
 
 
+def test_empty_pipeline_mcp_url_is_reported_with_the_fix(tmp_path):
+    """웹 .env의 LUMI_PIPELINE_MCP_URL이 비면 웹이 루트 MCP 서버에 붙지 않아 챗봇·장면 설명이 꺼진다."""
+    engine = tmp_path / "engine" / "python.exe"
+    engine.parent.mkdir()
+    engine.write_bytes(b"")
+    root = project(tmp_path, root_engine=engine, web_engine=engine)
+    name = "apps/web_player/.env LUMI_PIPELINE_MCP_URL"
+    items, _ = run(root)
+    assert items[name].ok and items[name].detail == "채워짐"
+    (root / "apps" / "web_player" / ".env").write_text(f"LUMI_B2_PYTHON={engine}\nLUMI_PIPELINE_MCP_URL=\n",
+                                                        encoding="utf-8")
+    items, text = run(root)
+    assert not items[name].ok and "챗봇·장면 설명이 꺼짐" in items[name].detail
+    port = preflight.read_env(root / ".env")["LUMI_PORT"]           # 루트 MCP 서버 포트를 따른다
+    assert items[name].fix == f"apps/web_player/.env에 LUMI_PIPELINE_MCP_URL=http://127.0.0.1:{port}/mcp를 넣으세요."
+    assert f"[문제] {name} — 비어 있음 — 챗봇·장면 설명이 꺼짐" in text and "고치는 방법: " + items[name].fix in text
+
+
+def test_web_env_template_connects_to_the_local_mcp_server_by_default():
+    template = preflight.read_env(PROJECT_ROOT / "apps" / "web_player" / ".env.example")
+    assert template["LUMI_PIPELINE_MCP_URL"] == "http://127.0.0.1:8000/mcp"
+
+
 def test_busy_port_is_reported(tmp_path):
     with socket.socket() as server:
         server.bind(("127.0.0.1", 0))
@@ -136,6 +160,7 @@ def test_setup_and_engine_requirements_follow_the_install_rules():
     assert not re.search(r"^\s*(chcp|where)\b", setup, flags=re.M | re.I)
     assert "preflight.py --ffmpeg" in setup                       # PATH에 없으면 두 .env의 FFmpeg 폴더를 본 뒤 경고
     assert "data\\hazard_subtitles\\pdf_rag" in setup               # PDF 색인은 선택 단계
+    assert "LUMI_PIPELINE_MCP_URL=http://127.0.0.1:8000/mcp" in setup  # 다음 순서 안내에 웹→MCP 연결 주소
     engine = (PROJECT_ROOT / "requirements-engine.txt").read_text(encoding="utf-8").splitlines()
     assert "Anaconda" in engine[0] and "OMP Error #15" in engine[0]
     pins = [line for line in engine if line and not line.startswith("#")]

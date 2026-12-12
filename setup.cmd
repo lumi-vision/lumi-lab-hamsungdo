@@ -56,7 +56,7 @@ if exist "apps\web_player\.env" (
     echo [그대로] apps\web_player\.env가 이미 있어 덮어쓰지 않습니다.
 ) else (
     copy "apps\web_player\.env.example" "apps\web_player\.env" >nul || goto failed
-    echo [만듦] apps\web_player\.env - 값은 비어 있습니다.
+    echo [만듦] apps\web_player\.env - 엔진 경로는 비어 있고, MCP 서버 주소는 기본값입니다.
 )
 
 rem FFmpeg·ffprobe: PATH에 없으면 두 .env의 LUMI_B2_FFMPEG_DIR을 본 뒤에만 경고한다(scripts\setup\preflight.py --ffmpeg).
@@ -72,6 +72,7 @@ echo.
 echo 다음 순서:
 echo  1. 두 .env 채우기: 루트 .env의 OPENAI_API_KEY, 그리고 루트 .env와 apps\web_player\.env 모두에 같은 엔진 경로
 echo     LUMI_B2_PYTHON=%ENGINE_VENV%\Scripts\python.exe
+echo     apps\web_player\.env의 LUMI_PIPELINE_MCP_URL=http://127.0.0.1:8000/mcp - 양식 기본값. 비우면 챗봇·장면 설명이 꺼집니다.
 echo  2. 점검: "%ROOT_VENV%\Scripts\python.exe" scripts\setup\preflight.py
 echo  3. 선택 - PDF 근거 색인: data\hazard_subtitles\pdf_rag 폴더를 받은 경우에만 scripts\knowledge\index-pdfs.cmd
 echo     없으면 건너뛰세요. 챗봇은 근거 카드로만 답합니다.
