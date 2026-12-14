@@ -1,107 +1,93 @@
-# LUMI V3 지식계층 인수인계 문서 (`HANDOFF_V3`)
+# LUMI V3 지식계층 최종 인수인계 문서 (`HANDOFF_V3`)
 
 - **작성일:** 2026-12-15
-- **작업 브랜치 / 기준 커밋:** `feat/v3-knowledge-grounding` @ 기준 `85cdcf11837d95c064aabcb0216156cb721aa067` (로컬 커밋: P1~P3 `67e4109`, P4.0 문서 `635f2b6`, P4.1 `6355df3`, Cypher 수정 `4d05c75`, 단계 A·커밋 전 검증 `dccc7cc`)
+- **작업 브랜치 / 기준 커밋:** `feat/v3-knowledge-grounding` @ 기준 `85cdcf11837d95c064aabcb0216156cb721aa067`
+- **로컬 커밋 이력 (원격 `push` 보류):**
+  - `67e4109` — P1~P3 지식계층 코드·테스트 체크포인트 (39개 파일)
+  - `635f2b6` — P4.0 `HANDOFF_V3.md` 및 P3 검증 보고서
+  - `6355df3` — P4.1 P1 전용 Neo4j 안전 이관 도구 및 오프라인 테스트
+  - `4d05c75` — `p1_migrate.py` `PATCH_NODE_PROPS` Cypher 중괄호 수정
+  - `dccc7cc` — 단계 A 제한적 V2.5 기준선 반영 스크립트(`v25_reconcile.py`) 및 커밋 전 트랜잭션 검증
+  - `579991b` — 실 AuraDB 단계 A·B 완료 반영 (본 문서 최종 갱신 직전)
 - **작업 트리 경로:** `C:/Users/lg/.codex/worktrees/lumi-v3-knowledge/lumi-lab-hamsungdo`
-- **Python 환경:** `C:/Users/lg/lumi-venv/Scripts/python.exe` (루트), 기존 `lumi-engine-venv` (CPU 워커), 기존 웹 전용 `.venv` (웹 백엔드)
 - **최우선 구현 명세:** `LUMI_V3_Knowledge_Layer_Spec_rev1.md` (과거 초안 및 비활성 CNN 실험 코드를 대체)
 
 ---
 
-## 1. 현재 상태 요약
+## 1. 최종 완료 상태 요약 (지식계층 담당 범위 마감)
 
-| 단계 | 상태 | 핵심 내용 |
+| 항목 | 상태 | 검증 요약 |
 |---|---|---|
-| P0~P3 구현 및 오프라인 검증 | **로컬 커밋 완료 (`67e4109`)** | Neo4j 단일화(P1), 독립 측정·VLM 구조화 관찰·특징 Graph RAG·내부 SQLite 저장(P2/P2.1), 출처별 답변/자막·문헌 인용·장애 격리(P3) |
-| P4.0 최종 검토 및 인수인계 | **로컬 커밋 완료 (`635f2b6`)** | [P4.0 검토 보고서](file:///C:/Users/lg/Documents/Codex/2026-12-14/lumi-v3-knowledge-layer-spec-rev1/outputs/LUMI_V3_P4_0_review.md), [P4.0 답변 부록](file:///C:/Users/lg/Documents/Codex/2026-12-14/lumi-v3-knowledge-layer-spec-rev1/outputs/LUMI_V3_P4_0_answers.md), 본 문서 작성 완료 |
-| P4.1 P1 이관 도구 및 실 AuraDB 직접 이관 | **완료 (`6355df3`·`4d05c75`·`dccc7cc`)** | Aura 콘솔 스냅샷·로컬 JSON 백업(`712e4236…`) 확보 후 단계 A(V2.5 337/583, `25be5580…`) 및 단계 B(P1 338/583, 18제약, `aab65601…`) 단일 트랜잭션 반영·2회차 쓰기 0건·`kg_sync --p1 --check` 일치·JSON 파일 차단 상태 실 AuraDB 조회 통과. 단, **별도 테스트 DB에서의 실제 복원 리허설은 미검증** |
-| 운영 PDF 색인 교체 / 실 모델 연결 / 유료 API 검증 | **미실행 (배포 차단)** | B-2(신규 모델 계약), B-3(운영 PDF 색인), B-4(실 VLM/생성 API)는 별도 승인 대기 상태 |
+| **P0~P3 구현·오프라인 검증** | **완료 (`67e4109`)** | Neo4j 단일화(P1), 독립 측정·VLM 구조화 관찰·특징 Graph RAG·내부 SQLite 저장(P2/P2.1), 출처별 답변/자막·문헌 인용·장애 격리(P3). pytest 697통과·기존 실패 1, JS 8통과. |
+| **B-1 실 AuraDB 이관 및 조회** | **완료 (`dccc7cc`)** | Aura 콘솔 스냅샷·로컬 JSON 백업(`712e4236…`) 확보 후 단계 A(V2.5 337/583, `25be5580…`) → 단계 B(P1 338/583·18제약, `aab65601…`) 삭제 0건·단일 트랜잭션 반영. 2회차 쓰기 0건, `kg_sync --p1 --check` 0건 차이, 지식 JSON/YAML 5개 파일 런타임 차단 상태에서 실 AuraDB 전체 조회 일치. |
+| **B-3 운영 PDF 색인 교체** | **완료** | 기존 운영 색인(`a551d33a…`, 44청크) 백업 후 P2.1 45청크 색인(`eb7bf567…`)을 실 서비스 경로(`C:/Users/lg/project_LUMI_C/data/hazard_subtitles/pdf_rag/evidence.sqlite3`)에 원자적 적용. `PDF-W79-14-1` 특징 경로 조회 및 일반 규칙 `rules: []` 제외, ITU 1·3 허용/2 제외 확인. |
+| **B-4 실 VLM·챗봇 API 품질 검증** | **완료** | 활성 `gpt-4.1-mini` + 실 AuraDB + 적용 운영 PDF 색인으로 합성 영상 3건 검증(누적 6/7회, 자동 재시도 0회, 심각 오류 0건, 지식 JSON 런타임 접근 0회). 결과 저장: `LUMI_V3_live_api_eval_2026-12-15.json`. |
+| **B-2 신규 딥러닝 모델 통합** | **통합 담당 인계** | 신규 모델 판정 출처 계약 미확정으로 미연결(테스트용 모의 `Decision.LEARNED`로만 검증; 실제 모델 연동 아님). |
 
-- **오프라인 검증 결과 (P3 기준, P3 이후 코드 변경 없음):**
-  - `pytest` **697건 통과 / 기존 실패 1건** (`tests/knowledge/test_pdf_rag.py::test_local_model_all_topics_and_scene_evidence`, 기존 교집합 주제 모호성 이슈로 V3 회귀 아님)
-  - 웹 표시 JavaScript **8건 통과**
-  - `git diff --check` 통과, `docs/LUMI_V3_P3.patch` 역방향 검사 통과(SHA-256 `230ed737…05cd`), TODO/충돌/비밀정보 유출 없음.
-- **비활성 CNN 코드 제외 확인:** `config/pipeline.cnn.yaml`, 기존 `cnn_adapter.py`, `cnn_worker.py`, `models_8class.py`, Grad-CAM 및 `resnet18_trunc6` 계약은 신규 V3 경로에서 참조·전용하지 않았다. 기존 자막 테스트의 `resnet18_trunc6` 의존 입력도 활성 규칙 엔진 계약으로 정정했다.
+> **명시적 제한 사항:** 로컬 Docker 미가동으로 **별도 테스트 DB에서의 실제 스냅샷·백업 복원 리허설은 미실행** 상태다(백업 파일 생성 및 SHA-256/`state_hash` 구조 무결성만 검증).
 
 ---
 
-## 2. 변경 파일 목록 및 공유 파일 경계
+## 2. 실행 환경 및 필수 설정
 
-현재 작업 트리에는 **수정 28개(+1059/−193), 신규 코드 6개, 신규 테스트 5개, 문서 3개(`docs/LUMI_V3_P3_verification.md`, `docs/LUMI_V3_P3.patch`, `HANDOFF_V3.md`)**가 미커밋 상태로 보존되어 있다.
-
-### 2.1 단계별 변경 파일
-
-| 영역 | 수정 파일 (28개) | 신규 파일 (11개, 문서 제외) |
-|---|---|---|
-| **P1 지식그래프·RAG·동기화** | `knowledge/graph/graph.py`, `hazard_knowledge.py`, `neo4j_backend.py`, `research_graph.py`, `knowledge/rag/pdf_rag.py`, `scripts/knowledge/kg_sync.py` | `knowledge/graph/migration.py` |
-| **P2/P2.1 관찰·측정·VLM·저장** | `core/explanation/contracts.py`, `orchestrator.py`, `store.py`, `tools/measure.py`, `tools/scene.py`, `vlm/base.py`, `vlm/openai_backend.py`, `vlm/gemini_backend.py`, `vlm/qwen_llama_backend.py`, `hazard_subtitles/rag.py`, `hazard_subtitles/video_chat.py` | `knowledge/graph/features.py`, `core/explanation/tools/pattern_observation.py`, `core/explanation/hazard_subtitles/pattern_evidence.py` |
-| **P3 답변·출처·자막** | `core/explanation/qa.py`, `subtitles.py`, `hazard_subtitles/chat.py` | `core/explanation/decision.py`, `core/explanation/hazard_subtitles/grounding.py` |
-| **테스트** | `tests/conftest.py`, `tests/explanation/test_pipeline_orchestrator.py`, `test_pipeline_subtitles.py`, `tests/knowledge/test_hazard_knowledge.py`, `test_kg_neo4j.py`, `test_kg_queries.py`, `test_pdf_rag.py`, `test_rag_flow.py` | `tests/knowledge/test_p1_grounding.py`, `test_p2_pattern_evidence.py`, `test_p21_pdf_observation.py`, `tests/explanation/test_pattern_observation_store.py`, `test_p3_answers.py` |
-
-### 2.2 통합 시 조율이 필요한 공유 파일
-- `core/explanation/contracts.py`: `SegmentEvidence.pattern_observation` 추가(`exclude=True`, 외부 직렬화 제외).
-- `core/explanation/store.py`: SQLite `segments.record` 저장·갱신 시에만 내부 `pattern_observation` 직렬화(DDL 불변).
-- `core/explanation/orchestrator.py`: 정적 패턴 장면 분석의 구조화 관찰 호출, 작업 키에 `observation=pattern-observation-ko-v1` 반영, `internal_segment_record()` 추가.
-- `core/explanation/qa.py`, `core/explanation/hazard_subtitles/chat.py`, `core/explanation/subtitles.py`: 판정 출처(`decision.origin`) 분기, 특징·문헌 근거 조립, 독립 측정의 자막 사유 제외.
-- **미변경 경계:** 공개 MCP 스키마/도구, 웹플레이어, `core/engine/` 탐지·보정 구현, 게이트 정책, 보강 에이전트, `config/pipeline.yaml`.
+- **Python / 도구 환경:**
+  - 루트 서비스·테스트: `C:/Users/lg/lumi-venv/Scripts/python.exe` (Python 3.13, `neo4j 6.4.1`)
+  - 패턴 측정 CPU 워커: 기존 `lumi-engine-venv` (`vendor-vdcorefs@8f70d413b7ce`)
+  - 웹 백엔드: 기존 웹 전용 `.venv`
+  - 미디어 추출: `ffmpeg` (`PATH` 등록 확인)
+- **실제 서비스 PDF 색인 경로:**
+  - 기본 경로: `<PROJECT_ROOT>/data/hazard_subtitles/pdf_rag/evidence.sqlite3` (`pdf_rag.index_directory(service_directory)` 기준; `LUMI_PDF_RAG_DIR`로 재정의 가능)
+  - 현재 교체 완료 경로: `C:/Users/lg/project_LUMI_C/data/hazard_subtitles/pdf_rag/evidence.sqlite3` (SHA-256 `eb7bf567ee1f6596050c79694923640a5b319714e852b8268771f3d3e051bcc9`, 45청크·8문서)
+- **필수 `.env` 키 (값은 커밋·출력 금지, 루트 `.env`에서만 로드):**
+  - Neo4j: `NEO4J_URI`, `NEO4J_USERNAME`(또는 `NEO4J_USER`), `NEO4J_PASSWORD`, `NEO4J_DATABASE`
+  - OpenAI: `OPENAI_API_KEY`, 선택 `LUMI_OPENAI_MODEL`(미설정 시 `config/pipeline.yaml` 기본 `gpt-4.1-mini`), 선택 `LUMI_HAZARD_CHAT_DAILY_REQUESTS`(기본 30)
+  - 구형 설정 정리: 운영 전환 시 `LUMI_KG_BACKEND=json`이 남아 있으면 오류가 발생하므로 제거한다.
+- **Git 외부 백업 위치 (`C:/Users/lg/Documents/Codex/2026-12-14/lumi-v3-knowledge-layer-spec-rev1/backups/`):**
+  - AuraDB 이관 전 전체 JSON: `auradb_backup_2026-12-15.json` (SHA-256 `712e42366299cddb63e81bc22a19edca4f396111896568f0658264982441ef22`) + Aura 콘솔 스냅샷
+  - PDF 색인 교체 전 백업: `evidence_backup_2026-12-15.sqlite3` (SHA-256 `a551d33ac1647b838bcaac4b33f7ca9a142088adcad98431de80534dcb0b5538`)
 
 ---
 
-## 3. JSON 런타임 의존성 전환 요약
+## 3. JSON 런타임 의존성 전환 및 비활성 CNN 제외 확인
 
-| 기존 경로 / 자산 | V3 전환 상태 | 런타임 파일 접근 | 비고 |
-|---|---|---|---|
-| `knowledge/graph/graph.py` (`load_knowledge_graph`) | Neo4j 기본·단일 백엔드, `LUMI_KG_BACKEND=json` 오류 처리 | **제거** | `MemoryGraph`는 DB 조회 투영 및 오프라인 테스트 전용 |
-| `knowledge/graph/hazard_knowledge.py` (`load_graph`, `explain_types`) | Neo4j 조회 기반 정의·출처 반환 | **제거** | 기존 반환 구조 유지 |
-| `knowledge/graph/research_graph.py` (`load_research_graph`) | Neo4j 기반 규칙·카드·문서·구절 조회 | **제거** | `walk_rules`, `answer_sources`, `passage_paths` 호환 유지 |
-| `knowledge/rag/pdf_rag.py` (`retrieve`) | Neo4j 승인 카드·구절 메타 + 기존 SQLite 본문/임베딩 | **지식 JSON 제거** | `evidence.sqlite3` 유지, ITU 사전 필터 및 허용 구절 제한 추가 |
-| `knowledge/sources/{kg_snapshot.json,kg_mapping.yaml,hazard_knowledge.json,hazard_research.json,pdf_evidence.json}` | **오프라인 원본 보존** (물리 삭제 안 함) | **차단 검증 완료** | 오프라인 빌드(`kg_build.py`), 시드(`p1_seed`), 정합성 검증 전용 |
-| `hazard_display.json` 및 파이프라인 SQLite/설정 | **유지** | 허용 | UI 표시 계약 및 서비스 기록 자산(제거 비대상) |
+- **런타임 JSON 제거 완료:** `knowledge/graph/{graph,hazard_knowledge,research_graph}.py` 및 `knowledge/rag/pdf_rag.py`는 Neo4j + SQLite(`evidence.sqlite3`)만 사용한다. 지식 원본 5개 파일(`kg_snapshot.json`, `kg_mapping.yaml`, `hazard_knowledge.json`, `hazard_research.json`, `pdf_evidence.json`)은 오프라인 빌드·검증용으로 보존하되 런타임 접근이 차단됨을 실 AuraDB 조회에서 확인했다. `hazard_display.json`과 파이프라인 SQLite는 유지한다.
+- **비활성 CNN 코드 제외 확인:** `config/pipeline.cnn.yaml`, 기존 `cnn_adapter.py`, `cnn_worker.py`, `models_8class.py`, Grad-CAM, `resnet18_trunc6` 계약은 신규 V3 경로에서 참조·전용하지 않았다.
 
 ---
 
-## 4. 특징 매핑·질의 및 검증 경계
+## 4. 신규 모델 연결 시 통합 담당자 수정 파일 및 계약 (B-2)
 
-- **정성 관찰 특징 어휘 (`knowledge/graph/features.py`):** `repetition`, `pattern_spacing`, `luminance_contrast`, `pattern_orientation_shape` (정량 `pattern_area`, `spatial_frequency`, `exposure_duration`은 측정/시간 근거에서만 연결).
-- **프롬프트 버전:** 활성 장면 `gated-scene-ko-v2`, 구조화 관찰 `pattern-observation-ko-v1`, 자막 `gated-subtitle-ko-v2`.
-- **실행 구분:**
-  - **실제 실행:** 로컬 SQLite 저장·재시작 복원, 합성 줄무늬 영상 CPU 워커 실측(94.27%, 1쌍, 1.332 cpd), 승인 원본 8종 기반 45청크 격리 PDF 색인 검색, MCP 도구·웹 응답 함수·JS 표시 검사.
-  - **모의 실행:** 신규 딥러닝 판정 출처(`Decision.LEARNED` 주입), VLM 관찰·생성 응답 및 장애 주입, 메모리 그래프·모의 Neo4j 드라이버.
-  - **주의(문서 라벨):** 명세 §8.3의 `CASE C/D`와 P3·P4.0 보고서의 `CASE C/D` 라벨이 서로 반대이나 네 조합 모두 검증되었다.
+### 4.1 통합 담당자가 확정할 계약 (명세 §11)
+1. **판정 출처 식별 계약:** 신규 딥러닝 모델(예: RegNetY)이 검출한 `정적 공간 패턴` 구간을 과거 규칙 기반 정적 패턴과 정확히 구분할 `DetectedSegment` 필드·값(`source`, `model.name`, `model.version` 등). 유형명만으로 추론 금지.
+2. **원본 시간축·식별자 전달:** 원본 `media_id`, `segment_id`, `[start_ms, end_ms)`(ms 단위) 및 기존 A1 패턴 측정 워커(`lumi-engine-venv`) 유지 여부.
+3. **선택 사항:** 실제 양성 프레임 시각 제공 여부(미제공 시 기존 키프레임 선택 유지), 최종 배포 체크포인트·클래스·구간화 계약.
 
----
-
-## 5. 배포 차단 결함 및 통합 담당자 확인 사항
-
-### 5.1 배포 차단 결함 현황 (B-1 반영 완료 / 3건 잔여)
-1. **B-1 실 Neo4j(AuraDB) P1 이관 — 반영 및 읽기 검증 완료 (복원 리허설 제한 명시):** Aura 콘솔 스냅샷 및 로컬 JSON 백업(`auradb_backup_2026-12-15.json`, SHA-256 `712e4236…`) 확보 후 단계 A(`v25_reconcile.py`: 337노드·583관계, `25be5580…`) 및 단계 B(`p1_migrate.py`: 338노드·583관계·18제약, `aab65601…`)를 삭제 0건·단일 트랜잭션으로 적용하고 2회차 쓰기 0건·`kg_sync --p1 --check` 0건 차이·지식 JSON/YAML 런타임 차단 상태 실 AuraDB 조회를 통과했다. 단, **별도 테스트 DB에서의 실제 복원 리허설은 미검증** 제한이 남아 있다.
-2. **B-2 신규 딥러닝 판정 출처 계약 미확정:** `core/explanation/decision.py`의 `origin()`은 현재 활성 V2.5 규칙 엔진만 `RULE`로 인식하고 나머지는 `UNKNOWN`으로 처리한다. `LEARNED` 운영 분기 어댑터 연결이 필요하다.
-3. **B-3 운영 PDF 색인 미교체:** 운영 `data/hazard_subtitles/pdf_rag/evidence.sqlite3` (`a551d33a…`)에 `PDF-W79-14-1`이 누락되어 있다. 격리 재구축본(`eb7bf567…`) 검증 후 교체가 필요하다.
-4. **B-4 실제 유료 VLM/생성 API 미검증:** `OBSERVATION_SCHEMA` strict JSON 수용 및 무패턴 환각 억제(V04)가 실 API에서 미검증 상태다.
-
-### 5.2 비차단 개선 관찰 사항
-- `orchestrator.py:611-616`에서 `origin(segment)` 구분 없이 `STATIC_PATTERN` 전체가 `observe_pattern_scene()`을 타므로, B-2 계약 확정 시 규칙 기반 정적 패턴의 기존 `analyze_scene()` 유지 여부를 결정한다.
-- `subtitles.py:241-248`에서 `LEARNED` 자막은 `scene.text`를 길이 검사 후 초과 시 `low_info=True`로 강등할 수 있어 실 VLM 길이 확인 후 개선을 검토한다.
-- K06 부정문-ID 모순 자동 필터링, Q05·Q06 전용 테스트, 기존 실패 테스트 1건(`test_local_model_all_topics_and_scene_evidence`), 웹 브라우저 E2E 및 운영 전환 시 기존 명세(`13_knowledge_graph_neo4j.md` 등) 갱신.
-
-### 5.3 통합 담당자 확인 필요 항목 (명세 §11)
-- 신규 RegNetY 판정 구간을 과거 규칙 기반 정적 패턴과 구분하는 실제 필드/값 계약 (`decision.py` 어댑터 입력).
-- 원본 `media_id`, `segment_id`, `[start_ms, end_ms)` 시간축 전달 및 기존 A1 패턴 측정 워커 환경 유지 여부.
-- 선택: 실제 양성 프레임 시각 제공 여부(미제공 시 기존 키프레임 선택 유지).
-- 운영 Neo4j AuraDB 인스턴스·읽기 전용 계정·스냅샷 복원 절차 및 `NEO4J_URI`, `NEO4J_USERNAME`(또는 `NEO4J_USER`), `NEO4J_PASSWORD`, `NEO4J_DATABASE` 배포 설정(비밀 정보 커밋·로그 금지).
+### 4.2 신규 모델 연결 시 수정·검토 대상 파일
+| 파일 | 통합 시 수행할 작업 |
+|---|---|
+| `core/explanation/decision.py` | **필수 수정.** `origin(segment)`에 확정된 신규 모델 판정 출처 어댑터를 추가해 `Decision.LEARNED`를 반환하도록 연결(현재는 활성 V2.5 규칙 엔진만 `RULE`, 그 외는 모두 `UNKNOWN`). |
+| `core/explanation/orchestrator.py` | **연동 검토 (611–616행).** 현재 `STATIC_PATTERN` 전체가 `observe_pattern_scene()`을 호출한다. 계약 확정 시 규칙 기반 정적 패턴의 기존 `analyze_scene()` 유지 여부를 결정하고, 선택적으로 양성 프레임 시각을 전달한다. |
+| `core/explanation/subtitles.py` | **연동 검토 (241–248행).** `Decision.LEARNED`에서 `scene.text`를 바로 `scene_line`으로 검사하며 `scene_line_max_chars` 초과 시 `low_info=True`로 강등된다. 실제 영상 VLM 출력 길이에 맞춰 유지/축약 여부를 검토한다. |
+| `core/explanation/qa.py`, `core/explanation/hazard_subtitles/chat.py` | **공유 답변 회귀 확인.** 실제 신규 모델 구간 저장·재시작 재조회, 혼합 출처 영상, 미측정·미관찰 사례 및 캐시 일치(R04) 검증. |
+| `core/explanation/contracts.py`, `store.py` | 내부 관찰 저장 경계(`SegmentEvidence.pattern_observation`, `exclude=True`, SQLite DDL 불변) 유지 확인. |
 
 ---
 
-## 6. 안전한 로컬 커밋 제안 및 후속 실행 순서
+## 5. 기존 QA-01·02 및 미해결·비차단 항목
 
-### 6.1 로컬 커밋 대상 / 제외 대상
-- **포함 권장:** 수정 28개 파일 + 신규 코드 6개 + 신규 테스트 5개 + `HANDOFF_V3.md` (검증 기록 보존 시 `docs/LUMI_V3_P3_verification.md` 선택 포함). 공유 파일 변경이 단계 간 중첩되므로 **코드·테스트 단일 체크포인트 커밋 + 문서 커밋**으로 나누는 것이 가장 안전하다.
-- **제외 권장:** `docs/LUMI_V3_P3.patch` (Git 이력 중복 임시 파일, 외부 `outputs/` 보관), `.env`, `data/*`, 외부 `Documents/Codex/...` 산출물.
+- **QA-01·02 (보정 영상 판정·회귀):** 지식계층 범위에서 수정하지 않았다. 전달받지 않은 보정본 판정을 추측하지 않으며, 통합 담당자의 보정/재검증 연결 시 별도 확인이 필요하다.
+- **기존 실패 테스트 1건 (V3 회귀 아님):** `tests/knowledge/test_pdf_rag.py::test_local_model_all_topics_and_scene_evidence` (기존 교집합 주제 모호성으로 `None` 반환; 후속 단언 미도달).
+- **비차단 후속 개선 항목:**
+  1. `orchestrator.py:611-616` 규칙 기반 정적 패턴의 VLM 관찰 분기 및 `subtitles.py:241-248` `LEARNED` 긴 장면 설명의 `low_info=True` 강등 완화 검토.
+  2. K06 부정문-ID 모순 자동 기각 런타임 필터 보강 및 명세 §10 Q05·Q06 전용 자동 테스트 추가.
+  3. 실제 웹 브라우저 E2E 시험, 웹 백엔드 FastAPI OpenTelemetry 폐기 예정 경고 1건 정리.
+  4. 운영 앱 전환 시 구형 문서(`docs/specifications/13_knowledge_graph_neo4j.md` 등)의 JSON 기본 백엔드 설명 갱신(명세 §12 #6) 및 AuraDB 앱용 읽기 전용 계정 분리 확인.
+  5. 가능 시점(Docker 또는 별도 Aura 인스턴스 확보 시) 백업·스냅샷 실제 복원 리허설 수행.
 
-### 6.2 후속 필수 실행 순서 (단계별 승인 필요)
-1. ~~로컬 체크포인트 커밋~~ (**완료:** `67e4109`, `635f2b6`, `6355df3`, `4d05c75`, `dccc7cc` — 원격 `push` 보류).
-2. ~~Neo4j P1 이관 (B-1)~~ (**AuraDB 직접 반영·검증 완료:** `aab65601…`, 338노드·583관계·18제약 / 단, 별도 테스트 DB 복원 리허설 미실행).
-3. **운영 PDF 색인 교체 (B-3):** 운영 색인(`a551d33a…`) 백업 → 격리 색인(`eb7bf567…`, 45청크·`PDF-W79-14-1`·`rules: []`·ITU 범위) 대조 후 교체 및 문헌 테스트 검증.
-4. **신규 모델 출처 계약 연결 (B-2):** `decision.py` 어댑터 구현, `orchestrator.py`·`subtitles.py` 연동 점검 및 R04 재검증.
-5. **최소 유료 API 검증 (B-4):** 사전 비용 상한 승인 후 합성 영상 3건(점멸·반복 패턴·무패턴) 대상 **총 7회 이내**(VLM 관찰 3 + 규칙 자막 1 + 문헌/인용 생성 ≤3, 재시도 별도 승인).
-6. **앱 운영 전환 및 문서 정리:** 구형 `LUMI_KG_BACKEND=json` 제거, 기존 명세 문서(`13_knowledge_graph_neo4j.md` 등) 갱신, 필요 시 읽기 전용 Aura 계정 분리 확인. 이상 시 기존 앱 릴리스 및 Aura 스냅샷/로컬 백업(`712e4236…`)으로 복구.
+---
+
+## 6. 관련 산출물 위치 (Git 외부 보관)
+- P4.0 검토 보고서: `C:/Users/lg/Documents/Codex/2026-12-14/lumi-v3-knowledge-layer-spec-rev1/outputs/LUMI_V3_P4_0_review.md`
+- P4.0 답변 부록: `C:/Users/lg/Documents/Codex/2026-12-14/lumi-v3-knowledge-layer-spec-rev1/outputs/LUMI_V3_P4_0_answers.md`
+- 실 AuraDB 이관 계획: `C:/Users/lg/Documents/Codex/2026-12-14/lumi-v3-knowledge-layer-spec-rev1/outputs/LUMI_V3_Aura_V25_to_P1_plan.md`
+- 실 API 3건 평가 전문: `C:/Users/lg/Documents/Codex/2026-12-14/lumi-v3-knowledge-layer-spec-rev1/outputs/LUMI_V3_live_api_eval_2026-12-15.json`
