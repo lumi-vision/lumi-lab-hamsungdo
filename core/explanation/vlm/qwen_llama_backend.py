@@ -29,7 +29,10 @@ from pydantic import ValidationError
 from core.explanation.hazard_subtitles.contracts import clean_description
 from core.explanation.hazard_subtitles.gemini import SYSTEM_PROMPT as CAPTION_PROMPT
 
-from .base import SCENE_SYSTEM_PROMPT, SUBTITLE_SYSTEM_PROMPT, SceneOutput, SubtitleLines, VlmError
+from .base import (
+    OBSERVATION_SYSTEM_PROMPT, SCENE_SYSTEM_PROMPT, SUBTITLE_SYSTEM_PROMPT,
+    PatternSceneOutput, SceneOutput, SubtitleLines, VlmError,
+)
 
 ALIAS = "lumi-scene"
 PATH_ENV = ("LUMI_SCENE_SERVER", "LUMI_SCENE_MODEL", "LUMI_SCENE_PROJECTOR")
@@ -151,11 +154,17 @@ class QwenLlamaSceneDescriber:
             raise VlmError("로컬 장면 설명 모델이 JSON을 반환하지 않았습니다.") from None
 
     async def describe_scene(self, images: list[bytes], context: dict[str, Any]) -> SceneOutput:
+        return await self._describe(images, context, SCENE_SYSTEM_PROMPT, SceneOutput)
+
+    async def observe_pattern(self, images: list[bytes], context: dict[str, Any]) -> PatternSceneOutput:
+        return await self._describe(images, context, OBSERVATION_SYSTEM_PROMPT, PatternSceneOutput)
+
+    async def _describe(self, images, context, prompt, output):
         if not images:
             raise VlmError("장면 설명에 보낼 키프레임이 없습니다.")
-        data = await self._json(SCENE_SYSTEM_PROMPT, context, images, SCENE_MAX_TOKENS)
+        data = await self._json(prompt, context, images, SCENE_MAX_TOKENS)
         try:
-            return SceneOutput.model_validate(data, strict=True)
+            return output.model_validate(data, strict=True)
         except ValidationError:
             raise VlmError("로컬 장면 설명 모델이 형식에 맞는 장면 설명을 반환하지 않았습니다.") from None
 

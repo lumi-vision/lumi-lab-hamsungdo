@@ -179,7 +179,8 @@ async def test_full_run_in_fixed_order(tmp_path, pipeline_video, calls):
         # score 0.55는 threshold 0.5에서 margin 0.1 이내 → SCORE_MARGIN. vendor 구간은 점수가 없어 대상이 아니다.
         assert static.gate.reasons == ["SCORE_MARGIN"] and flash.gate.uncertain is False
         assert static.gate.config_hash == CONFIG.config_hash and result.uncertain_ratio == 0.5
-        assert static.subtitle.reason_line == "화면 절반 가까이를 덮는 반복 무늬가 있어 건너뛰었어요."
+        # Unverified provenance must not turn an independent measurement into the detection reason.
+        assert static.subtitle.reason_line == "정적 공간 패턴 유형이 검출되어 건너뛰었어요."
         assert flash.subtitle.reason_line == REASON_TEMPLATES["휘도 플래시"]
         names = [name for name, _ in pipeline.describer.calls]
         assert names == ["describe_scene", "caption", "caption", "write_lines"] * 2   # 구간마다 같은 순서
@@ -380,7 +381,7 @@ async def test_model_version_names_every_judging_source_and_vlm(tmp_path, pipeli
     try:
         version = pipeline.model_version()
         assert version.startswith("cnn=fake00000001;vendor=fake00000001;vlm=fake:fake-vlm+")
-        assert "gated-scene-ko-v1" in version and "gated-subtitle-ko-v2" in version   # v2: warning_line 템플릿화
+        assert "gated-scene-ko-v2" in version and "gated-subtitle-ko-v2" in version
     finally:
         await pipeline.close()
 

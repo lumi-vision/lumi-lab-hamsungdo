@@ -11,6 +11,39 @@ import os
 import pytest
 
 
+@pytest.fixture(scope="session")
+def approved_seed():
+    from knowledge.graph.build import load_snapshot, load_sources
+    from knowledge.graph.migration import p1_seed
+    return p1_seed(load_snapshot(), load_sources())
+
+
+@pytest.fixture(scope="session", autouse=True)
+def offline_knowledge(request):
+    """No driver by default, including on workstations with a production .env."""
+    from functools import lru_cache
+    from knowledge.graph import graph
+
+    @lru_cache(maxsize=1)
+    def memory():
+        return graph.MemoryGraph(request.getfixturevalue("approved_seed"))
+
+    with pytest.MonkeyPatch.context() as patch:
+        original = graph._load
+        patch.setattr(graph, "_load", memory)
+        yield original
+
+
+@pytest.fixture
+def runtime_loader(offline_knowledge, monkeypatch):
+    """Exercise the real factory only with explicit fake settings/drivers."""
+    from knowledge.graph import graph
+    monkeypatch.setattr(graph, "_load", offline_knowledge)
+    offline_knowledge.cache_clear()
+    yield
+    offline_knowledge.cache_clear()
+
+
 @pytest.fixture(autouse=True, scope="session")
 def media_digest_record(tmp_path_factory):
     """영상 식별값(내용 sha256) 기록을 테스트용 임시 파일에 쓴다. 저장소 data/에 남기지 않는다(백로그 15)."""

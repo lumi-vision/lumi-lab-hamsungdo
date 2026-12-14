@@ -1,4 +1,4 @@
-"""Retrieve JSON graph context, generate from it, and persist auditable RAG traces."""
+"""Retrieve approved definitions, generate from them, and persist auditable RAG traces."""
 
 from __future__ import annotations
 
@@ -14,7 +14,8 @@ from pathlib import Path
 from typing import Any, Callable
 
 from shared.schemas import HazardTypeExplanation
-from knowledge.graph.hazard_knowledge import DEFAULT_GRAPH_PATH, HazardTypeNode, load_graph
+from knowledge.graph.graph import KGBackendError
+from knowledge.graph.hazard_knowledge import HazardTypeNode, load_graph
 from .gemini import CaptionError
 from .rag_generator import RAG_PROMPT_VERSION, RagGenerationError, build_request, validate_generation
 
@@ -26,12 +27,12 @@ def _json(value: Any) -> str:
 class HazardRag:
     def __init__(self, data_dir: Path, model: str, consume_request: Callable[[], None],
                  generator: Any = None, configuration_message: str | None = None,
-                 graph_path: Path = DEFAULT_GRAPH_PATH) -> None:
+                 graph_loader=load_graph) -> None:
         self.model = model
         self.generator = generator
         self.configuration_message = configuration_message
         self.consume_request = consume_request
-        self.graph_path = graph_path
+        self.graph_loader = graph_loader
         self.trace_dir = data_dir / "rag_traces"
         self.trace_dir.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(data_dir / "rag.sqlite3", check_same_thread=False)
@@ -50,8 +51,8 @@ class HazardRag:
             raise ValueError("한 번에 조회할 위험 유형은 최대 100개입니다.")
         requested = list(dict.fromkeys(unicodedata.normalize("NFC", name).strip() or "(빈 유형)" for name in (risk_types or [])))
         try:
-            graph = load_graph(self.graph_path)
-        except (OSError, UnicodeError, ValueError):
+            graph = self.graph_loader()
+        except (KGBackendError, OSError, ValueError):
             return {"scope": "type_meaning", "knowledge_version": None, "explanations": [
                 HazardTypeExplanation(risk_type=name, description="위험 유형 설명 자료를 불러오지 못했습니다.",
                                       found=False, generation_status="unavailable").model_dump()

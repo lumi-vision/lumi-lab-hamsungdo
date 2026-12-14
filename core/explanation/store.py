@@ -32,6 +32,14 @@ def cache_key(media_id: str, model_version: str, config_hash: str) -> str:
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
+def _record_json(record: SegmentRecord) -> str:
+    data = record.model_dump(mode="json", by_alias=True)
+    observation = record.evidence.pattern_observation
+    if observation is not None:
+        data["evidence"]["pattern_observation"] = observation.model_dump(mode="json", exclude_unset=True)
+    return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+
+
 class PipelineStore:
     def __init__(self, folder: Path) -> None:
         folder.mkdir(parents=True, exist_ok=True)
@@ -84,7 +92,7 @@ class PipelineStore:
         with self.lock, self.db:
             self.db.execute("DELETE FROM segments WHERE job_id=?", (job_id,))
             self.db.executemany("INSERT INTO segments VALUES (?, ?, ?)", [
-                (job_id, record.segment.segment_id, record.model_dump_json(by_alias=True))
+                (job_id, record.segment.segment_id, _record_json(record))
                 for record in result.segments
             ])
             self.db.execute("UPDATE jobs SET status='completed', stage='completed', progress=100, error=NULL, "
@@ -118,7 +126,7 @@ class PipelineStore:
         """구간 행을 갱신한다. warning을 주면(에이전트 보강 후) 경고 자막도 같은 트랜잭션으로 바꾼다."""
         with self.lock, self.db:
             updated = self.db.execute("UPDATE segments SET record=? WHERE job_id=? AND segment_id=?",
-                                      (record.model_dump_json(by_alias=True), job_id, record.segment.segment_id))
+                                      (_record_json(record), job_id, record.segment.segment_id))
             if updated.rowcount != 1:
                 raise ValueError("이 작업에서 해당 구간을 찾을 수 없습니다.")
             if warning is not None:

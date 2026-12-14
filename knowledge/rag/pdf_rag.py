@@ -1,5 +1,6 @@
 """CPU-only multilingual retrieval of verified PDF passages for scene chat."""
 
+import json
 import os
 import re
 import sqlite3
@@ -61,10 +62,7 @@ def cached_encoder(assets):
 _model_lock = Lock()
 
 
-def retrieve(directory, question, labels, graph=None, *, card_id=None, exclude_ids=()):
-    path = Path(directory) / "evidence.sqlite3"
-    if not path.is_file():
-        return None
+def read_index(path):
     try:
         with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
             conn.row_factory = sqlite3.Row
@@ -74,14 +72,31 @@ def retrieve(directory, question, labels, graph=None, *, card_id=None, exclude_i
                 return None
             topics = list(conn.execute("SELECT label, vector FROM topics ORDER BY label"))
             passages = list(conn.execute("SELECT * FROM passages ORDER BY id"))
-        with _model_lock:
-            try:
-                encoder = cached_encoder(path.parent / "assets")
-                query = encoder.encode([question], "query: ")[0]
-            except Exception:
-                # Rust tokenizer and native ONNX bindings use different exception classes.
-                return None
+        return topics, passages
     except (ImportError, OSError, ValueError, RuntimeError, sqlite3.Error):
+        return None
+
+
+def encode_query(path, question):
+    with _model_lock:
+        try:
+            return cached_encoder(path.parent / "assets").encode([question], "query: ")[0]
+        except Exception:
+            # Rust tokenizer and native ONNX bindings use different exception classes.
+            return None
+
+
+def retrieve(directory, question, labels, graph=None, *, card_id=None, exclude_ids=(),
+             document_id=None, check_passages=False):
+    path = Path(directory) / "evidence.sqlite3"
+    if not path.is_file():
+        return None
+    index = read_index(path)
+    if index is None:
+        return None
+    topics, passages = index
+    query = encode_query(path, question)
+    if query is None:
         return None
 
     def score(row):
@@ -104,8 +119,21 @@ def retrieve(directory, question, labels, graph=None, *, card_id=None, exclude_i
         if not ambiguous and not shared_area:
             labels = [ranked[0][1]]
     graph = graph if graph is not None else load_research_graph()
-    walks = list(graph.walk_rules(labels or graph.rules))
+    topics_to_search = [label for label in labels if label in graph.rules] if labels else graph.rules
+    walks = list(graph.walk_rules(topics_to_search))
+    if document_id:
+        passages = [p for p in passages if p["id"].startswith(f"PDF-{document_id}-")]
     paths = graph.passage_paths(walks, passages)
+    missing = []
+    if check_passages:
+        # Apply the same card/rule scopes to expected graph prefixes, including rules: [].
+        expected = graph.passage_paths(walks, [
+            {"id": prefix + "-1", "cards": location[3]}
+            for prefix, (doc, location) in graph.index_passages.items()
+            if not document_id or doc["id"] == document_id
+        ])
+        indexed = {pid.rsplit("-", 1)[0] for pid in paths}
+        missing = sorted({pid.rsplit("-", 1)[0] for pid in expected} - indexed)
     if card_id is not None:
         paths = {pid: [link for link in links if link["card_id"] == card_id]
                  for pid, links in paths.items() if pid not in exclude_ids}
@@ -132,4 +160,59 @@ def retrieve(directory, question, labels, graph=None, *, card_id=None, exclude_i
     for p in hits:
         del p["vector"]
         p["paths"] = paths[p["id"]]
-    return {"topic": labels[0] if labels else None, "hits": hits}
+        doc, location = graph.index_passages[p["id"].rsplit("-", 1)[0]]
+        p.update(title=doc["title"], url=doc["url"], page=location[0], printed=location[1], section=location[2])
+    result = {"topic": labels[0] if labels else None, "hits": hits}
+    if check_passages:
+        result["missing"] = missing
+    return result
+
+
+def retrieve_feature_passages(directory, question, evidence, *, limit=3):
+    """Search only passages cited by claims of the selected risk reasons."""
+    candidates = {}
+    for item in evidence:
+        reason = item["reason"]
+        for claim in reason["claims"]:
+            for passage in claim["passages"]:
+                prefix = passage["index_prefix"]
+                trace = {"feature_id": item["feature_id"], "risk_reason_id": reason["id"],
+                         "card_id": claim["id"], "role": claim["role"]}
+                candidates.setdefault(prefix, []).append((passage, trace))
+    if not candidates:
+        return {"status": "no_citations", "hits": [], "missing": []}
+    path = Path(directory) / "evidence.sqlite3"
+    if not path.is_file():
+        return {"status": "index_missing", "hits": [], "missing": []}
+    index = read_index(path)
+    if index is None:
+        return {"status": "index_unavailable", "hits": [], "missing": []}
+
+    _, rows = index
+    hits, indexed = [], set()
+    for row in rows:
+        prefix, _, chunk = row["id"].rpartition("-")
+        if prefix not in candidates or not chunk.isdecimal():
+            continue
+        try:
+            cards = json.loads(row["cards"])
+        except (ValueError, TypeError):
+            continue
+        matched = [(p, trace) for p, trace in candidates[prefix] if isinstance(cards, list) and trace["card_id"] in cards]
+        if matched:
+            passage = matched[0][0]
+            indexed.add(prefix)
+            hits.append((row, {**passage, "id": row["id"], "body": row["body"],
+                               "paths": [trace for _, trace in matched]}))
+    missing = sorted(candidates.keys() - indexed)
+    if not hits:
+        return {"status": "no_hits", "hits": [], "missing": missing}
+    query = encode_query(path, question)
+    if query is None:
+        return {"status": "index_unavailable", "hits": [], "missing": missing}
+    try:
+        ranked = sorted(hits, key=lambda hit: float(np.dot(query, np.frombuffer(hit[0]["vector"], dtype="<f4"))),
+                        reverse=True)
+    except (TypeError, ValueError):
+        return {"status": "index_unavailable", "hits": [], "missing": missing}
+    return {"status": "retrieved", "hits": [hit for _, hit in ranked[:limit]], "missing": missing}

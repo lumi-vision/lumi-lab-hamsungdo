@@ -37,6 +37,7 @@ from .contracts import (
 )
 from .detectors.merge import to_hazards
 from .gate import is_low_info, is_saturated
+from . import decision
 from .tools.measure import same_engine
 from .vlm.base import SUBTITLE_PROMPT_VERSION, SceneDescriber, VlmError
 
@@ -125,7 +126,7 @@ def usable_measurement(segment: DetectedSegment, evidence: SegmentEvidence) -> P
     measurement = evidence.measurement
     if measurement is None or measurement.pairs <= 0:
         return None
-    if segment.source == "vendor" and not same_engine(segment, measurement):
+    if not same_engine(segment, measurement):
         return None     # not_comparable: 판정한 엔진의 측정이 아니다(02 §4, V04)
     return measurement
 
@@ -154,7 +155,9 @@ def reason_line(segment: DetectedSegment, evidence: SegmentEvidence, settings: S
                 corrected_available: bool = False, gate: GateDecision | None = None) -> str:
     measurement = usable_measurement(segment, evidence)
     near = near_criteria_text(segment, gate)
-    if near is not None:
+    if decision.origin(segment) != decision.Decision.RULE:
+        text = f"{segment.hazard_type} 유형이 검출되어 건너뛰었어요."
+    elif near is not None:
         text = near
     elif segment.hazard_type == STATIC_PATTERN and measurement is not None:
         text = PATTERN_AREA_TEMPLATE.format(area=area_phrase(measurement.area_pct, settings))
@@ -235,6 +238,14 @@ async def generate_subtitle(segment: DetectedSegment, evidence: SegmentEvidence,
     if low_info:
         return SkipSubtitle(scene_line=low_info_scene_line(evidence, config), reason_line=reason,
                             warning_line=warning, source=source, low_info=True)
+    if decision.origin(segment) == decision.Decision.LEARNED:
+        try:
+            scene = check_line(evidence.scene.text if evidence.scene else "", settings.scene_line_max_chars,
+                               settings.banned_phrases, "scene_line")
+        except SubtitleError:
+            scene, low_info = low_info_scene_line(evidence, config), True
+        return SkipSubtitle(scene_line=scene, reason_line=reason, warning_line=warning,
+                            source=source, low_info=low_info)
     try:
         lines = await writer.write_lines(subtitle_context(evidence, settings))
     except VlmError as exc:

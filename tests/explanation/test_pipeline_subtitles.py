@@ -43,8 +43,10 @@ def custom_config(tmp_path, **subtitles):
 def segment(hazard="정적 공간 패턴", start=10000, end=12000, index=1):
     common = dict(segment_id=f"{PREFIX}-s{index:03d}", start_ms=start, end_ms=end, hazard_type=hazard)
     if hazard == "정적 공간 패턴":
-        return DetectedSegment(**common, source="cnn", model={"name": "resnet18_trunc6", "version": "bf807e4aca47"},
-                               score=0.9, score_max=0.95, threshold=0.5)
+        # Area wording belongs to the same-version rule detector that supplied pattern().
+        return DetectedSegment(**common, source="vendor",
+                               model={"name": "lumi-lab-rockrovks/vdcorefs", "version": REVISION},
+                               model_extra={"measurements": [{"channel": "pattern", **pattern().model_dump()}]})
     return DetectedSegment(**common, source="vendor", model={"name": "lumi-lab-rockrovks/vdcorefs", "version": REVISION},
                            model_extra={"measurements": [{"channel": "lum", "transitions": 5}]})
 

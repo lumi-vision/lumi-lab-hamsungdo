@@ -1,17 +1,13 @@
-"""지식그래프 조회 인터페이스와 json 백엔드(명세 13 §3, K-4·K-5).
+"""지식그래프 조회 인터페이스와 메모리 그래프. 런타임 조회는 Neo4j만 사용한다.
 
 조회는 이 인터페이스의 고정 질의 3개와 엔진·유형 조회만 쓴다. 원시 Cypher·임의 질의는 받지 않는다.
-- json(기본, LUMI_KG_BACKEND=json): 커밋된 스냅샷 knowledge/sources/kg_snapshot.json을 읽는다.
-- neo4j(LUMI_KG_BACKEND=neo4j): scripts/knowledge/kg_sync.py로 스냅샷을 옮긴 Neo4j를 고정 Cypher로 읽는다(neo4j_backend.py).
-  두 백엔드는 같은 입력에 같은 결과(dict)를 돌려준다(K02).
+오프라인 빌드와 테스트는 이미 읽은 노드와 관계를 메모리 그래프로 전달할 수 있다.
 
 결과는 JSON으로 바로 내보낼 수 있는 dict·list·str·숫자만 담고, 순서도 정해져 있다(백엔드끼리 비교할 수 있게).
 """
 
 from __future__ import annotations
 
-import json
-import os
 import re
 from abc import ABC, abstractmethod
 from functools import lru_cache
@@ -39,7 +35,6 @@ def internal_kinds(text: str | None) -> list[str]:
 
 
 BACKEND_ENV = "LUMI_KG_BACKEND"
-BACKENDS = ("json", "neo4j")
 
 
 class KGQueryError(ValueError):
@@ -48,6 +43,10 @@ class KGQueryError(ValueError):
 
 class KGBackendError(RuntimeError):
     """백엔드를 쓸 수 없다(설정 오류, 아직 없는 백엔드 등)."""
+
+
+class KGDataError(KGBackendError):
+    """조회에는 성공했지만 승인된 지식이나 이관 정보가 빠졌다."""
 
 
 class KnowledgeGraph(ABC):
@@ -84,6 +83,10 @@ class KnowledgeGraph(ABC):
 
     # --- 인터페이스 위의 공통 도우미(백엔드와 상관없음) -------------------------------------------------------
 
+    def _answer_view(self, labels=None):
+        """한 답변에서 여러 번 참조할 기준·역할·출처에 동일한 그래프를 쓴다."""
+        return self
+
     def engine_hazard_types(self, engine: str) -> list[str]:
         """엔진 버전이 검사하는 위험 유형(엔진 config.py의 LABEL_* 순서). 목록을 코드에 두지 않는다."""
         for item in self.engines():
@@ -103,8 +106,8 @@ class KnowledgeGraph(ABC):
 
 # --------------------------------------------------------------------------------------------------------------
 
-class JsonKnowledgeGraph(KnowledgeGraph):
-    """스냅샷 JSON을 사전으로 읽어 따라간다(그래프 라이브러리를 쓰지 않는다)."""
+class MemoryGraph(KnowledgeGraph):
+    """DB 질의 결과 또는 오프라인 검증 데이터를 메모리에서 순회한다."""
 
     def __init__(self, snapshot: dict) -> None:
         self.nodes = {node["id"]: node for node in snapshot["nodes"]}
@@ -116,9 +119,13 @@ class JsonKnowledgeGraph(KnowledgeGraph):
         self.hazards = {node["props"]["label"]: node_id for node_id, node in self.nodes.items()
                         if node["label"] == "HazardType"}
 
-    @classmethod
-    def from_file(cls, path: Path) -> JsonKnowledgeGraph:
-        return cls(json.loads(Path(path).read_text(encoding="utf-8")))
+    def definitions(self):
+        from .hazard_knowledge import project_definitions
+        return project_definitions(self)
+
+    def research(self):
+        from .research_graph import project_research
+        return project_research(self)
 
     # --- 내부 조회 ---------------------------------------------------------------------------------------------
 
@@ -149,7 +156,10 @@ class JsonKnowledgeGraph(KnowledgeGraph):
 
     def _passage(self, passage_id: str) -> dict:
         props = self._props(passage_id)
-        document_id = next(target for target, _ in self._targets("IN", passage_id))
+        documents = self._targets("IN", passage_id)
+        if len(documents) != 1:
+            raise KGDataError(f"인용 구절의 문서 연결이 올바르지 않습니다: {passage_id}")
+        document_id = documents[0][0]
         document = self._props(document_id)
         return {"document": props["document"], "document_title": document.get("title"), "url": document.get("url"),
                 "pdf_page": props["pdf_page"], "printed_page": props["printed_page"],
@@ -320,6 +330,47 @@ class JsonKnowledgeGraph(KnowledgeGraph):
                                                    "common": props.get("scope") == "common", "claims": claims}))
         return [reason for _, reason in sorted(reasons, key=lambda item: (item[0], item[1]["id"]))]
 
+    def feature_evidence(self, hazard_type, feature_ids):
+        """Project approved literature for observed features without choosing a judgment engine."""
+        from .features import METRIC_IDS, RISK_REASONS, select_features
+        selected = select_features(hazard_type, feature_ids)
+        if not selected:
+            return []
+        reasons = {reason["id"]: reason for reason in self.kg_risk_reasons(hazard_type)}
+        # The existing HAS_RISK_REASON → SUPPORTED_BY → CITES → IN path authorizes each PDF candidate.
+        def literature(claim):
+            cid = "claim:" + claim["id"]
+            passages = []
+            for pid, _ in self._targets("CITES", cid):
+                props = self._props(pid)
+                prefix = props.get("index_prefix")
+                if prefix != f"PDF-{props['document']}-{props['index']}" or claim["id"] not in props["card_ids"]:
+                    raise KGDataError(f"근거 구절과 색인 연결을 확인할 수 없습니다: {pid}")
+                doc_id = self._targets("IN", pid)[0][0]  # _claim checked the document cardinality.
+                passages.append({**self._passage(pid), "passage_id": pid, "index_prefix": prefix,
+                                 "document_id": doc_id})
+            return {**claim, "condition": self._props(cid).get("condition"), "passages": passages}
+
+        result = []
+        for feature in selected:
+            rid = RISK_REASONS[feature]
+            if rid not in reasons or not reasons[rid]["claims"]:
+                raise KGDataError(f"등록된 특징 근거가 누락되었습니다: {rid}")
+            reason = reasons[rid]
+            key = METRIC_IDS.get(feature)
+            metric = self.nodes.get(f"metric:{key}") if key else None
+            reference = None
+            if feature == "pattern_area":
+                citation = self.kg_get_sources("O07.area")
+                reference = {**citation, "use": "reference_only", "comparison": "not_comparable"}
+                reference["provenance"] = list(dict.fromkeys(
+                    edge["provenance"] for _, edge in self._targets("IMPLEMENTED_AS", "criterion:O07.area")
+                ))
+                reference["claims"] = [literature(claim) for claim in citation["claims"]]
+            result.append({"feature_id": feature, "metric": metric, "reference": reference,
+                           "reason": {**reason, "claims": [literature(claim) for claim in reason["claims"]]}})
+        return result
+
 
 # caveat(해석 주의): 위험 이유를 읽을 때 붙이는 단서 카드(예: F05-1). 기준에는 쓰지 않는다.
 ROLE_ORDER = {"support": 0, "reference": 1, "contrast": 2, "caveat": 3, None: 4}
@@ -340,23 +391,20 @@ def snapshot_path(root=PROJECT_ROOT) -> Path:
     return Path(root) / SNAPSHOT_FILE
 
 
-@lru_cache(maxsize=4)
-def _load(backend: str, path: str) -> KnowledgeGraph:
-    if backend == "json":
-        return JsonKnowledgeGraph.from_file(Path(path))
-    from knowledge.graph.neo4j_backend import Neo4jKnowledgeGraph   # 드라이버는 neo4j를 고를 때만 불러온다
-    return Neo4jKnowledgeGraph.from_env()
+JsonKnowledgeGraph = MemoryGraph  # 오프라인 검증 코드의 기존 이름. 파일 로더는 제공하지 않는다.
+
+
+@lru_cache(maxsize=1)
+def _load() -> KnowledgeGraph:
+    from .neo4j_backend import Neo4jKnowledgeGraph
+    return Neo4jKnowledgeGraph()
 
 
 def load_knowledge_graph(backend: str | None = None) -> KnowledgeGraph:
-    """서비스가 쓰는 지식그래프. LUMI_KG_BACKEND(json 기본 또는 neo4j). 한 번 만들면 다시 만들지 않는다.
-
-    neo4j는 접속 정보를 루트 .env에서 읽는다. 접속 정보·드라이버가 없거나 연결할 수 없으면 KGBackendError다.
-    """
-    backend = (backend or os.getenv(BACKEND_ENV) or "json").strip().lower()
-    if backend not in BACKENDS:
-        raise KGBackendError(f"{BACKEND_ENV}는 {' 또는 '.join(BACKENDS)}여야 합니다: {backend}")
-    return _load(backend, str(snapshot_path()))
+    """엔진 입력 검증은 지식 설정이나 접속을 요구하지 않는다."""
+    if backend is not None and backend.strip().lower() != "neo4j":
+        raise KGBackendError(f"{BACKEND_ENV}={backend} 설정은 지원하지 않습니다. neo4j를 사용하세요.")
+    return _load()
 
 
 load_knowledge_graph.cache_clear = _load.cache_clear   # 테스트에서 다시 읽게 할 때

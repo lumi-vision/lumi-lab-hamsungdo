@@ -59,9 +59,12 @@ from .tools.gradcam import get_gradcam
 from .tools.keyframes import select_keyframes
 from .tools.measure import measure_pattern
 from .tools.reinforce import COMPOSITE_NOTE, CORRECTED_NOTE, corrected_keyframes, describe_images, median_composite
-from .tools.scene import analyze_scene
+from .tools.scene import analyze_scene, observe_pattern_scene, scene_range, stored_scene_evidence
 from .tools.transcript import get_transcript
-from .vlm.base import SCENE_PROMPT_VERSION, SUBTITLE_PROMPT_VERSION, SceneDescriber, VlmError, create_describer
+from .vlm.base import (
+    OBSERVATION_PROMPT_VERSION, SCENE_PROMPT_VERSION, SUBTITLE_PROMPT_VERSION, SceneDescriber, VlmError,
+    create_describer,
+)
 
 MAX_SEGMENTS = 100      # 기존 위험 자막 서비스와 같은 한 영상당 구간 상한
 MAX_ACTIVE_JOBS = 4
@@ -290,6 +293,8 @@ class PipelineOrchestrator:
             parts.append(f"{source}={version}")
         vlm = f"{self.describer.backend}:{self.describer.model}" if self.describer else "unconfigured"
         parts.append(f"vlm={vlm}+{SCENE_PROMPT_VERSION}+{SUBTITLE_PROMPT_VERSION}")
+        if callable(getattr(self.describer, "observe_pattern", None)):
+            parts.append(f"observation={OBSERVATION_PROMPT_VERSION}")
         if self.ood_version:
             parts.append(f"ood={self.ood_version}")
         return ";".join(parts)
@@ -520,7 +525,8 @@ class PipelineOrchestrator:
         records = []
         for index, segment in enumerate(segments):
             progress("evidence", 40 + int(50 * index / len(segments)))
-            evidence, errors, model_failed = await self.collect_evidence(video, segment, scenes, scene_error)
+            evidence, errors, model_failed = await self.collect_evidence(video, segment, scenes, scene_error,
+                                                                         media_id=media_id)
             decision = self.gate.evaluate(segment, evidence)
             subtitle = None
             if "scene" in model_failed:
@@ -551,7 +557,8 @@ class PipelineOrchestrator:
         return PipelineResult.assemble(warning, records)
 
     async def collect_evidence(self, video: Path, segment: DetectedSegment, scenes: list[SceneInterval] | None,
-                               scene_error: str | None = None) -> tuple[SegmentEvidence, dict[str, str], set[str]]:
+                               scene_error: str | None = None, *,
+                               media_id: str | None = None) -> tuple[SegmentEvidence, dict[str, str], set[str]]:
         """(근거, 항목별 실패 사유, 장면 설명 모델 호출이 실패한 항목)."""
         errors: dict[str, str] = {}
         values: dict[str, Any] = {}
@@ -562,7 +569,7 @@ class PipelineOrchestrator:
                     errors[step] = scene_error or "장면 경계를 찾지 못했습니다."
                 continue
             try:
-                values.update(await self._evidence_step(step, video, segment, values, scenes))
+                values.update(await self._evidence_step(step, video, segment, values, scenes, media_id=media_id))
             except EvidenceError as exc:
                 errors[step] = str(exc)
                 if isinstance(exc, DescriberError):
@@ -575,7 +582,8 @@ class PipelineOrchestrator:
         return SegmentEvidence(**values), errors, model_failed
 
     async def _evidence_step(self, step: str, video: Path, segment: DetectedSegment, values: Mapping[str, Any],
-                             scenes: Sequence[SceneInterval] | None) -> dict[str, Any]:
+                             scenes: Sequence[SceneInterval] | None, *,
+                             media_id: str | None = None) -> dict[str, Any]:
         """근거 한 항목을 tools/ 함수로 계산한다. 고정 파이프라인과 근거 조회형 MCP 도구가 함께 쓴다."""
         evidence = self.config.evidence
         if step == "keyframes":
@@ -599,6 +607,12 @@ class PipelineOrchestrator:
             if not values.get("keyframes_ms"):
                 raise EvidenceError("키프레임이 없어 장면 설명을 만들지 않았습니다.")
             source = SegmentEvidence(keyframes_ms=values["keyframes_ms"], keyframe_quality=values["keyframe_quality"])
+            if (media_id is not None and segment.hazard_type == STATIC_PATTERN
+                    and callable(getattr(self.describer, "observe_pattern", None))):
+                observation = await observe_pattern_scene(video, scene_range(media_id, segment), source,
+                                                          self.describer, self.config.vlm,
+                                                          ffmpeg_path=self.settings.ffmpeg_path)
+                return stored_scene_evidence(observation)
             return {"scene": await analyze_scene(video, segment, source, self.describer, self.config.vlm,
                                                  measurement=values.get("measurement"),
                                                  ffmpeg_path=self.settings.ffmpeg_path)}
@@ -612,8 +626,14 @@ class PipelineOrchestrator:
     # --- 근거 조회형 도구 (캐시 먼저, 없을 때만 계산) -------------------------------------------------------
 
     def segment_record(self, job_id: str, segment_id: str) -> dict[str, Any]:
-        self._completed(job_id)
-        return self.store.record(job_id, segment_id).model_dump(mode="json", by_alias=True)
+        return self.internal_segment_record(job_id, segment_id).model_dump(mode="json", by_alias=True)
+
+    def internal_segment_record(self, job_id: str, segment_id: str) -> SegmentRecord:
+        row, result = self._completed(job_id)
+        for record in result.segments:
+            if record.segment.segment_id == segment_id and record.media_id == row["media_id"]:
+                return record
+        raise ValueError("이 작업에서 해당 구간을 찾을 수 없습니다.")
 
     async def evidence(self, job_id: str, segment_id: str, step: str) -> dict[str, Any]:
         if step not in EVIDENCE_FIELDS:
@@ -624,6 +644,8 @@ class PipelineOrchestrator:
 
     async def _evidence_locked(self, job_id: str, segment_id: str, step: str, row: Any) -> dict[str, Any]:
         record = self.store.record(job_id, segment_id)
+        if record.media_id != row["media_id"] or record.segment.segment_id != segment_id:
+            raise ValueError("이 작업에서 해당 구간을 찾을 수 없습니다.")
         fields = ("keyframes_ms", "keyframe_quality") if step == "keyframes" else (step,)
         segment = record.segment
         if step == "measurement" and segment.hazard_type != STATIC_PATTERN:
@@ -643,12 +665,12 @@ class PipelineOrchestrator:
             scenes = await scan_scenes(video, metadata, self.settings.ffmpeg_path)
         if step in ("gradcam", "scene") and not values.get("keyframes_ms"):
             values.update(await self._evidence_step("keyframes", video, segment, values, scenes))
-        values.update(await self._evidence_step(step, video, segment, values, scenes))
+        values.update(await self._evidence_step(step, video, segment, values, scenes, media_id=record.media_id))
         await asyncio.to_thread(self._identity, row["source_path"], row["media_id"])
         errors = {name: message for name, message in record.errors.items()
                   if name != step and not (step in ("gradcam", "scene") and name == "keyframes")}
-        updated = record.model_copy(update={"evidence": SegmentEvidence(**values), "errors": errors})
-        updated = SegmentRecord.model_validate(updated.model_dump(by_alias=True))
+        updated = SegmentRecord.model_validate({**record.model_dump(by_alias=True),
+                                                "evidence": SegmentEvidence(**values), "errors": errors})
         self.store.save_record(job_id, updated)
         return self._evidence_reply(job_id, updated, fields, cached=False)
 

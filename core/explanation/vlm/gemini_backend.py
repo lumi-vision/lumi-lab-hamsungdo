@@ -18,12 +18,21 @@ from pydantic import ValidationError
 
 from core.explanation.hazard_subtitles.contracts import Contract
 from core.explanation.hazard_subtitles.gemini import CaptionError, GeminiCaptioner
+from knowledge.graph.features import VISUAL_FEATURE_IDS
 
-from .base import SCENE_SYSTEM_PROMPT, SUBTITLE_SYSTEM_PROMPT, SceneOutput, SubtitleLines, VlmError
+from .base import (
+    OBSERVATION_SYSTEM_PROMPT, SCENE_SYSTEM_PROMPT, SUBTITLE_SYSTEM_PROMPT,
+    PatternSceneOutput, SceneOutput, SubtitleLines, VlmError,
+)
 
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 RESPONSE_SCHEMA = {"type": "OBJECT", "properties": {"text": {"type": "STRING"}, "low_info": {"type": "BOOLEAN"}},
                    "required": ["text", "low_info"]}
+OBSERVATION_SCHEMA = {**RESPONSE_SCHEMA, "properties": {
+    **RESPONSE_SCHEMA["properties"],
+    "confirmed_feature_ids": {"type": "ARRAY", "nullable": True,
+                              "items": {"type": "STRING", "enum": list(VISUAL_FEATURE_IDS)}},
+}, "required": [*RESPONSE_SCHEMA["required"], "confirmed_feature_ids"]}
 SUBTITLE_SCHEMA = {"type": "OBJECT", "properties": {"scene_line": {"type": "STRING"}}, "required": ["scene_line"]}
 
 
@@ -56,11 +65,17 @@ class GeminiSceneDescriber:
             raise VlmError(str(exc)) from exc
 
     async def describe_scene(self, images: list[bytes], context: dict[str, Any]) -> SceneOutput:
+        return await self._describe(images, context, SCENE_SYSTEM_PROMPT, RESPONSE_SCHEMA, SceneOutput)
+
+    async def observe_pattern(self, images: list[bytes], context: dict[str, Any]) -> PatternSceneOutput:
+        return await self._describe(images, context, OBSERVATION_SYSTEM_PROMPT, OBSERVATION_SCHEMA, PatternSceneOutput)
+
+    async def _describe(self, images, context, prompt, schema, output):
         if not images:
             raise VlmError("장면 설명에 보낼 키프레임이 없습니다.")
         parts = [{"inlineData": {"mimeType": "image/jpeg", "data": base64.b64encode(image).decode("ascii")}}
                  for image in images]
-        return await self._generate(SCENE_SYSTEM_PROMPT, context, parts, RESPONSE_SCHEMA, SceneOutput,
+        return await self._generate(prompt, context, parts, schema, output,
                                     "Gemini가 형식에 맞는 장면 설명을 반환하지 않았습니다.")
 
     async def write_lines(self, context: dict[str, Any]) -> SubtitleLines:

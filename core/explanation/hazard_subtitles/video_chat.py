@@ -8,6 +8,7 @@ from decimal import Decimal
 from .gemini import CaptionError
 from .rag_generator import RagGenerationError
 from knowledge.graph.research_graph import load_research_graph
+from knowledge.graph.graph import KGBackendError, KGDataError
 
 MAX_TURNS = 6
 MAX_SCENES = 8
@@ -23,7 +24,7 @@ class VideoTools:
     def __init__(self, service, job_id):
         self.service = service
         self.events = service.result(job_id)["events"]
-        self.graph = load_research_graph()
+        self._graph = None
         self.records = {
             i: {"scene_number": i, "start_ms": e["start_ms"], "end_ms": e["end_ms"],
                 "risk_types": e["risk_types"], "measurements": e.get("measurements", {})}
@@ -32,6 +33,12 @@ class VideoTools:
         self.sources = {}
         self.links = {}
         self.paths = []
+
+    @property
+    def graph(self):
+        if self._graph is None:
+            self._graph = load_research_graph()
+        return self._graph
 
     def summarize_video(self):
         groups = defaultdict(list)
@@ -141,6 +148,7 @@ async def answer_video_question(service, question, job_id, event_ids, previous_t
     seen = set()
     try:
         async with asyncio.timeout(95):
+            await asyncio.to_thread(lambda: tools.graph)
             for turn in range(MAX_TURNS):
                 service._consume_request()
                 choice = await generator.choose_video_action(
@@ -167,6 +175,11 @@ async def answer_video_question(service, question, job_id, event_ids, previous_t
                               "arguments": history[-1]["arguments"], "reason": choice["reason"],
                               "result": result})
                 trace[-1]["result_summary"] = tool_result_summary(trace[-1])
+    except KGBackendError as exc:
+        reason = str(exc) if isinstance(exc, KGDataError) else "지식그래프를 조회할 수 없습니다."
+        answer = recorded_answer(service, job_id, event_ids)
+        answer["unavailable"] = [{"item": "설명 지식", "reason": reason}]
+        return answer
     except (CaptionError, RagGenerationError, TimeoutError) as exc:
         reason = str(exc) if not isinstance(exc, TimeoutError) else "도구 조회 시간이 초과됐어요."
     from .chat import ABSENCE_REJECTED, SAFETY_NOTE, absence_claim

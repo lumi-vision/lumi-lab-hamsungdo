@@ -51,7 +51,8 @@ from knowledge.graph.neo4j_backend import (  # noqa: E402
 
 LABEL_NAME = re.compile(r"^[A-Z][A-Za-z]*$")
 TYPE_NAME = re.compile(r"^[A-Z][A-Z_]*$")
-PASSAGE_FIELDS = {"document", "pdf_page", "printed_page", "section", "start", "end", "index", "subject"}
+PASSAGE_FIELDS = {"document", "pdf_page", "printed_page", "section", "start", "end", "index", "subject",
+                  "index_prefix", "scope_mode", "allowed_rules", "card_ids"}
 NODE_SYNC_KEYS = ("id", MARK_KEY)          # 동기화가 노드에 넣는 속성(스냅샷 속성 이름으로 쓰지 않는다)
 EDGE_SYNC_KEYS = ("key", "seq", MARK_KEY)  # 동기화가 관계에 넣는 속성
 SHOWN_DIFFERENCES = 20
@@ -312,16 +313,25 @@ def _safe(text: str, settings) -> str:
 def main(argv=None, *, connect=None, env_file=None) -> int:
     """connect(settings) → 드라이버(테스트에서 가짜 드라이버를 넣는다). 기본은 공식 neo4j 드라이버."""
     parser = argparse.ArgumentParser(description="지식그래프 스냅샷을 Neo4j에 동기화")
+    parser.add_argument("--p1", action="store_true", help="승인 원본에서 P1 검색 메타데이터를 추가해 검증")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", help="접속하지 않고 스냅샷 검사와 올릴 수만 보기")
     mode.add_argument("--check", action="store_true", help="읽기만: Neo4j가 스냅샷과 같은지 확인")
     args = parser.parse_args(argv)
+    if args.p1 and not (args.dry_run or args.check):
+        parser.error("P1은 오프라인 계획(--dry-run) 또는 별도 승인된 조회 검증(--check)만 지원합니다.")
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(errors="replace")
 
     snapshot = json.loads((ROOT / SNAPSHOT_FILE).read_text(encoding="utf-8"))
     errors = validate(snapshot) + check_fresh(snapshot)
+    if args.p1 and not errors:
+        from knowledge.graph.build import load_sources
+        from knowledge.graph.migration import p1_seed
+        snapshot = p1_seed(snapshot, load_sources(ROOT))
+        errors = validate(snapshot)
+        print("P1 seed:", snapshot["nodes"][-1]["props"]["source_digest"])
     if errors:
         for error in errors:
             print(error, file=sys.stderr)

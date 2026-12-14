@@ -98,14 +98,24 @@ async def measure_pattern(video_path: Path, segment: DetectedSegment, config: Me
     if given is not None:
         return given
     try:
+        return summarize_pattern(await pattern_frames(video_path, segment.start_ms, segment.end_ms, config), REVISION)
+    except (ValueError, KeyError, TypeError) as exc:
+        if isinstance(exc, EvidenceError):
+            raise
+        raise EvidenceError("정적 패턴 측정 결과 형식이 올바르지 않습니다.") from exc
+
+
+async def pattern_frames(video_path: Path, start_ms: int, end_ms: int, config: MeasurementConfig) -> list[dict]:
+    """Read frame measurements from the active worker, independently of detection output."""
+    try:
         stdout = await run_detector_worker(PATTERN_WORKER, [
-            "--video", str(video_path), "--start-ms", str(segment.start_ms), "--end-ms", str(segment.end_ms),
+            "--video", str(video_path), "--start-ms", str(start_ms), "--end-ms", str(end_ms),
             "--sample-fps", repr(config.sample_fps), "--device", os.getenv("LUMI_DETECTOR_DEVICE", "cpu"),
         ], timeout_s=WORKER_TIMEOUT_S, name="정적 패턴 측정")
         payload = json.loads(stdout)
         if payload["revision"] != REVISION:
             raise EvidenceError("정적 패턴 측정 엔진 버전이 탐지 엔진과 다릅니다.")
-        return summarize_pattern(payload["frames"], payload["revision"])
+        return payload["frames"]
     except DetectorError as exc:
         raise EvidenceError(str(exc)) from exc
     except (ValueError, KeyError, TypeError) as exc:

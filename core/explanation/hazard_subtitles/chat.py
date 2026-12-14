@@ -6,12 +6,13 @@ import re
 import unicodedata
 
 from knowledge.graph import wording
-from knowledge.graph.graph import RULE_ID, KGBackendError, internal_kinds, load_knowledge_graph
+from knowledge.graph.graph import RULE_ID, KGBackendError, KGDataError, internal_kinds, load_knowledge_graph
 
 from .display import display_types, grouped_types, table
 from knowledge.graph.hazard_knowledge import load_graph
 from knowledge.rag.pdf_rag import index_directory, retrieve
 from knowledge.graph.research_graph import load_research_graph
+from . import grounding
 from .gemini import CaptionError
 from .rag_generator import RagGenerationError
 
@@ -352,7 +353,22 @@ async def answer_question(service, question, job_id=None, event_id=None, previou
         raise ValueError("장면은 한 번에 8개까지 선택하세요.")
     if selected and not job_id:
         raise ValueError("이 영상을 위험 분석한 뒤 장면을 선택하세요.")
-    named_type = bool(named_types(question))
+    named = named_types(question)
+    named_type = bool(named)
+    plan = grounding.intent(question, bool(selected or job_id or hazard_types or previous_topic))
+    if not plan.relevant and not named_type and (selected or job_id or hazard_types or previous_topic
+                                                 or grounding.OUTSIDE.search(question)):
+        return clarify_answer(grounding.OUT_OF_SCOPE, False)
+    if plan.document:
+        topics = named or list(hazard_types or [])
+        if not topics and selected:
+            events = service.result(job_id)["events"]
+            topics = list(dict.fromkeys(t for e in events if e["event_id"] in selected for t in e["risk_types"]))
+        if not topics and previous_topic in ALIASES:
+            topics = [previous_topic]
+        if not topics:
+            return clarify_answer("어떤 위험 유형에 관한 문헌을 찾을까요?", False)
+        return await grounding.document_answer(service, question, topics)
     video_scope = any(term in question for term in ("영상", "전체", "가장", "처음", "마지막", "비교", "차이"))
     # 장면을 고르지 않고 유형이 왜 위험한지 물으면 영상 기록이 아니라 지식그래프의 위험 이유로 답한다(백로그 18)
     reason = not selected and not video_scope and risk_reason_question(question) and (named_type or not job_id)
@@ -369,7 +385,8 @@ async def answer_question(service, question, job_id=None, event_id=None, previou
 
 async def answer_scene_question(service, question, job_id=None, event_id=None, previous_topic=None,
                                 *, _context_only=False, _risk_type=None, _event=None, _observations=None,
-                                _scope="event", _types=None, _segment_count=None, _engine=None):
+                                _scope="event", _types=None, _segment_count=None, _engine=None,
+                                _fixed_record=False, _counts=None):
     # _event·_observations: 게이트형 파이프라인 질의응답(core/explanation/qa.py)이 구간과 관찰 문장을 직접 넘길 때 쓴다.
     # _scope: "event"(구간 하나) 또는 "video"(영상 전체 집계, _event는 검출된 유형을 모은 것).
     # _segment_count: 영상 전체 답이 쓰는 결과의 실제 구간 수. 생성 답변에 이 수가 없으면 쓰지 않는다.
@@ -390,6 +407,13 @@ async def answer_scene_question(service, question, job_id=None, event_id=None, p
             raise ValueError("이 분석 결과에서 선택한 장면을 찾지 못했습니다.")
     named = named_types(question)
     safety = safety_question(question)
+    if not _context_only and _risk_type is None and grounding.intent(question).document:
+        topics = named or (event["risk_types"] if event else list(_types or []))
+        if not topics and previous_topic in ALIASES:
+            topics = [previous_topic]
+        if topics:
+            return await grounding.document_answer(service, question, topics)
+        return clarify_answer("어떤 위험 유형에 관한 문헌을 찾을까요?", safety)
     # 유형이 왜 위험한지(백로그 18): 지식그래프의 위험 이유로만 답한다. 장면·구간이 있으면 검출 이유로 답한다.
     if event is None and _risk_type is None and not _context_only and risk_reason_question(question):
         reason_labels = list(dict.fromkeys(named or list(_types or [])))
@@ -398,14 +422,16 @@ async def answer_scene_question(service, question, job_id=None, event_id=None, p
         if not reason_labels:
             return clarify_answer("어떤 위험 유형이 왜 위험한지 궁금한가요? " + ", ".join(display_types(ALIASES))
                                   + " 중 하나를 넣어 물어봐 주세요.", safety)
-        return risk_reason_answer(reason_labels, safety)
+        return await asyncio.to_thread(risk_reason_answer, reason_labels, safety)
     # 버전 비교 질문(K-4 보완): 지식그래프 비교 결과를 확정 문장으로 먼저 쓴다.
     kg, version = None, None
     if _risk_type is None and (VERSION_NUMBER.search(question) or "버전" in question):
         try:
             kg = load_knowledge_graph()
-            pair = version_pair(kg, question)
-            version = wording.version_lines(kg, *pair) if pair else None
+            pair = await asyncio.to_thread(version_pair, kg, question)
+            if pair:
+                kg = await asyncio.to_thread(kg._answer_view)
+                version = wording.version_lines(kg, *pair)
         except (KGBackendError, OSError, ValueError):
             kg = None   # 아래 기준 조회에서 다시 시도하고, 실패하면 "확인하기 어려운 항목"으로 남긴다
     source_question = version is None and bool(SOURCE_QUESTION.search(question))
@@ -421,7 +447,22 @@ async def answer_scene_question(service, question, job_id=None, event_id=None, p
         hint = display_types([previous_topic])[0] if previous_topic in ALIASES else shown[0]
         return clarify_answer(f"어떤 위험 유형의 기준을 말하는지 알려 주세요. {', '.join(shown)} 가운데 하나를 넣어 "
                               f"다시 물어봐 주세요(예: '{hint} 기준 출처가 뭐야?').", safety)
-    research = load_research_graph()
+    try:
+        research = await asyncio.to_thread(load_research_graph)
+        graph = await asyncio.to_thread(load_graph)
+    except KGBackendError as exc:
+        if _context_only:
+            raise
+        reason = str(exc) if isinstance(exc, KGDataError) else "지식그래프에 연결하거나 조회할 수 없습니다."
+        lines = [reason]
+        if event:
+            lines.append("검출 기록 · " + " / ".join(event["risk_types"]))
+            lines.extend(_observations if _observations is not None else measurement_lines(event))
+        if safety:
+            lines.append(SAFETY_NOTE)
+        return {"text": "\n".join(lines), "mode": "recorded" if event else "fallback",
+                "topic": next(iter(labels), None), "sources": [], "evidence_paths": [], "agent_steps": [],
+                "generation_error": None, "unavailable": [{"item": "설명 지식", "reason": reason}]}
     pdf = None
     data_dir = getattr(service, "data_dir", None)
     directory = index_directory(data_dir) if data_dir is not None else None
@@ -438,7 +479,6 @@ async def answer_scene_question(service, question, job_id=None, event_id=None, p
     if not labels and not (pdf and pdf["hits"]) and version is None:
         return clarify_answer("어떤 위험 유형이 궁금한가요? " + ", ".join(display_types(ALIASES))
                               + " 중 하나를 묻거나 @장면을 선택해 주세요.", safety)
-    graph = load_graph()
     cards, rules = research.cards, research.rules
     # 연구 그래프에 구현 규칙이 없는 유형은 정의만 쓰고, 기준·근거 카드는 "확인하기 어려운 항목"으로 남긴다.
     # (동적 공간 패턴은 K-1에서 O08 규칙과 루미 1.1 코드 출처 LUMI11-1을 넣었다.)
@@ -457,6 +497,7 @@ async def answer_scene_question(service, question, job_id=None, event_id=None, p
     if expanded:
         try:
             kg = kg or load_knowledge_graph()
+            kg = await asyncio.to_thread(kg._answer_view, expanded)
             for label in expanded:
                 criteria[label] = wording.criteria_text(kg, label, _engine, rule_id=rules[label]["id"])
                 plain[label] = wording.rule_plain(kg, label, _engine, rules[label]["id"])
@@ -573,7 +614,7 @@ async def answer_scene_question(service, question, job_id=None, event_id=None, p
         text += f"\n{card['kind']} · {card['claim']}"
         if facts[card["id"]].get("기준 연결"):   # 근거·참고·대조를 구분해 기준의 근거처럼 읽히지 않게 한다(K-4)
             text += f" ({card['id']} · {'; '.join(facts[card['id']]['기준 연결'])})"
-    if passages and expanded_cards:
+    if passages and expanded_cards and not _fixed_record:
         p = passages[0]
         excerpt = p["body"][:250] + ("…" if len(p["body"]) > 250 else "")
         text += f"\n\n검색된 PDF 원문 · {p['title']}, PDF {p['page']}쪽\n“{excerpt}”"
@@ -645,8 +686,13 @@ async def answer_scene_question(service, question, job_id=None, event_id=None, p
                     raise RagGenerationError(VERSION_REJECTED)
                 if role_mixed(reply, tags):
                     raise RagGenerationError(ROLE_REJECTED)
-                selected, mode = citations, "generated"
-                text = "\n".join(fixed) + "\n\n" + reply if fixed else reply
+                mode = "generated"
+                if _fixed_record:
+                    # Use the validated citation selection without letting prose overwrite recorded facts.
+                    selected = list(dict.fromkeys([*citations, *selected]))
+                else:
+                    selected = citations
+                    text = "\n".join(fixed) + "\n\n" + reply if fixed else reply
                 if review and options:
                     agent_steps.append({"action": "answer"})
         except TimeoutError:
@@ -659,6 +705,14 @@ async def answer_scene_question(service, question, job_id=None, event_id=None, p
             logger.warning("챗봇 생성 답변을 쓰지 않고 근거로만 답함: %s", generation_error)
     if directory is not None and pdf is None and not evidence_paths and version is None:
         text += "\nPDF 유사도 검색을 사용할 수 없어 등록된 근거 카드로 답했어요."
+        reason = ("PDF 색인이 없습니다." if not (directory / "evidence.sqlite3").is_file()
+                  else "PDF 색인 또는 임베딩을 사용할 수 없습니다.")
+        unavailable.append({"item": "PDF 원문", "reason": reason})
+    elif pdf is not None and not evidence_paths:
+        unavailable.append({"item": "PDF 원문", "reason": "허용된 근거에서 일치하는 구절을 찾지 못했습니다."})
+    if _counts and not (CRITERIA_QUESTION.search(question) or source_question or version):
+        text = f"위험 구간 {_segment_count}개가 있어요."
+        text += " " + "와 ".join(f"{label} {n}개" for label, n in _counts.items()) + "예요."
     if event and _scope == "video":
         heading = "영상 전체 · " + " / ".join(event["risk_types"])
         text = heading + "\n" + text + "\n\n이 영상의 검출 기록\n" + "\n".join(observations)

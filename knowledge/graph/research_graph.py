@@ -4,7 +4,7 @@ import json
 from collections import defaultdict, deque
 from urllib.parse import quote
 
-from shared.config import PROJECT_ROOT
+from .graph import KGDataError, load_knowledge_graph
 
 
 def code_url(evidence):
@@ -21,6 +21,11 @@ class ResearchGraph:
         self.cards = {card["id"]: card for card in research["sources"]}
         self.passage_metadata = passage_metadata
         self.documents = {doc["id"]: doc for doc in documents}
+        self.index_passages = {
+            f"PDF-{code}-{i}": (doc, passage)
+            for code, doc in self.documents.items()
+            for i, passage in enumerate(doc["passages"], 1)
+        }
         # 답변·참고 자료에 쓰는 카드: 어느 규칙의 출처에 있는 카드. 규칙에 잇지 않은 해석 주의 카드(F05-1)는
         # 기준 근거로 쓰지 않으므로 여기서 빠진다(위험 이유·임상 해석에서만 쓴다, 2026-12-10 사용자 결정).
         cited = {card_id for rule in research["rules"] for card_id in rule["sources"]}
@@ -76,8 +81,14 @@ class ResearchGraph:
             card_ids = passage["cards"]
             if isinstance(card_ids, str):
                 card_ids = json.loads(card_ids)
-            scope = self.passage_metadata.get(passage["id"].rsplit("-", 1)[0], {})
-            for card_id in card_ids:
+            prefix, _, chunk = passage["id"].rpartition("-")
+            if prefix not in self.index_passages or not chunk.isdecimal():
+                continue
+            _, approved = self.index_passages[prefix]
+            scope = self.passage_metadata.get(prefix, {})
+            for card_id in approved[3]:
+                if card_id not in card_ids:
+                    continue
                 by_card[card_id].append((passage["id"], scope.get("rules")))
 
         paths = defaultdict(list)
@@ -94,6 +105,96 @@ class ResearchGraph:
 
 
 def load_research_graph():
-    research = json.loads((PROJECT_ROOT / "knowledge/sources/hazard_research.json").read_text(encoding="utf8"))
-    manifest = json.loads((PROJECT_ROOT / "knowledge/sources/pdf_evidence.json").read_text(encoding="utf8"))
-    return ResearchGraph(research, manifest["passage_metadata"], manifest["documents"])
+    return load_knowledge_graph().research()
+
+
+def project_research(graph):
+    """Restore the ordered V2.5 API from typed properties and COMBINES/CITES/IN edges."""
+    try:
+        return _project_research(graph)
+    except (KeyError, TypeError, IndexError, ValueError) as exc:
+        raise KGDataError("규칙·카드·문서 또는 구절의 이관 정보가 누락되었거나 잘못되었습니다.") from exc
+
+
+def _project_research(graph):
+    meta = graph.nodes["knowledge:approved"]["props"]
+
+    def props(key):
+        return graph.nodes[key]["props"]
+
+    def targets(key, kind):
+        return [edge["target"] for edge in graph.out.get((kind, key), [])]
+
+    rules, cards, documents, metadata = [], [], [], {}
+    for code in meta["rule_ids"]:
+        key = "rule:" + code
+        p = props(key)
+        rule = {k: p[k] for k in ("kind", "method", "bounds", "limit")}
+        rule.update(id=code, label=p["hazard"], sources=list(p["answer_sources"]))
+        if not set(rule["sources"]) <= set(meta["claim_ids"]):
+            raise KGDataError(f"{code}의 답변용 카드가 누락되었습니다.")
+        if "components" in p:
+            rule["components"] = list(p["components"])
+        children = rule.get("components", [])
+        if (not set(children) <= set(meta["rule_ids"]) or
+                sorted("rule:" + child for child in children) != sorted(targets(key, "COMBINES"))):
+            raise KGDataError(f"{code}의 구성 규칙 연결이 일치하지 않습니다.")
+        rules.append(rule)
+
+    owners = defaultdict(list)
+    for code in meta["claim_ids"]:
+        key = "claim:" + code
+        if key not in graph.nodes:
+            raise KGDataError(f"등록된 근거 카드가 누락되었습니다: {code}")
+        p = props(key)
+        card = {k: p[k] for k in ("title", "kind", "claim", "value", "condition", "limit", "location")}
+        evidence = {"source_type": p["source_type"]}
+        if p["source_type"] == "pdf":
+            cited = targets(key, "CITES")
+            docs = {props(pid)["document"] for pid in cited}
+            if len(docs) != 1 or not docs <= set(meta["document_ids"]):
+                raise KGDataError(f"{code}의 문서·구절 연결이 일치하지 않습니다.")
+            evidence.update(document_id=docs.pop(), passage_index=sorted(props(pid)["index"] for pid in cited))
+            for pid in cited:
+                owners[pid].append(code)
+        elif p["source_type"] == "web_snapshot":
+            evidence.update(url=p["source_url"], section=p["web_section"], retrieved=p["retrieved"],
+                            snapshot=p.get("snapshot"), sha256=p.get("sha256"))
+        elif p["source_type"] == "code":
+            evidence.update(repository=p["repository"], path=p["code_path"], commit=p["commit"], lines=p["code_lines"])
+            if "retrieved" in p:
+                evidence["retrieved"] = p["retrieved"]
+        else:
+            raise KGDataError(f"{code}의 출처 유형을 확인할 수 없습니다.")
+        cards.append(dict(card, id=code, url=p["original_url"], evidence=evidence))
+
+    for code in meta["document_ids"]:
+        key = "document:" + code
+        d = props(key)
+        doc = {k: d[k] for k in ("title", "filename", "download", "url", "sha256") if k in d}
+        passages = []
+        for i in range(1, d["passage_count"] + 1):
+            pid, prefix = f"passage:{code}#{i}", f"PDF-{code}-{i}"
+            p = props(pid)
+            if (p["index_prefix"] != prefix or p["index"] != i or p["document"] != code
+                    or targets(pid, "IN") != [key] or pid not in owners):
+                raise KGDataError(f"PDF 색인과 구절 연결이 일치하지 않습니다: {pid}")
+            scope = {}
+            if "subject" in p:
+                scope["subject"] = p["subject"]
+            if p["scope_mode"] == "restricted":
+                allowed = p["allowed_rules"]
+                if not isinstance(allowed, list) or not set(allowed) <= set(meta["rule_ids"]):
+                    raise KGDataError(f"구절 검색 범위가 잘못되었습니다: {pid}")
+                scope["rules"] = list(allowed)
+            elif p["scope_mode"] != "inherited" or "allowed_rules" in p:
+                raise KGDataError(f"구절 검색 범위를 확인할 수 없습니다: {pid}")
+            if scope:
+                metadata[prefix] = scope
+            if sorted(p["card_ids"]) != sorted(owners.pop(pid)):
+                raise KGDataError(f"구절의 근거 카드와 인용 관계가 다릅니다: {pid}")
+            passages.append([p["pdf_page"], p["printed_page"], p["section"], p["card_ids"], p["start"], p["end"]])
+        documents.append(dict(doc, id=code, passages=passages))
+    if owners:
+        raise KGDataError("문서에서 찾을 수 없는 인용 구절이 있습니다.")
+    return ResearchGraph({"rules": rules, "sources": cards}, metadata, documents)

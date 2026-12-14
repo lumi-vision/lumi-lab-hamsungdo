@@ -12,6 +12,8 @@ from shared.config import PROJECT_ROOT, Settings
 from shared.media_identity import identify_media
 from shared.schemas import MediaMetadata
 
+DEFINITION_FILE = PROJECT_ROOT / "knowledge/sources/hazard_knowledge.json"
+
 
 def test_all_eight_types_have_definition_and_pinned_sources():
     data = knowledge.explain_types()
@@ -52,7 +54,7 @@ def test_unknown_empty_and_duplicate_types_are_explicit():
 
 @pytest.mark.parametrize("damage", ["duplicate_node", "missing_target", "wrong_direction", "missing_source", "bad_scope", "bad_url"])
 def test_invalid_graph_connections_and_scope_are_rejected(damage):
-    data = json.loads(knowledge.DEFAULT_GRAPH_PATH.read_text(encoding="utf-8"))
+    data = json.loads(DEFINITION_FILE.read_text(encoding="utf-8"))
     if damage == "duplicate_node":
         data["nodes"].append(data["nodes"][0])
     elif damage == "missing_target":
@@ -70,11 +72,13 @@ def test_invalid_graph_connections_and_scope_are_rejected(damage):
 
 
 @pytest.mark.parametrize("contents", [None, "not-json", '{"schema_version":1}'])
-def test_missing_or_damaged_graph_returns_unavailable_without_invention(tmp_path, contents):
-    path = tmp_path / "graph.json"
-    if contents is not None:
-        path.write_text(contents, encoding="utf-8")
-    response = knowledge.explain_types(["적색 플래시"], path=path)
+def test_missing_or_damaged_graph_returns_unavailable_without_invention(monkeypatch, contents):
+    def damaged():
+        if contents is None:
+            raise knowledge.KGBackendError("offline")
+        return knowledge.KnowledgeGraph.model_validate_json(contents)
+    monkeypatch.setattr(knowledge, "load_graph", damaged)
+    response = knowledge.explain_types(["적색 플래시"])
     assert response["knowledge_version"] is None
     item = response["explanations"][0]
     assert not item["found"] and item["sources"] == []
@@ -84,7 +88,7 @@ def test_missing_or_damaged_graph_returns_unavailable_without_invention(tmp_path
 @pytest.mark.asyncio
 async def test_cached_results_get_current_json_meanings_without_model_requests(tmp_path, monkeypatch):
     graph_path = tmp_path / "graph.json"
-    graph_data = json.loads(knowledge.DEFAULT_GRAPH_PATH.read_text(encoding="utf-8"))
+    graph_data = json.loads(DEFINITION_FILE.read_text(encoding="utf-8"))
     graph_path.write_text(json.dumps(graph_data, ensure_ascii=False), encoding="utf-8")
 
     class NoModelCalls:
@@ -96,7 +100,7 @@ async def test_cached_results_get_current_json_meanings_without_model_requests(t
     identity = identify_media(video)
     service = LocalSubtitleService(Settings(data_dir=tmp_path / "data", allowed_dirs=(tmp_path,)),
                                    captioner=NoModelCalls(), free_project_confirmed=True)
-    service.rag.graph_path = graph_path
+    service.rag.graph_loader = lambda: knowledge.KnowledgeGraph.model_validate_json(graph_path.read_bytes())
     metadata = MediaMetadata(duration_ms=6000, width=160, height=90, fps=30)
     event = DescribedHazard(start_ms=4000, end_ms=5000, risk_types=["적색 플래시"],
                            warning_start_ms=1000, representative_ms=4500, event_id="e1", description="장면 설명")

@@ -1,4 +1,4 @@
-"""Deterministic HazardType -> Definition -> Source traversal of a local JSON graph.
+"""Deterministic HazardType -> Definition -> Source traversal of the approved graph.
 
 Definitions explain type names only. They never assert why a video interval was
 classified, alter detector output, or call a model/embedding service.
@@ -7,16 +7,14 @@ classified, alter detector output, or call a model/embedding service.
 from __future__ import annotations
 
 import unicodedata
-from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import urlparse
 
 from pydantic import Field, ValidationError, field_validator, model_validator
 
-from shared.paths import KNOWLEDGE_SOURCES_DIR
+from .graph import KGBackendError, KGDataError, load_knowledge_graph
 from shared.schemas import Contract, HazardKnowledgeSource, HazardTypeExplanation
 
-DEFAULT_GRAPH_PATH = KNOWLEDGE_SOURCES_DIR / "hazard_knowledge.json"
 
 
 class HazardTypeNode(Contract):
@@ -101,18 +99,38 @@ class KnowledgeGraph(Contract):
                                      found=True, sources=sources)
 
 
-def load_graph(path: Path = DEFAULT_GRAPH_PATH) -> KnowledgeGraph:
-    return KnowledgeGraph.model_validate_json(path.read_text(encoding="utf-8-sig"))
+def project_definitions(graph) -> KnowledgeGraph:
+    try:
+        meta = graph.nodes["knowledge:approved"]["props"]
+        nodes, edges = [], []
+        for key in meta["definition_ids"]:
+            node = graph.nodes[key]
+            props = node["props"]
+            if node["label"] == "HazardType":
+                props = {"name": props["label"]}
+            nodes.append({"id": key, "kind": node["label"], **props})
+            relation = {"HazardType": "HAS_DEFINITION", "Definition": "SUPPORTED_BY"}.get(node["label"])
+            if relation:
+                edges.extend({"source": key, "relation": relation, "target": e["target"]}
+                             for e in graph.out.get((relation, key), []))
+        return KnowledgeGraph(schema_version=meta["schema_version"], knowledge_version=meta["knowledge_version"],
+                              scope=meta["scope"], nodes=nodes, edges=edges)
+    except (KeyError, TypeError, ValidationError) as exc:
+        raise KGDataError("위험 유형 정의 또는 출처가 누락되었거나 잘못되었습니다.") from exc
 
 
-def explain_types(risk_types: list[str] | None = None, *, path: Path = DEFAULT_GRAPH_PATH) -> dict:
+def load_graph() -> KnowledgeGraph:
+    return load_knowledge_graph().definitions()
+
+
+def explain_types(risk_types: list[str] | None = None) -> dict:
     """Reload local definitions even for cached analysis; failure never breaks captions."""
     if risk_types is not None and len(risk_types) > 100:
         raise ValueError("한 번에 조회할 위험 유형은 최대 100개입니다.")
     requested = list(dict.fromkeys(unicodedata.normalize("NFC", name).strip() or "(빈 유형)" for name in (risk_types or [])))
     try:
-        graph = load_graph(path)
-    except (OSError, UnicodeError, ValueError, ValidationError):
+        graph = load_graph()
+    except (KGBackendError, ValueError):
         return {"scope": "type_meaning", "knowledge_version": None,
                 "explanations": [HazardTypeExplanation(
                     risk_type=name, description="위험 유형 설명 자료를 불러오지 못했습니다.", found=False,

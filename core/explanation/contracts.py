@@ -18,9 +18,10 @@ import re
 from datetime import datetime, timezone
 from typing import Annotated, Any, Literal, get_args
 
-from pydantic import AfterValidator, ConfigDict, Field, field_validator, model_validator
+from pydantic import AfterValidator, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from core.explanation.hazard_subtitles.contracts import Contract, Hazard, SubtitleResult
+from knowledge.graph.features import normalize_visual_feature_ids
 
 HazardType = Literal[
     "휘도 플래시", "교집합", "빠른 장면 전환", "적색 플래시",
@@ -143,6 +144,28 @@ class SceneDescription(Contract):
     low_info: bool
 
 
+class StoredPatternObservation(Contract):
+    """Qualitative observation attached to one analyzed scene. Identity and model live on the parent record."""
+
+    confirmed_feature_ids: tuple[str, ...] | None = None
+    frames_ms: tuple[Millis, ...] = Field(min_length=1)
+    prompt_version: Text
+    scene_key: str = Field(pattern=MEDIA_ID_PATTERN)
+
+    @field_validator("confirmed_feature_ids", mode="before")
+    @classmethod
+    def filter_features(cls, ids):
+        return normalize_visual_feature_ids(ids)
+
+    @property
+    def status(self) -> Literal["missing", "unavailable", "unconfirmed", "confirmed"]:
+        if "confirmed_feature_ids" not in self.model_fields_set:
+            return "missing"
+        if self.confirmed_feature_ids is None:
+            return "unavailable"
+        return "confirmed" if self.confirmed_feature_ids else "unconfirmed"
+
+
 class AdjacentScenes(Contract):
     prev: list[Text]   # 빈 목록 = 앞(뒤)에 장면이 없음. 수집 실패는 AdjacentScenes 자체를 null로 둔다.
     next: list[Text]
@@ -154,8 +177,20 @@ class SegmentEvidence(Contract):
     measurement: PatternMeasurement | None = None
     gradcam: list[GradcamRegion] | None = Field(default=None, min_length=1)
     scene: SceneDescription | None = None
+    pattern_observation: StoredPatternObservation | None = Field(default=None, exclude=True)
     adjacent: AdjacentScenes | None = None
     transcript: Text | None = None
+
+    @field_validator("pattern_observation", mode="before")
+    @classmethod
+    def parse_optional_observation(cls, value):
+        if value is None:
+            return None
+        try:
+            return StoredPatternObservation.model_validate(value)
+        except ValidationError:
+            # An unusable optional observation does not invalidate the recorded decision or scene.
+            return None
 
     @model_validator(mode="after")
     def validate_keyframes(self) -> SegmentEvidence:

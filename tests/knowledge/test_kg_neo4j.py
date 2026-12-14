@@ -259,6 +259,14 @@ class FakeDriver:
     def q_kg_engines(self, statement, params):
         return self._subgraph(statement, [k for k, n in self.nodes.items() if {"KG", "EngineVersion"} <= n["labels"]])
 
+    def q_kg_definitions(self, statement, params):
+        return self._subgraph(statement, [k for k, n in self.nodes.items() if "KG" in n["labels"]
+                                          and {"KnowledgeSet", "HazardType"} & n["labels"]])
+
+    def q_kg_research(self, statement, params):
+        return self._subgraph(statement, [k for k, n in self.nodes.items() if "KG" in n["labels"]
+                                          and {"KnowledgeSet", "Rule", "Claim"} & n["labels"]])
+
     def q_kg_hazard(self, statement, params):
         return self._subgraph(statement, [k for k, n in self.nodes.items() if {"KG", "HazardType"} <= n["labels"]
                                           and n["props"].get("label") == params["hazard"]])
@@ -278,6 +286,7 @@ MARKED = {
                             "{key: row.key, kg: 'lumi'}", "r.kg = 'lumi'"),
     "kg_sync:read_nodes": ("n.kg = 'lumi'",), "kg_sync:read_edges": ("r.kg = 'lumi'",),
     "kg:engines": SUBGRAPH_MARKS, "kg:hazard": SUBGRAPH_MARKS, "kg:sources": SUBGRAPH_MARKS,
+    "kg:definitions": SUBGRAPH_MARKS, "kg:research": SUBGRAPH_MARKS,
 }
 
 
@@ -497,7 +506,7 @@ def test_json_and_neo4j_backends_give_the_same_results(snapshot, kg_json, synced
     tags = Counter(re.match(r"// (\S+)", statement).group(1) for statement, _, _ in synced.statements)
     assert set(tags) == {"kg:engines", "kg:hazard", "kg:sources"} and tags["kg:engines"] == 1
     assert {mode for _, _, mode in synced.statements} == {"READ"}
-    assert {statement for statement, _, _ in synced.statements} == set(READ_QUERIES)
+    assert {statement for statement, _, _ in synced.statements} == set(READ_QUERIES[:3])
 
 
 @pytest.mark.parametrize("call", [
@@ -634,22 +643,24 @@ def test_settings_come_from_the_env_file_only(tmp_path, monkeypatch):
         neo4j_backend.neo4j_settings(tmp_path / "없는.env")
 
 
-def test_service_backend_neo4j_uses_the_env_and_driver(tmp_path, monkeypatch, snapshot):
+def test_service_backend_neo4j_uses_the_env_and_driver(tmp_path, monkeypatch, snapshot, runtime_loader):
     monkeypatch.setenv(BACKEND_ENV, "neo4j")
     load_knowledge_graph.cache_clear()
     monkeypatch.setattr(neo4j_backend, "PROJECT_ROOT", tmp_path)       # 루트 .env가 없을 때
     with pytest.raises(KGBackendError, match="루트 .env에 Neo4j 접속 정보가 없습니다"):
-        load_knowledge_graph()
+        load_knowledge_graph().engines()
     write_env(tmp_path, NEO4J_URI="neo4j+s://a", NEO4J_USERNAME="kg", NEO4J_PASSWORD=PASSWORD)
     monkeypatch.setitem(sys.modules, "neo4j", None)                     # 드라이버가 설치되지 않았을 때
     with pytest.raises(KGBackendError, match="neo4j 드라이버가 설치되어 있지 않습니다"):
-        load_knowledge_graph()
+        load_knowledge_graph().engines()
     driver = FakeDriver()
     kg_sync.sync(driver, "neo4j", snapshot)
     opened = []
     monkeypatch.setattr(neo4j_backend, "open_driver", lambda settings: opened.append(settings) or driver)
     graph = load_knowledge_graph()
     assert isinstance(graph, Neo4jKnowledgeGraph) and load_knowledge_graph() is graph
+    assert not opened
+    assert graph.engines() == JsonKnowledgeGraph(snapshot).engines()
     assert opened == [Neo4jSettings("neo4j+s://a", "kg", "neo4j", PASSWORD)]
     assert graph.engine_hazard_types("lumi-1.0") == JsonKnowledgeGraph(snapshot).engine_hazard_types("lumi-1.0")
     load_knowledge_graph.cache_clear()
@@ -665,7 +676,9 @@ def test_driver_is_opened_with_server_notifications_off(monkeypatch):
     monkeypatch.setitem(sys.modules, "neo4j", fake)
     settings = Neo4jSettings("neo4j+s://a", "kg", "neo4j", PASSWORD)
     assert neo4j_backend.open_driver(settings) == "driver"
-    assert opened == [("neo4j+s://a", {"auth": ("kg", PASSWORD), "notifications_min_severity": "OFF"})]
+    assert opened == [("neo4j+s://a", {"auth": ("kg", PASSWORD), "notifications_min_severity": "OFF",
+                                       "connection_timeout": 3, "connection_acquisition_timeout": 5,
+                                       "max_transaction_retry_time": 0})]
 
 
 # --- kg_sync.py 실행 ------------------------------------------------------------------------------------------------
@@ -758,9 +771,14 @@ def live():
 
 
 @pytest.mark.neo4j
-def test_live_neo4j_matches_the_snapshot(live, snapshot):   # K05 실물: 동기화된 그래프가 스냅샷과 같다
+def test_live_neo4j_matches_the_snapshot(live, approved_seed):
     driver, database = live
-    assert kg_sync.compare(driver, database, snapshot) == []
+    assert kg_sync.compare(driver, database, approved_seed) == []
+    db = Neo4jKnowledgeGraph(driver, database)
+    expected = JsonKnowledgeGraph(approved_seed)
+    assert db.definitions() == expected.definitions()
+    assert db.research().cards == expected.research().cards
+    assert db.research().passage_metadata == expected.research().passage_metadata
 
 
 @pytest.mark.neo4j

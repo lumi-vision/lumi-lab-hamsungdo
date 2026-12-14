@@ -6,7 +6,8 @@ import json
 
 import pytest
 
-from knowledge.graph.hazard_knowledge import DEFAULT_GRAPH_PATH
+from knowledge.graph.hazard_knowledge import KnowledgeGraph
+from shared.config import PROJECT_ROOT
 from core.explanation.hazard_subtitles.rag import HazardRag
 
 MODEL = "gemini-3.5-flash-lite"
@@ -16,7 +17,7 @@ RED = "적색 플래시"
 @pytest.fixture
 def graph(tmp_path):
     path = tmp_path / "knowledge.json"
-    path.write_bytes(DEFAULT_GRAPH_PATH.read_bytes())
+    path.write_bytes((PROJECT_ROOT / "knowledge/sources/hazard_knowledge.json").read_bytes())
     return path
 
 
@@ -48,7 +49,8 @@ def create_rag(tmp_path, graph, generator=None, usage=None, **kwargs):
     def consume():
         if usage is not None:
             usage.append("request")
-    return HazardRag(tmp_path / "rag", MODEL, consume, generator=generator, graph_path=graph, **kwargs)
+    return HazardRag(tmp_path / "rag", MODEL, consume, generator=generator,
+                     graph_loader=lambda: KnowledgeGraph.model_validate_json(graph.read_bytes()), **kwargs)
 
 
 @pytest.mark.asyncio

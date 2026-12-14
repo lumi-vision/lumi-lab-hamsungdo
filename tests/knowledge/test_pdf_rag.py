@@ -149,8 +149,10 @@ async def test_agent_adds_missing_definition_from_the_real_pdf_index(monkeypatch
         else:
             assert "opposing changes in luminance" in context["sources"][required]["원문"]
             assert context["additional_evidence"]["card_id"] == "ITU-1"
+            # V2.5 model_context exposes a display name. A generator cannot cite the hidden O01 key.
+            assert "O01" not in context["sources"] and "휘도 플래시 구현 기준" in context["sources"]
             part = {"answer": "장면 기록은 교대 전이 7회예요. 문헌에서는 서로 반대인 휘도 변화 쌍을 설명해요.",
-                    "source_ids": ["O01", required]}
+                    "source_ids": ["휘도 플래시 구현 기준", required]}
         return httpx2.Response(200, json={"candidates": [{"finishReason": "STOP",
                                "content": {"parts": [{"text": json.dumps(part)}]}}]})
 
@@ -160,6 +162,7 @@ async def test_agent_adds_missing_definition_from_the_real_pdf_index(monkeypatch
                               result=lambda _: {"events": [event]})
     reply = await answer_question(service, question, "job", "event-1")
     assert len(used) == 2 and reply["mode"] == "generated"
+    assert any(s["title"].startswith("O01") for s in reply["sources"])
     assert [step["action"] for step in reply["agent_steps"]] == ["search_evidence", "answer"]
     assert required in reply["agent_steps"][0]["new_source_ids"]
     assert any(path["passage_id"] == required and path["card_id"] == "ITU-1"

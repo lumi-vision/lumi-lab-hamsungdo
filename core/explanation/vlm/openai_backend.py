@@ -18,8 +18,12 @@ from pydantic import ValidationError
 from core.explanation.hazard_subtitles.contracts import clean_description
 from core.explanation.hazard_subtitles.gemini import SYSTEM_PROMPT as CAPTION_PROMPT
 from core.explanation.hazard_subtitles.openai_client import OpenAIError, OpenAIResponses
+from knowledge.graph.features import VISUAL_FEATURE_IDS
 
-from .base import SCENE_SYSTEM_PROMPT, SUBTITLE_SYSTEM_PROMPT, SceneOutput, SubtitleLines, VlmError
+from .base import (
+    OBSERVATION_SYSTEM_PROMPT, SCENE_SYSTEM_PROMPT, SUBTITLE_SYSTEM_PROMPT,
+    PatternSceneOutput, SceneOutput, SubtitleLines, VlmError,
+)
 
 TEMPERATURE = 0.1                       # Gemini 백엔드와 같은 생성 설정
 SCENE_MAX_OUTPUT_TOKENS = 256
@@ -27,6 +31,11 @@ CAPTION_MAX_OUTPUT_TOKENS = 128
 SCENE_SCHEMA = {"type": "object", "additionalProperties": False,
                 "properties": {"text": {"type": "string"}, "low_info": {"type": "boolean"}},
                 "required": ["text", "low_info"]}
+OBSERVATION_SCHEMA = {**SCENE_SCHEMA, "properties": {
+    **SCENE_SCHEMA["properties"], "confirmed_feature_ids": {
+        "type": ["array", "null"], "items": {"type": "string", "enum": list(VISUAL_FEATURE_IDS)},
+    },
+}, "required": [*SCENE_SCHEMA["required"], "confirmed_feature_ids"]}
 SUBTITLE_SCHEMA = {"type": "object", "additionalProperties": False,
                    "properties": {"scene_line": {"type": "string"}}, "required": ["scene_line"]}
 
@@ -52,15 +61,21 @@ class OpenAISceneDescriber:
                 raise VlmError(str(exc)) from None
 
     async def describe_scene(self, images: list[bytes], context: dict[str, Any]) -> SceneOutput:
+        return await self._describe(images, context, SCENE_SYSTEM_PROMPT, SCENE_SCHEMA, SceneOutput)
+
+    async def observe_pattern(self, images: list[bytes], context: dict[str, Any]) -> PatternSceneOutput:
+        return await self._describe(images, context, OBSERVATION_SYSTEM_PROMPT, OBSERVATION_SCHEMA, PatternSceneOutput)
+
+    async def _describe(self, images, context, prompt, schema, output):
         if not images:
             raise VlmError("장면 설명에 보낼 키프레임이 없습니다.")
         self._consume()
         try:
             data = await self.client.complete_json(
-                SCENE_SYSTEM_PROMPT, context, schema=SCENE_SCHEMA, schema_name="scene_description",
+                prompt, context, schema=schema, schema_name="scene_description",
                 max_output_tokens=SCENE_MAX_OUTPUT_TOKENS, temperature=TEMPERATURE, images=images,
                 image_detail=self.image_detail)
-            return SceneOutput.model_validate(data, strict=True)
+            return output.model_validate(data, strict=True)
         except OpenAIError as exc:
             raise VlmError(str(exc)) from None
         except ValidationError:

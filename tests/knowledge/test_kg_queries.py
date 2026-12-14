@@ -44,16 +44,20 @@ def edited(snapshot, node_id, **props):
 
 # --- 백엔드 ------------------------------------------------------------------------------------------------------
 
-def test_service_backend_defaults_to_json(monkeypatch):
+def test_service_backend_defaults_to_neo4j(monkeypatch, runtime_loader):
+    from knowledge.graph.neo4j_backend import Neo4jKnowledgeGraph
     monkeypatch.delenv(BACKEND_ENV, raising=False)
     load_knowledge_graph.cache_clear()
     graph = load_knowledge_graph()
-    assert isinstance(graph, JsonKnowledgeGraph) and isinstance(graph, KnowledgeGraph)
+    assert isinstance(graph, Neo4jKnowledgeGraph) and isinstance(graph, KnowledgeGraph)
     assert load_knowledge_graph() is graph                         # 한 번 읽으면 다시 읽지 않는다
     # neo4j 백엔드(K-5)는 tests/test_kg_neo4j.py에서 가짜 드라이버로 확인한다
-    monkeypatch.setenv(BACKEND_ENV, "cypher")
-    with pytest.raises(KGBackendError, match="json 또는 neo4j"):
-        load_knowledge_graph()
+    for name in ("json", "cypher"):
+        monkeypatch.setenv(BACKEND_ENV, name)
+        with pytest.raises(KGBackendError, match="neo4j"):
+            load_knowledge_graph().engines()
+        with pytest.raises(KGBackendError, match="neo4j"):
+            load_knowledge_graph(name)
     assert snapshot_path() == PROJECT_ROOT / "knowledge/sources/kg_snapshot.json"
 
 
