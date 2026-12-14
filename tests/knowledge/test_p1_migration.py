@@ -209,13 +209,18 @@ def test_p1_delta_is_strictly_additive_and_matches_kg_sync_keys(base_snapshot, d
 
 
 def test_p1_cypher_contains_no_delete_remove_or_full_overwrite():
-    all_statements = (*P1_READ_STATEMENTS, CREATE_CONSTRAINT_TEMPLATE, CREATE_NODE_TEMPLATE, PATCH_NODE_PROPS)
+    rendered_create = CREATE_NODE_TEMPLATE.format(label="KnowledgeSet")
+    rendered_constraint = CREATE_CONSTRAINT_TEMPLATE.format(name="kg_knowledgeset_id", label="KnowledgeSet")
+    all_statements = (*P1_READ_STATEMENTS, rendered_constraint, rendered_create, PATCH_NODE_PROPS)
     for stmt in all_statements:
         upper = stmt.upper()
         assert "DELETE" not in upper
         assert "REMOVE" not in upper
         assert "SET N =" not in upper
         assert "SET R =" not in upper
+        assert "{{" not in stmt and "}}" not in stmt
+    assert "MATCH (n:KG {id: row.id, kg: 'lumi'})" in PATCH_NODE_PROPS
+    assert "MERGE (n:KG:KnowledgeSet {id: row.id, kg: 'lumi'})" in rendered_create
 
 
 def test_kg_sync_p1_remains_blocked_from_write_mode():

@@ -92,7 +92,7 @@ CREATE_NODE_TEMPLATE = (
 PATCH_NODE_PROPS = (
     "// p1_migrate:patch_node_props\n"
     "UNWIND $rows AS row\n"
-    f"MATCH (n:{KG_LABEL} {{{{id: row.id, {MARK}}}}})\n"
+    f"MATCH (n:{KG_LABEL} {{id: row.id, {MARK}}})\n"
     "WHERE row.label IN labels(n) AND size(labels(n)) = 2\n"
     "  AND all(k IN keys(row.props) WHERE n[k] IS NULL)\n"
     "SET n += row.props\n"
