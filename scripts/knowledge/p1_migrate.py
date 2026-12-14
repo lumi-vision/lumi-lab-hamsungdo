@@ -175,6 +175,30 @@ def ensure_p1_constraints(driver, database: str, constraints: Collection[tuple[s
     return tuple(ensured)
 
 
+def _read_state_in_tx(tx) -> DatabaseState:
+    """Read full LUMI graph + unmarked inventory inside an open transaction before commit."""
+    nodes = tuple(record.data() for record in tx.run(READ_LUMI_NODES, {}))
+    edges = tuple(record.data() for record in tx.run(READ_LUMI_EDGES, {}))
+    unmarked_nodes = _count([record.data() for record in tx.run(READ_UNMARKED_NODES, {})])
+    unmarked_edges = _count([record.data() for record in tx.run(READ_UNMARKED_EDGES, {})])
+    cross_edges = _count([record.data() for record in tx.run(READ_CROSS_EDGES, {})])
+    state_hash = compute_state_hash(
+        nodes,
+        edges,
+        unmarked_nodes=unmarked_nodes,
+        unmarked_edges=unmarked_edges,
+        cross_edges=cross_edges,
+    )
+    return DatabaseState(
+        nodes=nodes,
+        edges=edges,
+        unmarked_nodes=unmarked_nodes,
+        unmarked_edges=unmarked_edges,
+        cross_edges=cross_edges,
+        state_hash=state_hash,
+    )
+
+
 def apply_p1_migration(
     driver,
     database: str,
@@ -185,7 +209,7 @@ def apply_p1_migration(
     allowed_extra_node_ids: Collection[str] = (),
     allowed_extra_edge_keys: Collection[str] = (),
 ) -> MigrationReport:
-    """Execute additive-only P1 migration in one data transaction with rollback on error."""
+    """Execute additive-only P1 migration in one data transaction with pre-commit verification."""
     before_state = read_database_state(driver, database)
     verify_approval(
         approval,
@@ -246,6 +270,21 @@ def apply_p1_migration(
                         [f"속성 추가 대상 수 불일치(동시 변경 또는 기존 속성 충돌): {count} != {len(patch_rows)}"]
                     )
                 nodes_patched = count
+
+            # 커밋 전 트랜잭션 내부 목표 상태 검증: 불일치 시 커밋하지 않고 롤백한다.
+            in_tx_state = _read_state_in_tx(tx)
+            in_tx_plan = plan_p1_migration(
+                delta,
+                in_tx_state,
+                allowed_extra_node_ids=allowed_extra_node_ids,
+                allowed_extra_edge_keys=allowed_extra_edge_keys,
+            )
+            if in_tx_plan.conflicts or not in_tx_plan.already_migrated:
+                raise MigrationConflictError(
+                    in_tx_plan.conflicts or ("커밋 전 검증에서 미적용 P1 변경이 남아 있습니다.",)
+                )
+            if in_tx_state.unmarked_inventory != before_state.unmarked_inventory:
+                raise MigrationConflictError(["커밋 전 검증에서 비표시 노드/관계 또는 교차 연결 수가 변했습니다."])
             tx.commit()
         except Exception:
             tx.rollback()
@@ -313,6 +352,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--expected-state-hash", default="", help="--inspect-db에서 확인한 현재 DB 상태 해시")
     parser.add_argument("--allow-extra-node", action="append", default=[], help="삭제하지 않고 보존할 추가 LUMI 노드 ID")
     parser.add_argument("--allow-extra-edge", action="append", default=[], help="삭제하지 않고 보존할 추가 LUMI 관계 key")
+    parser.add_argument("--env-file", default="", help="접속 정보를 읽을 .env 파일 경로(미지정 시 루트 .env)")
     return parser
 
 
@@ -367,8 +407,9 @@ def main(argv=None, *, connect=None, env_file=None) -> int:
         print("--dry-run: Neo4j에 접속하지 않았습니다.")
         return 0
 
+    effective_env = env_file if env_file is not None else (Path(args.env_file) if args.env_file else None)
     try:
-        settings = neo4j_settings(env_file)
+        settings = neo4j_settings(effective_env)
     except KGBackendError as exc:
         print(exc, file=sys.stderr)
         return 2
