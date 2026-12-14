@@ -1,7 +1,7 @@
 # LUMI V3 지식계층 인수인계 문서 (`HANDOFF_V3`)
 
 - **작성일:** 2026-12-15
-- **작업 브랜치 / 기준 커밋:** `feat/v3-knowledge-grounding` @ `85cdcf11837d95c064aabcb0216156cb721aa067`
+- **작업 브랜치 / 기준 커밋:** `feat/v3-knowledge-grounding` @ 기준 `85cdcf11837d95c064aabcb0216156cb721aa067` (로컬 체크포인트: P1~P3 코드 `67e4109`, 문서 `635f2b6`, P4.1 이관 도구 `6355df3`)
 - **작업 트리 경로:** `C:/Users/lg/.codex/worktrees/lumi-v3-knowledge/lumi-lab-hamsungdo`
 - **Python 환경:** `C:/Users/lg/lumi-venv/Scripts/python.exe` (루트), 기존 `lumi-engine-venv` (CPU 워커), 기존 웹 전용 `.venv` (웹 백엔드)
 - **최우선 구현 명세:** `LUMI_V3_Knowledge_Layer_Spec_rev1.md` (과거 초안 및 비활성 CNN 실험 코드를 대체)
@@ -12,8 +12,9 @@
 
 | 단계 | 상태 | 핵심 내용 |
 |---|---|---|
-| P0~P3 구현 및 오프라인 검증 | **완료 (미커밋 보존)** | Neo4j 단일화(P1), 독립 측정·VLM 구조화 관찰·특징 Graph RAG·내부 SQLite 저장(P2/P2.1), 출처별 답변/자막·문헌 인용·장애 격리(P3) |
-| P4.0 최종 검토 및 인수인계 | **완료** | [P4.0 검토 보고서](file:///C:/Users/lg/Documents/Codex/2026-12-14/lumi-v3-knowledge-layer-spec-rev1/outputs/LUMI_V3_P4_0_review.md), [P4.0 답변 부록](file:///C:/Users/lg/Documents/Codex/2026-12-14/lumi-v3-knowledge-layer-spec-rev1/outputs/LUMI_V3_P4_0_answers.md), 본 문서 작성 완료 |
+| P0~P3 구현 및 오프라인 검증 | **로컬 커밋 완료 (`67e4109`)** | Neo4j 단일화(P1), 독립 측정·VLM 구조화 관찰·특징 Graph RAG·내부 SQLite 저장(P2/P2.1), 출처별 답변/자막·문헌 인용·장애 격리(P3) |
+| P4.0 최종 검토 및 인수인계 | **로컬 커밋 완료 (`635f2b6`)** | [P4.0 검토 보고서](file:///C:/Users/lg/Documents/Codex/2026-12-14/lumi-v3-knowledge-layer-spec-rev1/outputs/LUMI_V3_P4_0_review.md), [P4.0 답변 부록](file:///C:/Users/lg/Documents/Codex/2026-12-14/lumi-v3-knowledge-layer-spec-rev1/outputs/LUMI_V3_P4_0_answers.md), 본 문서 작성 완료 |
+| P4.1 P1 전용 Neo4j 이관 도구 | **로컬 커밋 완료 (`6355df3`, 오프라인 검증)** | 삭제 없는 단일 트랜잭션 P1 이관 CLI(`scripts/knowledge/p1_migrate.py`) 및 Fake/Mock 테스트 59건 통과. 실DB 트랜잭션·제약·롤백은 미검증 |
 | 실 Neo4j 이관 / 운영 PDF 색인 / 실 모델 연결 / 유료 API 검증 | **미실행 (배포 차단)** | 모든 외부 DB·운영 파일·유료 API·신규 모델 연동은 별도 승인 대기 상태 |
 
 - **오프라인 검증 결과 (P3 기준, P3 이후 코드 변경 없음):**
@@ -73,7 +74,7 @@
 ## 5. 배포 차단 결함 및 통합 담당자 확인 사항
 
 ### 5.1 배포 차단 결함 4건
-1. **B-1 실 Neo4j 이관 미실행 및 전용 쓰기 도구 미구현:** `kg_sync.py --p1`은 `--dry-run`/`--check`만 허용한다. 기존 `kg_sync.py` 쓰기 경로는 삭제 위험이 있어 금지이며, 삭제 없는 단일 트랜잭션 P1 전용 이관 도구를 작성해 별도 테스트 DB에서 백업·복원·멱등성·롤백 검증 후 운영 적용해야 한다.
+1. **B-1 실 Neo4j 이관 미실행:** P4.1에서 삭제 없는 단일 트랜잭션 P1 전용 이관 도구(`scripts/knowledge/p1_migrate.py`) 구현 및 Fake/Mock 검증(59건 통과)을 완료했다. `kg_sync.py --p1` 쓰기 차단도 유지된다. 단, 별도 테스트 DB에서의 실제 Cypher·제약·트랜잭션·롤백 검증과 운영 AuraDB 적용이 남아 있다.
 2. **B-2 신규 딥러닝 판정 출처 계약 미확정:** `core/explanation/decision.py`의 `origin()`은 현재 활성 V2.5 규칙 엔진만 `RULE`로 인식하고 나머지는 `UNKNOWN`으로 처리한다. `LEARNED` 운영 분기 어댑터 연결이 필요하다.
 3. **B-3 운영 PDF 색인 미교체:** 운영 `data/hazard_subtitles/pdf_rag/evidence.sqlite3` (`a551d33a…`)에 `PDF-W79-14-1`이 누락되어 있다. 격리 재구축본(`eb7bf567…`) 검증 후 교체가 필요하다.
 4. **B-4 실제 유료 VLM/생성 API 미검증:** `OBSERVATION_SCHEMA` strict JSON 수용 및 무패턴 환각 억제(V04)가 실 API에서 미검증 상태다.
