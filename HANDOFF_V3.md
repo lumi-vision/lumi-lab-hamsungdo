@@ -1,7 +1,7 @@
 # LUMI V3 지식계층 인수인계 문서 (`HANDOFF_V3`)
 
 - **작성일:** 2026-12-15
-- **작업 브랜치 / 기준 커밋:** `feat/v3-knowledge-grounding` @ 기준 `85cdcf11837d95c064aabcb0216156cb721aa067` (로컬 체크포인트: P1~P3 코드 `67e4109`, 문서 `635f2b6`, P4.1 이관 도구 `6355df3`)
+- **작업 브랜치 / 기준 커밋:** `feat/v3-knowledge-grounding` @ 기준 `85cdcf11837d95c064aabcb0216156cb721aa067` (로컬 커밋: P1~P3 `67e4109`, P4.0 문서 `635f2b6`, P4.1 `6355df3`, Cypher 수정 `4d05c75`, 단계 A·커밋 전 검증 `dccc7cc`)
 - **작업 트리 경로:** `C:/Users/lg/.codex/worktrees/lumi-v3-knowledge/lumi-lab-hamsungdo`
 - **Python 환경:** `C:/Users/lg/lumi-venv/Scripts/python.exe` (루트), 기존 `lumi-engine-venv` (CPU 워커), 기존 웹 전용 `.venv` (웹 백엔드)
 - **최우선 구현 명세:** `LUMI_V3_Knowledge_Layer_Spec_rev1.md` (과거 초안 및 비활성 CNN 실험 코드를 대체)
@@ -14,8 +14,8 @@
 |---|---|---|
 | P0~P3 구현 및 오프라인 검증 | **로컬 커밋 완료 (`67e4109`)** | Neo4j 단일화(P1), 독립 측정·VLM 구조화 관찰·특징 Graph RAG·내부 SQLite 저장(P2/P2.1), 출처별 답변/자막·문헌 인용·장애 격리(P3) |
 | P4.0 최종 검토 및 인수인계 | **로컬 커밋 완료 (`635f2b6`)** | [P4.0 검토 보고서](file:///C:/Users/lg/Documents/Codex/2026-12-14/lumi-v3-knowledge-layer-spec-rev1/outputs/LUMI_V3_P4_0_review.md), [P4.0 답변 부록](file:///C:/Users/lg/Documents/Codex/2026-12-14/lumi-v3-knowledge-layer-spec-rev1/outputs/LUMI_V3_P4_0_answers.md), 본 문서 작성 완료 |
-| P4.1 P1 전용 Neo4j 이관 도구 | **로컬 커밋 완료 (`6355df3`, 오프라인 검증)** | 삭제 없는 단일 트랜잭션 P1 이관 CLI(`scripts/knowledge/p1_migrate.py`) 및 Fake/Mock 테스트 59건 통과. 실DB 트랜잭션·제약·롤백은 미검증 |
-| 실 Neo4j 이관 / 운영 PDF 색인 / 실 모델 연결 / 유료 API 검증 | **미실행 (배포 차단)** | 모든 외부 DB·운영 파일·유료 API·신규 모델 연동은 별도 승인 대기 상태 |
+| P4.1 P1 이관 도구 및 실 AuraDB 직접 이관 | **완료 (`6355df3`·`4d05c75`·`dccc7cc`)** | Aura 콘솔 스냅샷·로컬 JSON 백업(`712e4236…`) 확보 후 단계 A(V2.5 337/583, `25be5580…`) 및 단계 B(P1 338/583, 18제약, `aab65601…`) 단일 트랜잭션 반영·2회차 쓰기 0건·`kg_sync --p1 --check` 일치·JSON 파일 차단 상태 실 AuraDB 조회 통과. 단, **별도 테스트 DB에서의 실제 복원 리허설은 미검증** |
+| 운영 PDF 색인 교체 / 실 모델 연결 / 유료 API 검증 | **미실행 (배포 차단)** | B-2(신규 모델 계약), B-3(운영 PDF 색인), B-4(실 VLM/생성 API)는 별도 승인 대기 상태 |
 
 - **오프라인 검증 결과 (P3 기준, P3 이후 코드 변경 없음):**
   - `pytest` **697건 통과 / 기존 실패 1건** (`tests/knowledge/test_pdf_rag.py::test_local_model_all_topics_and_scene_evidence`, 기존 교집합 주제 모호성 이슈로 V3 회귀 아님)
@@ -73,8 +73,8 @@
 
 ## 5. 배포 차단 결함 및 통합 담당자 확인 사항
 
-### 5.1 배포 차단 결함 4건
-1. **B-1 실 Neo4j 이관 미실행:** P4.1에서 삭제 없는 단일 트랜잭션 P1 전용 이관 도구(`scripts/knowledge/p1_migrate.py`) 구현 및 Fake/Mock 검증(59건 통과)을 완료했다. `kg_sync.py --p1` 쓰기 차단도 유지된다. 단, 별도 테스트 DB에서의 실제 Cypher·제약·트랜잭션·롤백 검증과 운영 AuraDB 적용이 남아 있다.
+### 5.1 배포 차단 결함 현황 (B-1 반영 완료 / 3건 잔여)
+1. **B-1 실 Neo4j(AuraDB) P1 이관 — 반영 및 읽기 검증 완료 (복원 리허설 제한 명시):** Aura 콘솔 스냅샷 및 로컬 JSON 백업(`auradb_backup_2026-12-15.json`, SHA-256 `712e4236…`) 확보 후 단계 A(`v25_reconcile.py`: 337노드·583관계, `25be5580…`) 및 단계 B(`p1_migrate.py`: 338노드·583관계·18제약, `aab65601…`)를 삭제 0건·단일 트랜잭션으로 적용하고 2회차 쓰기 0건·`kg_sync --p1 --check` 0건 차이·지식 JSON/YAML 런타임 차단 상태 실 AuraDB 조회를 통과했다. 단, **별도 테스트 DB에서의 실제 복원 리허설은 미검증** 제한이 남아 있다.
 2. **B-2 신규 딥러닝 판정 출처 계약 미확정:** `core/explanation/decision.py`의 `origin()`은 현재 활성 V2.5 규칙 엔진만 `RULE`로 인식하고 나머지는 `UNKNOWN`으로 처리한다. `LEARNED` 운영 분기 어댑터 연결이 필요하다.
 3. **B-3 운영 PDF 색인 미교체:** 운영 `data/hazard_subtitles/pdf_rag/evidence.sqlite3` (`a551d33a…`)에 `PDF-W79-14-1`이 누락되어 있다. 격리 재구축본(`eb7bf567…`) 검증 후 교체가 필요하다.
 4. **B-4 실제 유료 VLM/생성 API 미검증:** `OBSERVATION_SCHEMA` strict JSON 수용 및 무패턴 환각 억제(V04)가 실 API에서 미검증 상태다.
@@ -99,9 +99,9 @@
 - **제외 권장:** `docs/LUMI_V3_P3.patch` (Git 이력 중복 임시 파일, 외부 `outputs/` 보관), `.env`, `data/*`, 외부 `Documents/Codex/...` 산출물.
 
 ### 6.2 후속 필수 실행 순서 (단계별 승인 필요)
-1. **로컬 체크포인트 커밋** (`feat/v3-knowledge-grounding`, push 보류).
-2. **Neo4j 이관 리허설 (B-1):** `kg_build.py --check` / `kg_sync.py --p1 --dry-run` 확인 → P1 전용 안전 쓰기 도구 구현 → 별도 테스트 DB에서 백업·복원·이관·2회차 변경 0건·장애/롤백 검증 ([이관 계획](file:///C:/Users/lg/Documents/Codex/2026-12-14/lumi-v3-knowledge-layer-spec-rev1/outputs/LUMI_V3_P1_neo4j_migration_plan.md)).
+1. ~~로컬 체크포인트 커밋~~ (**완료:** `67e4109`, `635f2b6`, `6355df3`, `4d05c75`, `dccc7cc` — 원격 `push` 보류).
+2. ~~Neo4j P1 이관 (B-1)~~ (**AuraDB 직접 반영·검증 완료:** `aab65601…`, 338노드·583관계·18제약 / 단, 별도 테스트 DB 복원 리허설 미실행).
 3. **운영 PDF 색인 교체 (B-3):** 운영 색인(`a551d33a…`) 백업 → 격리 색인(`eb7bf567…`, 45청크·`PDF-W79-14-1`·`rules: []`·ITU 범위) 대조 후 교체 및 문헌 테스트 검증.
 4. **신규 모델 출처 계약 연결 (B-2):** `decision.py` 어댑터 구현, `orchestrator.py`·`subtitles.py` 연동 점검 및 R04 재검증.
 5. **최소 유료 API 검증 (B-4):** 사전 비용 상한 승인 후 합성 영상 3건(점멸·반복 패턴·무패턴) 대상 **총 7회 이내**(VLM 관찰 3 + 규칙 자막 1 + 문헌/인용 생성 ≤3, 재시도 별도 승인).
-6. **운영 AuraDB 전환 및 복구 준비:** 최신 복원 지점 확보 → 가능하면 별도 검증 인스턴스 읽기 전용 연결로 점진 전환 → 구형 `LUMI_KG_BACKEND=json` 제거 및 기존 명세 문서 갱신. 이상 시 기존 앱 릴리스 + 기존 DB 연결로 즉시 복구.
+6. **앱 운영 전환 및 문서 정리:** 구형 `LUMI_KG_BACKEND=json` 제거, 기존 명세 문서(`13_knowledge_graph_neo4j.md` 등) 갱신, 필요 시 읽기 전용 Aura 계정 분리 확인. 이상 시 기존 앱 릴리스 및 Aura 스냅샷/로컬 백업(`712e4236…`)으로 복구.
