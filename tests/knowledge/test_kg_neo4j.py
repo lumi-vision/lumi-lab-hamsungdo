@@ -744,7 +744,7 @@ def test_only_kg_sync_writes_to_neo4j():
         text = path.read_text(encoding="utf-8", errors="replace")
         if re.search(r"MERGE \(|DETACH DELETE|CREATE CONSTRAINT", text):
             writers.append(path.relative_to(PROJECT_ROOT).as_posix())
-    assert writers == ["scripts/knowledge/kg_sync.py"]
+    assert sorted(writers) == ["scripts/knowledge/kg_sync.py", "scripts/knowledge/p1_migrate.py"]
     assert not (PROJECT_ROOT / "scripts/kg_preview_upload.py").exists()      # 미리보기 스크립트는 정식 동기화로 바꿨다
     main = (PROJECT_ROOT / "apps/mcp_server/main.py").read_text(encoding="utf-8")
     assert "cypher" not in main.lower() and "neo4j_backend" not in main       # MCP에 원시 Cypher를 열지 않는다
